@@ -959,7 +959,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           },
           sbSaveCommande: () => (b._retourC ? b._retourC() : Promise.resolve(reponse())) };
         vm.createContext(b);
-        vm.runInContext([html.match(/var TOURNEE_ENVOI_MAX_MS = \d+;/)[0], 'var _tourneeFile = {};', extraireFonction('function sbSaveTournee(t, avant)'), extraireFonction('function tourneeFilePartir(tid, f, demandes)'),
+        vm.runInContext([html.match(/var TOURNEE_ENVOI_MAX_MS = \d+, TOURNEE_REPRISE_MS = \d+;/)[0], 'var _tourneeFile = {}; var _tourneeRefs = {};', extraireFonction('function tourneeRefNoter(tid, ref)'),extraireFonction('function sbSaveTournee(t, avant)'), extraireFonction('function tourneeFilePartir(tid, f, demandes)'),
           extraireFonction('function tourneeReconcilier(tid, t, ref'),
           'var _arretsGen = {};', 'var _statutEssais = {};', extraireFonction('function arretsRelever(cmdId)'), extraireFonction('function statutEssaiPoser(id, de, vers, gen, arr)'),
           extraireFonction('function statutEssaiRegler(id, essai, refuse)'), extraireFonction('function arretsAppliquer(m, cmdId, seulementTid)'), extraireFonction('function arretsRemettre(cmdId, refuse, m)'),
@@ -1275,6 +1275,80 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           const e2 = r2.b._sauvT[1];
           test('RÉCONCILIATION (cd08494) : deux demandes sur des objets différents, champs différents → les deux changements ET celui du temps réel sont envoyés',
             e2 && e2.stops[0].instr === 'portail bleu' && e2.stops[1].statut === 'arrivé' && e2.stops[1].paie === 'CB' && rt2.stops[0].instr === 'portail bleu', e2 && e2.stops);
+        }
+        {
+          // RÈGLE DES 10 RETOURS (relecture complète) : un envoi EN ÉCHEC ou abandonné n'a rien écrit ; ses changements (arrêt
+          // « livré », signataire, encaissement) ne doivent pas être perdus quand la tournée est remplacée (relève, temps réel).
+          const minRep = (b) => b._minuteurs.filter((m) => m.ms === b.TOURNEE_REPRISE_MS && !m.annule && !m.fait);
+          const lancerRep = (b) => { const m = minRep(b)[0]; if (m) { m.fait = true; m.f(); } return !!m; };
+          const bacEchec = (stops, retours) => {
+            const b = bacArret(() => ({ ok: true }));
+            b._retourT = (n) => (retours[n - 1] !== undefined ? retours[n - 1] : undefined);
+            b.tournees = [TOURNEE(stops)];
+            return b;
+          };
+          // a) 1er envoi réussi (base connue), 2e envoi EN ÉCHEC (livraison de A + signataire + encaissement), puis le temps réel
+          //    remplace la tournée : autre appareil → paiement de A changé et B livré. Reprise 30 s plus tard, prudente.
+          let b = bacEchec([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })], [undefined, { echec: true }, undefined]);
+          await b.sbSaveTournee(b.tournees[0]); await attendre();
+          const t0 = b.tournees[0];
+          t0.stops[0].statut = 'livré'; t0.stops[0].signataire = 'Client essai'; t0.stops[0].paie_especes = 40; t0.stops[0].paie = 'Mixte';
+          const rEchec = await b.sbSaveTournee(t0); await attendre();
+          const rt = JSON.parse(JSON.stringify(b._sauvT[0])); rt.stops[0].paie = 'CB'; rt.stops[1].statut = 'livré'; b.tournees[0] = rt;
+          const avantRep = b._sauvT.length, enAttente = minRep(b).length, ouverte = !!b._tourneeFile['T-1'];
+          const lance = lancerRep(b); await attendre();
+          const e3 = b._sauvT[2];
+          test('ÉCHEC D\'ENVOI (relecture complète) : rien écrit → UNE reprise programmée 30 s plus tard (pas tout de suite), la file reste ouverte',
+            rEchec && rEchec.echec === true && avantRep === 2 && enAttente === 1 && ouverte && lance && !b._tourneeFile['T-1'], [avantRep, enAttente]);
+          test('ÉCHEC D\'ENVOI : tournée remplacée entre-temps → la reprise remet A « livré », signataire et encaissement ; garde B « livré » ; ne réécrit PAS le paiement changé ailleurs',
+            e3 && e3.stops[0].statut === 'livré' && e3.stops[0].signataire === 'Client essai' && e3.stops[0].paie_especes === 40 && e3.stops[0].paie === 'CB' && e3.stops[1].statut === 'livré'
+            && b.tournees[0] === rt && rt.stops[0].signataire === 'Client essai', e3 && e3.stops);
+          // b) la reprise elle-même en échec : plus rien (bornée)
+          b = bacEchec([ARRET()], [undefined, { echec: true }, { echec: true }]);
+          await b.sbSaveTournee(b.tournees[0]); await attendre();
+          b.tournees[0].stops[0].statut = 'livré'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          lancerRep(b); await attendre();
+          test('ÉCHEC D\'ENVOI : reprise elle-même en échec → aucune nouvelle reprise, file vidée (jamais de relance en chaîne)',
+            b._sauvT.length === 3 && minRep(b).length === 0 && !b._tourneeFile['T-1'], [b._sauvT.length, minRep(b).length]);
+          // c) refus définitif (point de caisse validé) : jamais repris
+          b = bacEchec([ARRET()], [undefined, { refuse: true }]);
+          await b.sbSaveTournee(b.tournees[0]); await attendre();
+          b.tournees[0].stops[0].statut = 'livré'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          test('REFUS définitif : aucune reprise', b._sauvT.length === 2 && minRep(b).length === 0 && !b._tourneeFile['T-1']);
+          // d) envoi suivant pendant l'attente de la reprise : la reprise passe ensuite sans défaire le plus récent
+          b = bacEchec([ARRET()], [undefined, { echec: true }, undefined, undefined]);
+          await b.sbSaveTournee(b.tournees[0]); await attendre();
+          b.tournees[0].stops[0].statut = 'livré'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          b.tournees[0].stops[0].statut = 'arrivé'; await b.sbSaveTournee(b.tournees[0]); await attendre(); // l'utilisateur corrige
+          lancerRep(b); await attendre();
+          test('ÉCHEC D\'ENVOI : nouvel enregistrement pendant l\'attente → la reprise ne remet PAS l\'ancien « livré » (la dernière action gagne)',
+            b._sauvT[2].stops[0].statut === 'arrivé' && b.tournees[0].stops[0].statut === 'arrivé' && b._sauvT.every((t, i) => i < 3 || t.stops[0].statut === 'arrivé'), statuts(b));
+          // e) tout premier envoi de la tournée en échec (aucun état d'avant connu), puis tournée remplacée : la reprise n'envoie pas
+          //    l'ancien objet par-dessus la tournée courante (limite assumée : ce changement-là n'est pas repris)
+          b = bacEchec([ARRET()], [{ echec: true }]);
+          b.tournees[0].stops[0].statut = 'livré'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          const rt2 = JSON.parse(JSON.stringify(b._sauvT[0])); rt2.stops[0].statut = 'en-route'; rt2.stops[0].paie = 'CB'; b.tournees[0] = rt2;
+          lancerRep(b); await attendre();
+          test('ÉCHEC du TOUT PREMIER envoi + tournée remplacée : la reprise est abandonnée (jamais l\'ancien objet par-dessus la tournée courante)',
+            b._sauvT.length === 1 && b.tournees[0] === rt2 && rt2.stops[0].paie === 'CB' && !b._tourneeFile['T-1'], statuts(b));
+          // f) même premier envoi en échec, tournée NON remplacée : reprise de l'objet affiché
+          b = bacEchec([ARRET()], [{ echec: true }, undefined]);
+          b.tournees[0].stops[0].statut = 'livré'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          lancerRep(b); await attendre();
+          test('ÉCHEC du premier envoi, tournée non remplacée : reprise de la tournée affichée', b._sauvT.length === 2 && b._sauvT[1].stops[0].statut === 'livré');
+          // g) délai dépassé PUIS tournée remplacée : la reprise porte les changements de l'envoi abandonné
+          b = bacArret(() => ({ ok: true }));
+          b._retourT = (n) => (n === 2 ? new Promise(() => {}) : undefined);
+          b.tournees = [TOURNEE([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })])];
+          await b.sbSaveTournee(b.tournees[0]); await attendre();
+          b.tournees[0].stops[0].statut = 'livré'; b.tournees[0].stops[0].signataire = 'Client essai'; b.sbSaveTournee(b.tournees[0]); await attendre();
+          const rt3 = JSON.parse(JSON.stringify(b._sauvT[0])); rt3.stops[1].statut = 'livré'; b.tournees[0] = rt3;
+          declencher(b); await attendre();
+          const e4 = b._sauvT[2];
+          test('DÉLAI puis tournée remplacée : la reprise porte A « livré » et le signataire (avant : comparés à l\'envoi abandonné, perdus), et B « livré »',
+            e4 && e4.stops[0].statut === 'livré' && e4.stops[0].signataire === 'Client essai' && e4.stops[1].statut === 'livré', e4 && e4.stops);
+          test('code : la relève ne remplace pas une tournée dont la file est occupée (en vol, en attente ou reprise à venir)',
+            /if \(idx > -1 && typeof _tourneeFile !== 'undefined' && _tourneeFile\[String\(r\.id\)\]\) return;/.test(html));
         }
         // résultat rendu aux appelants : celui de l'envoi qui a porté leur demande ; tournée sans identifiant : envoi direct
         bA = bacArret(() => ({ ok: true }));

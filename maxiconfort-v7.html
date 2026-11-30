@@ -5789,15 +5789,25 @@ async function resetSmsTourneeFlags(cmdId) {
 // v7.5.211 (revue native P2 sur cd08494) : les changements de CHAQUE demande en attente sont relevés (copie) AVANT toute
 // réconciliation, puis reportés dans l'ordre des demandes : la réconciliation d'une demande ancienne ne peut plus effacer ceux
 // d'une demande plus récente qui retient le même objet (la DERNIÈRE action demandée gagne).
+// v7.5.211 (règle des 10 retours, relecture complète) : un envoi EN ÉCHEC (coupure, erreur de la base) ou abandonné au délai n'a
+// rien écrit. Avant, ses changements (arrêt « livré », signataire, encaissement) étaient perdus dès que la relève remplaçait la
+// tournée par celle de la base : la suite les comparait à l'état de cet envoi, comme s'il avait réussi. Désormais : la référence
+// des changements locaux revient à l'état d'AVANT cet envoi, et ses changements sont repris UNE fois (reprise prudente : un champ
+// n'est restauré que s'il porte encore, dans la tournée courante, la valeur d'avant l'envoi — jamais par-dessus un changement plus
+// récent) : tout de suite au délai dépassé ou si d'autres demandes attendent, sinon TOURNEE_REPRISE_MS (30 s) après l'échec. Une
+// reprise elle-même en échec ne relance plus rien. Refus définitif (point de caisse validé) : jamais repris.
 // « avant » (facultatif) : fonction appelée juste avant le départ ; elle rend la tournée à envoyer, ou null si cette demande n'a
 // plus lieu d'être (remise périmée). La promesse rendue se termine avec le résultat de l'envoi qui a porté la demande
 // (undefined si cet envoi a été abandonné au délai).
-var TOURNEE_ENVOI_MAX_MS = 30000;
+var TOURNEE_ENVOI_MAX_MS = 30000, TOURNEE_REPRISE_MS = 30000;
 var _tourneeFile = {};
+// dernier état ÉCRIT par cet appareil, par tournée (référence des changements locaux), gardé quand la file se vide
+var _tourneeRefs = {};
+function tourneeRefNoter(tid, ref) { try { if (typeof _tourneeRefs !== 'undefined') { if (ref) _tourneeRefs[tid] = ref; else delete _tourneeRefs[tid]; } } catch(e) {} }
 function sbSaveTournee(t, avant) {
   var tid = (t && t.id !== undefined && t.id !== null) ? String(t.id) : '';
   if (!tid) return sbEnvoyerTournee(t);
-  var f = _tourneeFile[tid] || (_tourneeFile[tid] = { enVol: false, attente: null, no: 0, ref: null });
+  var f = _tourneeFile[tid] || (_tourneeFile[tid] = { enVol: false, attente: null, no: 0, ref: (typeof _tourneeRefs !== 'undefined' && _tourneeRefs[tid]) || null });
   var demande = { t: t, avant: (typeof avant === 'function') ? avant : null };
   if (!f.enVol) return tourneeFilePartir(tid, f, [demande]);
   if (!f.attente) { var a = { demandes: [], fin: null }; a.promesse = new Promise(function(r) { a.fin = r; }); f.attente = a; }
@@ -5806,18 +5816,20 @@ function sbSaveTournee(t, avant) {
 }
 function tourneeFilePartir(tid, f, demandes) {
   f.enVol = true;
-  var no = f.no = (f.no || 0) + 1, ref = f.ref, cible = null, ctl = null, p, reprise = false;
+  var no = f.no = (f.no || 0) + 1, ref = f.ref, cible = null, ctl = null, p;
+  // reprise seule (aucune demande de l'utilisateur dans ce départ) : jamais reprise à son tour
+  var reprise = demandes.length > 0 && demandes.every(function(d) { return !!d.reprise; });
   try {
     // changements de chaque demande ordinaire relevés AVANT toute réconciliation (revue native P2 sur cd08494)
     var instants = demandes.map(function(d) { if (d.avant || !d.t) return null; try { return JSON.parse(JSON.stringify(d.t)); } catch(e) { return null; } });
     demandes.forEach(function(d, i) {
       var x = d.t;
-      if (d.reprise) reprise = true;
       if (d.avant) { try { x = d.avant(); } catch(e) { x = null; console.warn('[tournée] préparation de l\'envoi :', e && e.message); } }
-      else { try { x = tourneeReconcilier(tid, x, ref, instants[i]); } catch(e) { x = d.t; } }
+      else { try { x = tourneeReconcilier(tid, x, d.reprise ? d.base : ref, instants[i], !!d.reprise); } catch(e) { x = d.t; } }
       if (x) cible = x; // la dernière demande encore valable porte l'état à envoyer
     });
     try { f.ref = cible ? JSON.parse(JSON.stringify(cible)) : ref; } catch(e) { f.ref = null; } // état porté par cet envoi
+    tourneeRefNoter(tid, f.ref);
     ctl = (cible && typeof AbortController === 'function') ? new AbortController() : null;
     p = cible ? Promise.resolve(sbEnvoyerTournee(cible, ctl ? ctl.signal : undefined)) : Promise.resolve(undefined);
   } catch(e) { p = Promise.resolve(undefined); }
@@ -5827,13 +5839,31 @@ function tourneeFilePartir(tid, f, demandes) {
       if (f.no !== no || !f.enVol) return; // envoi déjà abandonné au délai : sa réponse tardive ne touche plus à rien
       f.enVol = false;
       if (minuteur !== null) { try { clearTimeout(minuteur); } catch(e) {} }
+      // rien écrit (délai dépassé, coupure, erreur) : la référence revient à l'état d'avant cet envoi, ses changements seront repris
+      var echoue = !!cible && (depasse || !!(r && r.echec));
+      if (echoue) { f.ref = ref; tourneeRefNoter(tid, ref); }
+      var dReprise = (echoue && !reprise) ? { t: cible, avant: null, reprise: true, base: ref } : null;
       var a = f.attente; f.attente = null;
-      if (a) { try { a.fin(tourneeFilePartir(tid, f, a.demandes)); } catch(e) { a.fin(undefined); } }
-      else if (depasse && cible && !reprise) { try { tourneeFilePartir(tid, f, [{ t: cible, avant: null, reprise: true }]); } catch(e) {} }
-      else if (_tourneeFile[tid] === f) delete _tourneeFile[tid];
+      if (a) {
+        if (dReprise) a.demandes.unshift(dReprise); // reprise d'abord, puis les demandes plus récentes (la dernière gagne)
+        try { a.fin(tourneeFilePartir(tid, f, a.demandes)); } catch(e) { a.fin(undefined); }
+      }
+      else if (dReprise && depasse) { try { tourneeFilePartir(tid, f, [dReprise]); } catch(e) {} }
+      else if (dReprise && typeof setTimeout === 'function') {
+        // échec : reprise UNE fois, 30 s plus tard (jamais tout de suite contre une base en difficulté)
+        if (f.repriseMinuteur) { try { clearTimeout(f.repriseMinuteur); } catch(e) {} }
+        f.repriseMinuteur = setTimeout(function() {
+          f.repriseMinuteur = null;
+          try {
+            if (!f.enVol) tourneeFilePartir(tid, f, [dReprise]);
+            else { if (!f.attente) { var a2 = { demandes: [], fin: null }; a2.promesse = new Promise(function(x) { a2.fin = x; }); f.attente = a2; } f.attente.demandes.unshift(dReprise); }
+          } catch(e) {}
+        }, TOURNEE_REPRISE_MS);
+      }
+      else if (_tourneeFile[tid] === f && !f.repriseMinuteur) delete _tourneeFile[tid];
       rendre(depasse ? undefined : r);
     };
-    p.then(function(r) { suite(r, false); }, function() { suite(undefined, false); });
+    p.then(function(r) { suite(r, false); }, function() { suite({ echec: true }, false); });
     if (cible && typeof setTimeout === 'function') {
       minuteur = setTimeout(function() {
         if (f.no !== no || !f.enVol) return;
@@ -5851,9 +5881,13 @@ function tourneeFilePartir(tid, f, demandes) {
 // écarts du relevé avec ref (changements locaux en attente) sont reportés sur
 // la tournée COURANTE, champ par champ et arrêt par arrêt (repère : numéro de commande de l'arrêt, sinon son numéro d'ordre) ;
 // arrêt retiré localement : retiré ; ajouté localement : gardé ; ajouté ailleurs : gardé (à la fin si l'ordre a changé localement).
-function tourneeReconcilier(tid, t, ref, instant) {
+// prudent (reprise d'un envoi en échec) : un champ n'est reporté que si la tournée courante porte encore la valeur de ref.
+function tourneeReconcilier(tid, t, ref, instant, prudent) {
   var liste = (typeof tournees !== 'undefined' && Array.isArray(tournees)) ? tournees : null, cour = null, i;
   if (liste) for (i = 0; i < liste.length; i++) { if (liste[i] && String(liste[i].id) === tid) { cour = liste[i]; break; } }
+  // reprise sans état d'avant connu : seulement si la tournée affichée est l'objet repris (jamais un ancien objet par-dessus la
+  // tournée courante, jamais une tournée supprimée entre-temps recréée)
+  if (prudent && (!ref || !cour)) return (cour && cour === t) ? t : null;
   if (!t || !ref || !cour) return t;
   var js = function(v) { return v === undefined ? '~' : JSON.stringify(v); };
   var loc = instant || t; // changements de CETTE demande, tels que relevés au départ
@@ -5865,6 +5899,7 @@ function tourneeReconcilier(tid, t, ref, instant) {
     Object.keys(loc || {}).concat(Object.keys(base || {})).forEach(function(k) {
       if (vus[k] || k === 'stops' || k === 'id') return; vus[k] = true;
       if (js(loc ? loc[k] : undefined) === js(base ? base[k] : undefined)) return;
+      if (prudent && js(dest[k]) !== js(base ? base[k] : undefined)) return; // changé depuis : jamais écrasé par une reprise
       if (loc && k in loc) dest[k] = loc[k]; else delete dest[k];
     });
   };
@@ -5940,9 +5975,9 @@ async function sbEnvoyerTournee(t, signal) {
       // message clair, la tournée locale reprend l'état de la base (rien n'est rejoué)
       if (rtRefusCaisseValidee(resp.status, e)) { toast(RT_MSG_TOURNEE_CAISSE_VALIDEE, 'err'); await sbRechargerTournee(t.id); return { refuse: true }; }
       console.warn('sbSaveTournee erreur', resp.status, e);
-    } else {
+      return { echec: true, status: resp.status }; // v7.5.211 : rien écrit → la file reprend ces changements une fois
     }
-  } catch(e) { console.warn('Supabase save tournee:', e.message); }
+  } catch(e) { console.warn('Supabase save tournee:', e.message); return { echec: true }; }
 }
 // v7.5.184 : relit UNE tournée dans la base et remplace la copie locale (absente de la base -> retirée de la liste)
 async function sbRechargerTournee(id) {
@@ -8423,6 +8458,10 @@ function startPolling() {
           tData.forEach(function(r) {
             var idx = tournees.findIndex(function(t){ return t.id === r.id; });
             var mapped = { id:r.id, livreur:r.livreur||'', date:r.date_tournee||'', statut:r.statut||'préparée', stops:r.stops||[] };
+            // v7.5.211 (règle des 10 retours, relecture complète) : tournée dont un enregistrement est en cours, en attente ou à
+            // reprendre (file de la tournée) : la relève ne la remplace pas (elle effacerait à l'écran des changements locaux pas
+            // encore écrits : arrêt « livré », signataire, encaissement) ; elle sera relue à la relève suivante, file vide
+            if (idx > -1 && typeof _tourneeFile !== 'undefined' && _tourneeFile[String(r.id)]) return;
             if (idx > -1) {
               var oldStops = JSON.stringify(tournees[idx].stops);
               var newStops = JSON.stringify(mapped.stops);
