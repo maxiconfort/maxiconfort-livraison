@@ -1381,6 +1381,88 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           test('code : la relève ne remplace pas une tournée dont la file est occupée (en vol ou en attente)',
             /if \(idx > -1 && typeof _tourneeFile !== 'undefined' && _tourneeFile\[String\(r\.id\)\]\) return;/.test(html));
         }
+        {
+          // 12e RETOUR (revue native P2 sur 6bd5aad) — cas exact : succès de l'envoi de l'arrêt A ; pendant cet envoi, livraison +
+          // signataire de l'arrêt B en file ; l'envoi de B échoue ; la relève rend la version de la base (envoi 1 : B « en-route »).
+          // Avant : la tournée VIVANTE (qui contenait déjà B) était notée comme version de la base → la fusion effaçait B.
+          const bacX = () => { const b = bacArret(() => ({ ok: true })); b.tournees = [TOURNEE([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })])]; b.tourneeServeurNoter(b.tournees[0]); return b; };
+          let b = bacX(); let fin1 = null;
+          b._retourT = (n) => (n === 1 ? new Promise((ok) => { fin1 = ok; }) : n === 2 ? { echec: true } : undefined);
+          const t = b.tournees[0];
+          t.stops[0].statut = 'livré'; b.sbSaveTournee(t);
+          t.stops[1].statut = 'livré'; t.stops[1].signataire = 'Client essai'; b.sbSaveTournee(t);
+          fin1(); await attendre();
+          const refServeur = JSON.parse(JSON.stringify(b._tourneeServeur['T-1']));
+          b.tourneeRemplacer(0, JSON.parse(JSON.stringify(b._sauvT[0])));
+          test('ALIAS (12e retour, cas exact) : version de la base notée = COPIE FIGÉE de l\'envoi réussi (B « en-route »), jamais la tournée vivante ; la relève garde B « livré » + signataire (non enregistrés)',
+            b._sauvT.length === 2 && b._sauvT[0].stops[1].statut === 'en-route' && refServeur.stops[1].statut === 'en-route' && !refServeur.stops[1].signataire
+            && b.tournees[0].stops[0].statut === 'livré' && b.tournees[0].stops[1].statut === 'livré' && b.tournees[0].stops[1].signataire === 'Client essai' && b._tourneeNonEcrite['T-1'] === true,
+            [refServeur.stops, b.tournees[0].stops]);
+          // HORS LIGNE (trouvé à la revue des références) : l'envoi mis en file d'attente n'est PAS écrit dans la base → jamais noté
+          // comme version de la base ; tournée « non enregistrée »
+          {
+            const mis = [];
+            const bH = { console: { log() {}, warn() {} }, JSON, Date, Math, Number, Promise, navigator: { onLine: false }, SUPABASE_URL: 'https://x.invalid', SUPABASE_KEY: 'k',
+              sessionStorage: { getItem: () => null, setItem() {} }, offlineQueueAdd(type, d) { mis.push([type, d]); }, toast() {}, fetch: async () => { throw new Error('aucune requête attendue'); } };
+            vm.createContext(bH);
+            vm.runInContext(['var _tourneeOrdre = null;', extraireFonction('function tourneeOrdreMarque()'), extraireFonction('async function sbEnvoyerTournee(t')].join('\n'), bH);
+            const rH = await bH.sbEnvoyerTournee(TOURNEE([ARRET()]));
+            test('HORS LIGNE : sbEnvoyerTournee met la tournée en file d\'attente et rend un ÉCHEC (rien d\'écrit dans la base)', mis.length === 1 && mis[0][0] === 'tournee' && rH && rH.echec === true && rH.horsLigne === true, rH);
+          }
+          b = bacX(); b._retourT = () => ({ echec: true, horsLigne: true });
+          const sAvant = JSON.stringify(b._tourneeServeur['T-1']);
+          b.tournees[0].stops[0].statut = 'livré'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          test('HORS LIGNE : tournée marquée « non enregistrée », version de la base inchangée (l\'état mis en file n\'est pas tenu pour écrit)',
+            b._tourneeNonEcrite['T-1'] === true && JSON.stringify(b._tourneeServeur['T-1']) === sAvant);
+          // INVARIANT : après n'importe quelle suite d'opérations, modifier la tournée AFFICHÉE (tous ses arrêts, ajout d'un arrêt,
+          // statut) ne change JAMAIS la version de la base notée, le dernier état écrit, ni ce qui a été envoyé.
+          const figes = (x) => JSON.stringify([x._tourneeServeur, x._tourneeRefs, x._sauvT]);
+          const muter = (x) => x.tournees.forEach((tt) => { (tt.stops || []).forEach((s) => { s.statut = 'MUTÉ'; s.signataire = 'MUTÉ'; s.paie = 'MUTÉ'; s.instr = 'MUTÉ'; }); (tt.stops || []).push(ARRET({ num: 99, cmdId: '#MUT' })); tt.statut = 'MUTÉ'; });
+          const invariant = (x) => { const avant = figes(x); muter(x); return figes(x) === avant; };
+          const res = [];
+          // 1) le cas exact ci-dessus, état final
+          b = bacX(); fin1 = null;
+          b._retourT = (n) => (n === 1 ? new Promise((ok) => { fin1 = ok; }) : n === 2 ? { echec: true } : undefined);
+          b.tournees[0].stops[0].statut = 'livré'; b.sbSaveTournee(b.tournees[0]); b.tournees[0].stops[1].signataire = 'X'; b.sbSaveTournee(b.tournees[0]);
+          fin1(); await attendre(); b.tourneeRemplacer(0, JSON.parse(JSON.stringify(b._sauvT[0])));
+          res.push(['succès puis échec en file puis relève', invariant(b)]);
+          // 2) envoi EN VOL : la tournée affichée est modifiée pendant l'envoi (avant et après la réponse)
+          b = bacX(); fin1 = null; b._retourT = (n) => (n === 1 ? new Promise((ok) => { fin1 = ok; }) : undefined);
+          b.tournees[0].stops[0].statut = 'livré'; b.sbSaveTournee(b.tournees[0]); await attendre();
+          const pendant = invariant(b); fin1(); await attendre();
+          res.push(['pendant un envoi en vol', pendant], ['après sa réponse', invariant(b)]);
+          // 3) échec puis fusion par le temps réel, puis « Réessayer » réussi
+          b = bacX(); b._retourT = (n) => (n === 1 ? { echec: true } : undefined);
+          b.tournees[0].stops[1].signataire = 'X'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          const rtI = JSON.parse(JSON.stringify(b._tourneeServeur['T-1'])); rtI.stops[0].paie = 'CB'; b.tourneeRemplacer(0, rtI);
+          res.push(['échec puis fusion', invariant(b)]);
+          b = bacX(); b._retourT = (n) => (n === 1 ? { echec: true } : undefined);
+          b.tournees[0].stops[1].signataire = 'X'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          b.tourneeRemplacer(0, JSON.parse(JSON.stringify(b._tourneeServeur['T-1']))); b.tourneeReessayer(); await attendre();
+          res.push(['« Réessayer » réussi', invariant(b)]);
+          // 4) demande en attente + tournée REMPLACÉE pendant l'envoi (réconciliation, arrêt ajouté localement)
+          b = bacX(); fin1 = null; b._retourT = (n) => (n === 1 ? new Promise((ok) => { fin1 = ok; }) : undefined);
+          b.sbSaveTournee(b.tournees[0]); const tAnc = b.tournees[0];
+          tAnc.stops.push(ARRET({ num: 3, cmdId: '#E1' })); tAnc.stops[0].statut = 'arrivé'; b.sbSaveTournee(tAnc);
+          b.tournees[0] = JSON.parse(JSON.stringify(b._sauvT[0])); b.tournees[0].stops[1].paie = 'CB';
+          fin1(); await attendre();
+          res.push(['réconciliation (tournée remplacée, arrêt ajouté)', invariant(b)]);
+          // 5) délai dépassé
+          b = bacX(); b._retourT = () => new Promise(() => {});
+          b.sbSaveTournee(b.tournees[0]); await attendre(); declencher(b); await attendre();
+          res.push(['délai dépassé', invariant(b)]);
+          // 6) chargement complet (fusion de la liste)
+          b = bacX(); b._retourT = (n) => (n === 1 ? { echec: true } : undefined);
+          b.tournees[0].stops[0].signataire = 'X'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          b.tournees = b.tourneeFusionnerListe([JSON.parse(JSON.stringify(b._tourneeServeur['T-1']))], b.tournees);
+          res.push(['chargement complet', invariant(b)]);
+          // 7) remise d'un arrêt après un statut refusé (demande « avant »)
+          b = bacArret(() => REFUS); b.commandes = [CMD()]; b.tournees = [TOURNEE([ARRET()])]; b.tourneeServeurNoter(b.tournees[0]);
+          b.chgStatut('#A1', 'livré'); await attendre();
+          res.push(['statut refusé et arrêt remis', invariant(b)]);
+          test('INVARIANT (12e retour) : après chaque suite d\'opérations, modifier la tournée affichée ne change JAMAIS la version de la base notée, le dernier état écrit, ni les envois',
+            res.every((x) => x[1] === true), res.filter((x) => !x[1]).map((x) => x[0]));
+        }
         // résultat rendu aux appelants : celui de l'envoi qui a porté leur demande ; tournée sans identifiant : envoi direct
         bA = bacArret(() => ({ ok: true }));
         let finir1 = null;

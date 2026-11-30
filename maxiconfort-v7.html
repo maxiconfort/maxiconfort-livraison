@@ -5908,7 +5908,10 @@ function sbSaveTournee(t, avant) {
 }
 function tourneeFilePartir(tid, f, demandes) {
   f.enVol = true;
-  var no = f.no = (f.no || 0) + 1, ref = f.ref, cible = null, ctl = null, p;
+  // v7.5.211 (12e retour, revue native P2 sur 6bd5aad) : « envoye » = copie FIGÉE de ce qui part, prise au départ. « cible »
+  // est la tournée VIVANTE (affichée) : elle peut recevoir d'autres changements pendant l'envoi, qui n'étaient pas dans la requête.
+  // Seule la copie figée sert de référence (dernier état écrit, dernière version connue de la base).
+  var no = f.no = (f.no || 0) + 1, ref = f.ref, cible = null, envoye = null, ctl = null, p;
   try {
     // changements de chaque demande ordinaire relevés AVANT toute réconciliation (revue native P2 sur cd08494)
     var instants = demandes.map(function(d) { if (d.avant || !d.t) return null; try { return JSON.parse(JSON.stringify(d.t)); } catch(e) { return null; } });
@@ -5918,7 +5921,8 @@ function tourneeFilePartir(tid, f, demandes) {
       else { try { x = tourneeReconcilier(tid, x, ref, instants[i]); } catch(e) { x = d.t; } }
       if (x) cible = x; // la dernière demande encore valable porte l'état à envoyer
     });
-    try { f.ref = cible ? JSON.parse(JSON.stringify(cible)) : ref; } catch(e) { f.ref = null; } // état porté par cet envoi
+    try { envoye = cible ? JSON.parse(JSON.stringify(cible)) : null; } catch(e) { envoye = null; }
+    f.ref = cible ? envoye : ref; // état porté par cet envoi (copie figée)
     tourneeRefNoter(tid, f.ref);
     ctl = (cible && typeof AbortController === 'function') ? new AbortController() : null;
     p = cible ? Promise.resolve(sbEnvoyerTournee(cible, ctl ? ctl.signal : undefined)) : Promise.resolve(undefined);
@@ -5934,7 +5938,7 @@ function tourneeFilePartir(tid, f, demandes) {
       var echoue = !!cible && (depasse || !!(r && r.echec));
       if (echoue) { f.ref = ref; tourneeRefNoter(tid, ref); tourneeNonEcriteMarquer(tid, true); }
       else if (cible && r && r.refuse) tourneeNonEcriteMarquer(tid, false);                      // refus définitif : la base fait foi
-      else if (cible) { tourneeServeurNoter(cible); tourneeNonEcriteMarquer(tid, false); }       // écrit
+      else if (cible) { if (envoye) tourneeServeurNoter(envoye); tourneeNonEcriteMarquer(tid, false); } // écrit : la copie FIGÉE envoyée, jamais la tournée vivante
       var a = f.attente; f.attente = null;
       if (a) { try { a.fin(tourneeFilePartir(tid, f, a.demandes)); } catch(e) { a.fin(undefined); } }
       else if (_tourneeFile[tid] === f) delete _tourneeFile[tid];
@@ -6019,7 +6023,9 @@ function tourneeOrdreMarque() {
   return e.app + ':' + e.no;
 }
 async function sbEnvoyerTournee(t, signal) {
-  if (!navigator.onLine) { offlineQueueAdd('tournee', t); return; }
+  // v7.5.211 (12e retour) : hors ligne, rien n'est écrit dans la base (mis en file d'attente) : la file de la tournée le traite comme
+  // un échec (tournée « non enregistrée », jamais tenue pour la version de la base)
+  if (!navigator.onLine) { offlineQueueAdd('tournee', t); return { echec: true, horsLigne: true }; }
   try {
     var _ordre = ''; try { _ordre = tourneeOrdreMarque(); } catch(x) { _ordre = ''; }
     var _ent = {
