@@ -22,9 +22,11 @@
 --      si son livreur est retiré dans une écriture séparée (retrait au dépôt, vente du bureau), puis passer « livré » sans
 --      contrôle des pièces. Ce chemin n'est PAS fermé ; il est journalisé et signalé à l'administrateur, par un déclencheur
 --      APRÈS écriture (commandes_trace_042 → interne.l042_tracer) :
---        a) retrait du livreur (ou sortie de RANOU) d'une commande concernée, découpée, aux pièces jamais déclarées → une ligne
+--        a) retrait du livreur (ou sortie de RANOU) d'une commande concernée aux pièces jamais déclarées (découpée ou non :
+--           avis chatgpt-review sur a2bd550, une commande jamais découpée est tracée aussi) → une ligne
 --           de drop_journal : « livreur_retire_pieces_non_declarees » (ou « transporteur_change_pieces_non_declarees ») ;
---        b) « livré » d'une commande NON concernée, découpée, aux pièces jamais déclarées → une ligne de drop_journal
+--        b) « livré » d'une commande NON concernée aux pièces jamais déclarées, découpée OU jamais découpée après un retrait
+--           tracé (a) → une ligne de drop_journal
 --           « livre_sans_controle_non_concernee » (commande, rôle, transporteur / livreur avant et après, heure, n° de la ligne
 --           du retrait s'il y en a une) ET une alerte de drop_alertes (type existant « livre_sans_confirmation », clé
 --           « non_concernee:<commande>:<cycle> ») : elle apparaît dans la liste des alertes de la page Dropshipping, sans
@@ -37,7 +39,7 @@
 --        « TRACE_IMPOSSIBLE : journal indisponible, réessayez ; rien n'a été enregistré » (P0001, rien n'est écrit).
 --      Chemin normal (journal disponible) : rien n'est bloqué, comme avant. L'ALERTE reste « au mieux » (son propre bloc
 --      d'exception : si elle ne peut pas être créée, l'écriture passe, la ligne de journal fait foi, un avertissement part dans
---      les journaux de la base). Une commande jamais découpée (sans livreur depuis toujours, GLS…) ne produit aucune ligne.
+--      les journaux de la base). Une commande jamais découpée et jamais retirée (sans livreur depuis toujours, GLS…) ne produit aucune ligne.
 -- La migration elle-même ne crée, ne modifie ni ne supprime aucune ligne (fonctions et un déclencheur seulement). Les lignes de
 -- journal et les alertes sont écrites ensuite, par le déclencheur, à chaque passage par le chemin tracé. Rejouable. Une seule
 -- transaction.
@@ -224,8 +226,11 @@ begin
   begin
     if public.session_role() is null then return null; end if;                 -- comme la garde : sessions de l'application
     select count(*), max(cycle) into v_n, v_cycle from public.commande_pieces where cmd_id = new.id;
-    if coalesce(v_n, 0) = 0 then return null; end if;                          -- jamais découpée : aucune trace
-    if not interne.l042_pieces_jamais_declarees(new.id) then return null; end if;   -- pièce déclarée : la garde contrôle toujours
+    v_n := coalesce(v_n, 0);
+    -- (avis chatgpt-review PR 31 sur a2bd550) une commande JAMAIS découpée (aucune pièce) est elle aussi « aux pièces jamais
+    -- déclarées » : son retrait du livreur est tracé, et son « livré » sans contrôle aussi s'il suit un tel retrait (sinon : vente
+    -- du bureau ou envoi GLS ordinaire, aucune ligne)
+    if v_n > 0 and not interne.l042_pieces_jamais_declarees(new.id) then return null; end if;   -- pièce déclarée : la garde contrôle toujours
     v_avant := tg_op = 'UPDATE' and interne.l041_concernee(old.transporteur, old.livreur, old.id);
     v_apres := interne.l041_concernee(new.transporteur, new.livreur, new.id);
     v_det := jsonb_build_object('role', public.session_role(), 'ecriture', lower(tg_op), 'heure', now(),
@@ -238,10 +243,12 @@ begin
       v_action := case when coalesce(btrim(new.livreur), '') = '' then 'livreur_retire_pieces_non_declarees'
                        else 'transporteur_change_pieces_non_declarees' end;
     elsif v_livre and not v_avant and not v_apres then
-      -- b) « livré » accepté sans contrôle des pièces (commande non concernée, découpée, pièces jamais déclarées)
-      v_action := 'livre_sans_controle_non_concernee';
+      -- b) « livré » accepté sans contrôle des pièces (commande non concernée, pièces jamais déclarées : découpée, ou jamais
+      --    découpée APRÈS un retrait tracé de son livreur)
       select max(j.id) into v_retrait from public.drop_journal j
        where j.cmd_id = new.id and j.action in ('livreur_retire_pieces_non_declarees', 'transporteur_change_pieces_non_declarees');
+      if v_n = 0 and v_retrait is null then return null; end if;               -- jamais découpée, jamais retirée : rien à tracer
+      v_action := 'livre_sans_controle_non_concernee';
       v_det := v_det || jsonb_build_object('retrait_journal_id', v_retrait);
     else
       return null;                                                             -- hors du chemin tracé : rien à écrire
@@ -262,9 +269,9 @@ begin
   -- 3) ALERTE « au mieux » (seulement pour le « livré » sans contrôle) : la ligne de journal ci-dessus fait foi
   if v_action = 'livre_sans_controle_non_concernee' then
     begin
-      perform interne.l041_alerte('livre_sans_confirmation', 'non_concernee:' || new.id || ':' || v_cycle, new.id, null, null,
-        'Livré SANS contrôle des pièces : ' || new.id || ' — commande non concernée (sans livreur ou hors RANOU), ' || v_n
-        || ' pièce(s) jamais déclarée(s) — par ' || interne.l041_acteur() || ' le '
+      perform interne.l041_alerte('livre_sans_confirmation', 'non_concernee:' || new.id || ':' || coalesce(v_cycle, 0), new.id, null, null,
+        'Livré SANS contrôle des pièces : ' || new.id || ' — commande non concernée (sans livreur ou hors RANOU), '
+        || case when v_n = 0 then 'jamais découpée en pièces' else v_n || ' pièce(s) jamais déclarée(s)' end || ' — par ' || interne.l041_acteur() || ' le '
         || to_char(now() at time zone 'Europe/Paris', 'DD/MM/YYYY "à" HH24:MI')
         || case when v_retrait is not null then ' — son livreur avait été retiré auparavant (voir le journal)' else '' end, null);
     exception when others then

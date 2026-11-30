@@ -562,6 +562,20 @@ grant select, insert, update, delete on storage.objects to anon;
   test('#N11 : livreur changé (A → B, toujours concernée) → aucune trace ; passée en GLS dans une écriture séparée → ligne « transporteur_change_pieces_non_declarees » ; « livré » accepté, tracé et relié',
     jN11a.length === 0 && jN11b.length === 1 && jN11b[0].action === 'transporteur_change_pieces_non_declarees' && jN11b[0].details.transporteur_apres === 'GLS'
     && eN11 === null && jN11c.length === 2 && Number(jN11c[1].details.retrait_journal_id) === Number(jN11c[0].id) && (await al('#N11')).length === 1, [jN11a, jN11b, eN11, jN11c]);
+  // (avis chatgpt-review PR 31 sur a2bd550) commande CONCERNÉE JAMAIS DÉCOUPÉE (aucune pièce) : retrait du livreur dans une 1re
+  // écriture, puis « livré » dans une 2e. Avant : aucune ligne (le traceur s'arrêtait sur « aucune pièce ») — choix B contourné.
+  await cmd('#N31', [{ produitId: 'ps90', nom: 'Sommier fictif 90', qte: 1 }], 120);
+  const eN15a = await echec('admin', "update public.commandes set livreur = '' where id = '#N31'");
+  const jN15a = await jr('#N31');
+  const eN15b = await echec('admin', "update public.commandes set statut = 'livré' where id = '#N31'");
+  const jN15b = await jr('#N31'), aN15 = await al('#N31');
+  test('#N31 (concernée, JAMAIS découpée) : retrait du livreur accepté ET tracé (« livreur_retire_pieces_non_declarees », 0 pièce), aucune pièce créée',
+    eN15a === null && jN15a.length === 1 && jN15a[0].action === 'livreur_retire_pieces_non_declarees' && jN15a[0].details.pieces_non_declarees === 0
+    && jN15a[0].details.livreur_avant === 'Livreur-A' && (await nb("public.commande_pieces where cmd_id = '#N31'")) === 0, [eN15a, jN15a]);
+  test('#N31 … puis « livré » dans une 2e écriture : accepté, tracé (« livre_sans_controle_non_concernee », relié au retrait) ET signalé (alerte « jamais découpée », livreur retiré)',
+    eN15b === null && jN15b.length === 2 && jN15b[1].action === 'livre_sans_controle_non_concernee' && Number(jN15b[1].details.retrait_journal_id) === Number(jN15b[0].id)
+    && aN15.length === 1 && aN15[0].cle === 'non_concernee:#N31:0' && /jamais découpée/.test(aN15[0].message) && /livreur avait été retiré/.test(aN15[0].message), [eN15b, jN15b, aN15]);
+  test('#N31 : la commande jamais découpée et JAMAIS retirée (#N10, sans livreur depuis toujours) ne produit toujours aucune ligne', (await jr('#N10')).length === 0 && (await al('#N10')).length === 0);
   // TRACE OBLIGATOIRE (avis chatgpt-review sur 3aba95e, point 1 ; application stricte du choix B de Borhen : « on laisse passer,
   // mais tout est tracé, personne ne peut le faire en cachette ») : le journal est rendu INÉCRIVABLE (déclencheur d'essai) →
   // les deux écritures du chemin sont REFUSÉES (« TRACE_IMPOSSIBLE »), rien n'est enregistré ; l'alerte reste « au mieux ».
@@ -583,6 +597,11 @@ grant select, insert, update, delete on storage.objects to anon;
   const eN12g = await echec('admin', "update public.commandes set transporteur = 'GLS' where id = '#N12'");
   test('journal en PANNE : la SORTIE DE RANOU (passage en GLS) de cette commande est refusée de la même façon, rien d\'enregistré',
     !!eN12g && eN12g.includes(MSG_TRACE) && (await un(P, "select transporteur from public.commandes where id = '#N12'")).transporteur === 'RANOU', eN12g);
+  // (avis sur a2bd550) journal en PANNE : retrait du livreur d'une commande concernée JAMAIS découpée → refusé aussi, rien d'enregistré
+  await cmd('#N32', [{ produitId: 'ps90', nom: 'Sommier fictif 90', qte: 1 }], 120);
+  const eN16 = await echec('admin', "update public.commandes set livreur = '' where id = '#N32'");
+  test('#N32, journal en PANNE : retrait du livreur d\'une commande concernée JAMAIS découpée REFUSÉ — « ' + MSG_TRACE + ' » ; livreur gardé, aucune ligne',
+    !!eN16 && eN16.includes(MSG_TRACE) && (await un(P, "select livreur from public.commandes where id = '#N32'")).livreur === 'Livreur-A' && (await jr('#N32')).length === 0, eN16);
   // #N14 (test demandé) : sans livreur depuis toujours, découpée à l'ouverture de sa fiche → « livré » sans contrôle des pièces
   await cmd('#N14', [{ produitId: 'ps90', nom: 'Sommier fictif 90', qte: 1 }], 120, { livreur: '' });
   await rpc('admin', 'public.drop_pieces($1)', ['#N14']);
