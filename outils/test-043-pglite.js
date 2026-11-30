@@ -93,13 +93,12 @@ const ARRET = (statut) => JSON.stringify([{ num: 1, cmdId: '#E1', client: 'Clien
     return { db, err };
   }
   // une requête de l'appli, comme PostgREST : transaction, rôle anon, en-têtes dans request.headers
-  async function envoyer(db, entetes, id, statut, stops, extraCol) {
+  async function envoyer(db, entetes, id, statut, stops, sqlLibre) {
     await db.exec('begin');
     try {
       await db.query("select set_config('request.headers', $1, true)", [JSON.stringify(Object.assign({ 'content-type': 'application/json' }, entetes || {}))]);
       await db.exec('set local role anon');
-      if (extraCol) await db.query('insert into public.tournees (id, livreur, date_tournee, statut, stops, ordre_ecritures) values ($1, $2, $3, $4, $5::jsonb, $6::jsonb) on conflict (id) do update set statut = excluded.statut, stops = excluded.stops, ordre_ecritures = excluded.ordre_ecritures',
-        [id, 'LIVREUR-TEST', '2026-11-30', statut, stops, extraCol]);
+      if (sqlLibre) await db.query(sqlLibre);
       else await db.query(UPSERT, [id, 'LIVREUR-TEST', '2026-11-30', statut, stops]);
       await db.exec('commit'); return null;
     } catch (e) { await db.exec('rollback'); return String(e && e.message || e); }
@@ -107,6 +106,9 @@ const ARRET = (statut) => JSON.stringify([{ num: 1, cmdId: '#E1', client: 'Clien
   const ligne = async (db, id) => (await db.query('select * from public.tournees where id = $1', [id])).rows[0] || null;
   const statutArret = (l) => l && l.stops && l.stops[0] && l.stops[0].statut;
   const H = (marque) => ({ 'x-tournee-ordre': marque });
+  const app = (m) => m.split(':')[0], num = (m) => Number(m.split(':')[1]);
+  // repères notés (lus en propriétaire : la table est privée)
+  const notes = async (db, id) => { const r = (await db.query('select appareil, no::text as no from interne.tournees_ordre where tournee_id = $1 order by appareil', [id])).rows; const o = {}; r.forEach((x) => { o[x.appareil] = Number(x.no); }); return o; };
 
   console.log('\n1. MIGRATION 043 TELLE QUELLE');
   const { db, err } = await nouvelleBase(true);
@@ -116,24 +118,29 @@ const ARRET = (statut) => JSON.stringify([{ num: 1, cmdId: '#E1', client: 'Clien
   await db.exec('set role l43_postgres'); let e2 = null; try { await db.exec(SQL_043); } catch (e) { e2 = e.message; try { await db.exec('rollback'); } catch (_e) { /* rien */ } } await db.exec('reset role');
   test('migration 043 rejouable une 2e fois sans erreur', e2 === null, e2);
   const anc = await ligne(db, 'T-ANC');
-  test('tournée créée avant la migration : intacte, carte des repères vide', anc && anc.statut === 'terminée' && statutArret(anc) === 'livré' && JSON.stringify(anc.ordre_ecritures) === '{}', anc);
-  test('aucune autre ligne créée ni supprimée par la migration', (await db.query('select count(*)::int as n from public.tournees')).rows[0].n === 1);
+  test('tournée créée avant la migration : intacte ; table public.tournees NON modifiée (aucune colonne ajoutée)',
+    anc && anc.statut === 'terminée' && statutArret(anc) === 'livré' && JSON.stringify(Object.keys(anc).sort()) === JSON.stringify(['date_tournee', 'id', 'livreur', 'statut', 'stops', 'updated_at']), anc && Object.keys(anc));
+  test('aucune autre ligne créée ni supprimée par la migration ; table des repères vide',
+    (await db.query('select count(*)::int as n from public.tournees')).rows[0].n === 1 && (await db.query('select count(*)::int as n from interne.tournees_ordre')).rows[0].n === 0);
+  const eLire = await envoyer(db, {}, null, null, null, 'select * from interne.tournees_ordre');
+  const eEcrire = await envoyer(db, {}, null, null, null, "insert into interne.tournees_ordre (tournee_id, appareil, no) values ('T-2', 'aaaaaaaaaaaaaaaa', 99999999999999)");
+  test('navigateur (anon) : AUCUN accès à la table des repères (ni lecture, ni écriture)', /permission denied/.test(eLire || '') && /permission denied/.test(eEcrire || ''), [eLire, eEcrire]);
 
   console.log('\n2. APPAREILS EN v7.5.210 (aucun repère) : comme avant');
   test('création sans repère acceptée', (await envoyer(db, {}, 'T-1', 'en-cours', ARRET('en-route'))) === null);
-  test('mise à jour sans repère acceptée, carte vide', (await envoyer(db, {}, 'T-1', 'en-cours', ARRET('livré'))) === null && statutArret(await ligne(db, 'T-1')) === 'livré' && JSON.stringify((await ligne(db, 'T-1')).ordre_ecritures) === '{}');
+  test('mise à jour sans repère acceptée, rien de noté', (await envoyer(db, {}, 'T-1', 'en-cours', ARRET('livré'))) === null && statutArret(await ligne(db, 'T-1')) === 'livré' && JSON.stringify(await notes(db, 'T-1')) === '{}');
   test('mise à jour sans repère sur une tournée d\'avant la migration acceptée', (await envoyer(db, {}, 'T-ANC', 'terminée', ARRET('livré'))) === null);
 
   console.log('\n3. L\'ÉCRITURE TARDIVE (cas de l\'avis sur cd08494)');
   const marqueA = appareil();
   const s0 = marqueA(), s1 = marqueA(), s2 = marqueA(); // s0 : création ; s1 : envoi abandonné au délai (« livré ») ; s2 : remise (« en-route »)
-  test('repères de l\'appli : « appareil:numéro », numéros croissants', /^[a-z0-9]{16}:\d+$/.test(s1) && Number(s2.split(':')[1]) > Number(s1.split(':')[1]), [s1, s2]);
-  test('création avec repère acceptée', (await envoyer(db, H(s0), 'T-2', 'en-cours', ARRET('en-route'))) === null);
+  test('repères de l\'appli : « appareil:numéro », numéros croissants', /^[a-z0-9]{16}:\d+$/.test(s1) && num(s2) > num(s1), [s1, s2]);
+  test('création avec repère acceptée, numéro noté', (await envoyer(db, H(s0), 'T-2', 'en-cours', ARRET('en-route'))) === null && (await notes(db, 'T-2'))[app(s0)] === num(s0));
   test('envoi suivant (arrêt remis « en-route ») écrit en premier : accepté', (await envoyer(db, H(s2), 'T-2', 'en-cours', ARRET('en-route'))) === null);
   const eTard = await envoyer(db, H(s1), 'T-2', 'en-cours', ARRET('livré'));
   const l2 = await ligne(db, 'T-2');
-  test('envoi ABANDONNÉ écrit en base APRÈS (arrêt « livré ») → IGNORÉ : l\'arrêt reste « en-route », SANS erreur rendue (aucune relance de l\'appli)',
-    eTard === null && statutArret(l2) === 'en-route' && l2.ordre_ecritures[s2.split(':')[0]] === Number(s2.split(':')[1]), [eTard, l2]);
+  test('envoi ABANDONNÉ écrit en base APRÈS (arrêt « livré ») → IGNORÉ : l\'arrêt reste « en-route », SANS erreur rendue (aucune relance de l\'appli), numéro noté inchangé',
+    eTard === null && statutArret(l2) === 'en-route' && (await notes(db, 'T-2'))[app(s2)] === num(s2), [eTard, l2]);
   {
     const sans = await nouvelleBase(false);
     const m = appareil(), a0 = m(), a1 = m(), a2 = m();
@@ -148,46 +155,50 @@ const ARRET = (statut) => JSON.stringify([{ num: 1, cmdId: '#E1', client: 'Clien
   test('envoi plus récent du même appareil ensuite : accepté', (await envoyer(db, H(s3), 'T-2', 'en-cours', ARRET('arrivé'))) === null && statutArret(await ligne(db, 'T-2')) === 'arrivé');
   test('même repère rejoué → ignoré', (await envoyer(db, H(s3), 'T-2', 'en-cours', ARRET('livré'))) === null && statutArret(await ligne(db, 'T-2')) === 'arrivé');
 
-  console.log('\n4. PLUSIEURS APPAREILS, REPÈRES INVALIDES, VALEURS ENVOYÉES PAR LE CLIENT');
-  const marqueB = appareil(); let sB = marqueB();
-  sB = sB.split(':')[0] + ':1000'; // horloge de B très en retard : petit numéro
+  console.log('\n4. PLUSIEURS APPAREILS, REPÈRES INVALIDES');
+  const marqueB = appareil(); const sB = app(marqueB()) + ':1000'; // horloge de B très en retard : petit numéro
   test('autre appareil, numéro plus PETIT que ceux de A : accepté (comparaison par appareil seulement)',
     (await envoyer(db, H(sB), 'T-2', 'en-cours', ARRET('livré'))) === null && statutArret(await ligne(db, 'T-2')) === 'livré');
-  const carte = (await ligne(db, 'T-2')).ordre_ecritures;
-  test('carte : un numéro par appareil', Object.keys(carte).length === 2 && carte[sB.split(':')[0]] === 1000, carte);
+  const carte = await notes(db, 'T-2');
+  test('un numéro noté par appareil', Object.keys(carte).length === 2 && carte[app(sB)] === 1000 && carte[app(s3)] === num(s3), carte);
   for (const mauvais of ['', 'abc', 'ABCDEFGHIJKLMNOP:12', 'abcdefghijklmnop:', 'abcdefghijklmnop:1234567890123456789', 'abcdefghijklmnop:-5', 'abcdefghijklmnop:12:13']) {
     const r = await envoyer(db, H(mauvais), 'T-2', 'en-cours', ARRET('mauvais'));
-    const l = await ligne(db, 'T-2');
-    test('repère invalide « ' + mauvais + ' » → traité comme SANS repère : accepté, carte inchangée', r === null && statutArret(l) === 'mauvais' && JSON.stringify(l.ordre_ecritures) === JSON.stringify(carte), [r, l && l.ordre_ecritures]);
+    test('repère invalide « ' + mauvais + ' » → traité comme SANS repère : accepté, rien de noté', r === null && statutArret(await ligne(db, 'T-2')) === 'mauvais' && JSON.stringify(await notes(db, 'T-2')) === JSON.stringify(carte), r);
   }
-  test('sans repère après des écritures repérées : accepté, carte gardée', (await envoyer(db, {}, 'T-2', 'en-cours', ARRET('livré'))) === null && JSON.stringify((await ligne(db, 'T-2')).ordre_ecritures) === JSON.stringify(carte));
-  const triche = JSON.stringify({ [s3.split(':')[0]]: 1 });
-  test('carte envoyée par le client (mise à jour) → ignorée, carte de la base gardée',
-    (await envoyer(db, {}, 'T-2', 'en-cours', ARRET('livré'), triche)) === null && JSON.stringify((await ligne(db, 'T-2')).ordre_ecritures) === JSON.stringify(carte));
-  test('carte envoyée par le client (création) → ignorée', (await envoyer(db, {}, 'T-3', 'en-cours', ARRET('en-route'), triche)) === null && JSON.stringify((await ligne(db, 'T-3')).ordre_ecritures) === '{}');
+  test('sans repère après des écritures repérées : accepté, repères gardés', (await envoyer(db, {}, 'T-2', 'en-cours', ARRET('livré'))) === null && JSON.stringify(await notes(db, 'T-2')) === JSON.stringify(carte));
 
-  console.log('\n5. AVEC LES AUTRES DÉCLENCHEURS (verrou de caisse)');
+  console.log('\n5. AVEC LES AUTRES DÉCLENCHEURS (verrou de caisse), SUPPRESSION');
   const s4 = marqueA();
   const eVer = await envoyer(db, H(s4), 'T-2', 'verrouillée', ARRET('livré'));
-  test('écriture repérée REFUSÉE par le verrou de caisse : erreur du verrou, rien d\'écrit, numéro NON noté', /POINT_CAISSE_VALIDE/.test(eVer || '') && (await ligne(db, 'T-2')).ordre_ecritures[s4.split(':')[0]] === Number(s3.split(':')[1]), eVer);
+  test('écriture repérée REFUSÉE par le verrou de caisse : erreur du verrou, rien d\'écrit, numéro NON noté', /POINT_CAISSE_VALIDE/.test(eVer || '') && (await notes(db, 'T-2'))[app(s4)] === num(s3), eVer);
   const s5 = marqueA();
   test('… l\'envoi suivant du même appareil passe ensuite', (await envoyer(db, H(s5), 'T-2', 'en-cours', ARRET('en-route'))) === null && statutArret(await ligne(db, 'T-2')) === 'en-route');
-  const eSup = await (async () => { await db.exec('begin'); try { await db.exec('set local role anon'); await db.query("delete from public.tournees where id = 'T-3'"); await db.exec('commit'); return null; } catch (e) { await db.exec('rollback'); return e.message; } })();
-  test('suppression d\'une tournée : non concernée (inchangée)', eSup === null && (await ligne(db, 'T-3')) === null);
+  const s6old = marqueA(), s6 = marqueA();
+  await envoyer(db, H(s6), 'T-3', 'en-cours', ARRET('en-route'));
+  const eSup = await envoyer(db, {}, null, null, null, "delete from public.tournees where id = 'T-3'");
+  test('suppression d\'une tournée : acceptée (non concernée)', eSup === null && (await ligne(db, 'T-3')) === null, eSup);
+  test('… un ANCIEN envoi arrivé après la suppression ne RECRÉE pas la tournée', (await envoyer(db, H(s6old), 'T-3', 'en-cours', ARRET('livré'))) === null && (await ligne(db, 'T-3')) === null);
+  test('… un envoi plus récent la recrée (création légitime jamais bloquée)', (await envoyer(db, H(marqueA()), 'T-3', 'en-cours', ARRET('arrivé'))) === null && statutArret(await ligne(db, 'T-3')) === 'arrivé');
 
-  console.log('\n6. TAILLE BORNÉE ET RETOUR ARRIÈRE');
-  await db.exec('set role l43_postgres');
-  await db.exec('alter table public.tournees disable trigger tournees_043_ordre');
-  await db.query("update public.tournees set ordre_ecritures = (select jsonb_object_agg('a' || lpad(g::text, 15, '0'), g) from generate_series(1, 200) g) where id = 'T-2'");
-  await db.exec('alter table public.tournees enable trigger tournees_043_ordre');
-  await db.exec('reset role');
-  const s6 = marqueA();
-  const l6 = (await envoyer(db, H(s6), 'T-2', 'en-cours', ARRET('livré'))) === null ? await ligne(db, 'T-2') : null;
-  test('200 appareils notés : la carte repart de l\'appareil courant (taille bornée), écriture acceptée', l6 && Object.keys(l6.ordre_ecritures).length === 1 && statutArret(l6) === 'livré', l6 && Object.keys(l6.ordre_ecritures).length);
+  console.log('\n6. AUCUNE LIMITE DU NOMBRE D\'APPAREILS (avis chatgpt-review sur 5ac174e), RETOUR ARRIÈRE');
+  // 300 appareils écrivent la tournée APRÈS l'appareil A (au-delà de l'ancienne limite de 200) ; puis l'ancien envoi de A arrive
+  const sA1 = marqueA(), sA2 = marqueA();
+  await envoyer(db, H(sA2), 'T-4', 'en-cours', ARRET('en-route'));
+  let refusLeg = 0;
+  for (let k = 0; k < 300; k++) { const m = appareil(); if ((await envoyer(db, H(m()), 'T-4', 'en-cours', ARRET('en-route'))) !== null) refusLeg++; }
+  const n4 = Object.keys(await notes(db, 'T-4')).length;
+  test('300 autres appareils ensuite : toutes leurs écritures acceptées et notées (301 repères gardés, aucun effacé)', refusLeg === 0 && n4 === 301, [refusLeg, n4]);
+  const eA1 = await envoyer(db, H(sA1), 'T-4', 'en-cours', ARRET('livré'));
+  test('… puis l\'ANCIEN envoi de A arrive → toujours IGNORÉ (son repère n\'a pas été effacé)', eA1 === null && statutArret(await ligne(db, 'T-4')) === 'en-route', eA1);
+  test('… et un envoi plus récent de A passe', (await envoyer(db, H(marqueA()), 'T-4', 'en-cours', ARRET('arrivé'))) === null && statutArret(await ligne(db, 'T-4')) === 'arrivé');
   const retour = (SQL_043.match(/-- RETOUR ARRIÈRE[\s\S]*?--   commit;/) || [''])[0].split('\n').filter((x) => /^--   (begin|drop|commit)/.test(x)).map((x) => x.slice(5)).join('\n');
   await db.exec('set role l43_postgres'); let eR = null; try { await db.exec(retour); } catch (e) { eR = e.message; } await db.exec('reset role');
-  test('retour arrière (tel qu\'écrit dans la migration) : exécuté sans erreur', eR === null && /drop trigger if exists tournees_043_ordre/.test(retour), eR || retour);
-  test('… ensuite une écriture « ancienne » repérée passe comme avant la 043', (await envoyer(db, H(s1), 'T-2', 'en-cours', ARRET('ancien'))) === null && statutArret(await ligne(db, 'T-2')) === 'ancien');
+  test('retour arrière (tel qu\'écrit dans la migration) : exécuté sans erreur', eR === null && /drop trigger if exists tournees_043_ordre/.test(retour) && /drop trigger if exists tournees_043_noter/.test(retour), eR || retour);
+  const nTrig = (await db.query("select count(*)::int as n from pg_trigger where tgrelid = 'public.tournees'::regclass and tgname like 'tournees_043%'")).rows[0].n;
+  test('… plus aucun déclencheur 043, et une écriture « ancienne » repérée passe comme avant la 043', nTrig === 0 && (await envoyer(db, H(s1), 'T-2', 'en-cours', ARRET('ancien'))) === null && statutArret(await ligne(db, 'T-2')) === 'ancien');
+  await db.exec('set role l43_postgres'); let eR2 = null; try { await db.exec(SQL_043); } catch (e) { eR2 = e.message; try { await db.exec('rollback'); } catch (_e) { /* rien */ } } await db.exec('reset role');
+  test('… migration réappliquée après le retour arrière : sans erreur, repères d\'avant toujours là, protection revenue',
+    eR2 === null && (await notes(db, 'T-4'))[app(sA2)] > 0 && (await envoyer(db, H(sA1), 'T-4', 'en-cours', ARRET('livré'))) === null && statutArret(await ligne(db, 'T-4')) === 'arrivé', eR2);
 
   await db.close();
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');

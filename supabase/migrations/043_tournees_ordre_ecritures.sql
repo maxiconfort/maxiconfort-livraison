@@ -5,35 +5,40 @@
 -- peut y être écrit APRÈS le second et remettre une tournée périmée (ex. un arrêt « livré » que le refus de la commande avait
 -- fait remettre « en-route »).
 -- Cette migration :
---   1. ajoute public.tournees.ordre_ecritures (jsonb, '{}' par défaut) : pour chaque appareil, le numéro du DERNIER envoi écrit ;
---      cette colonne n'est écrite QUE par le déclencheur (une valeur envoyée par un client est remplacée) ;
---   2. ajoute le déclencheur AVANT écriture tournees_043_ordre (interne.l043_tournee_ordre) : il lit l'en-tête
---      x-tournee-ordre de la requête (« <appareil>:<numéro> », appareil = 16 caractères a-z 0-9, numéro = entier croissant
---      pour cet appareil ; envoyé par l'appli v7.5.211, fonction tourneeOrdreMarque) :
+--   1. ajoute la table privée interne.tournees_ordre (tournée, appareil, numéro du DERNIER envoi écrit). Une ligne par tournée et
+--      par appareil, AUCUNE limite de taille ni effacement (avis chatgpt-review sur 5ac174e : la version précédente, une carte
+--      dans la tournée vidée à 200 appareils, pouvait oublier un appareil et laisser repasser son ancien envoi) ; la table
+--      public.tournees n'est PAS modifiée (aucune colonne en plus : rien de plus à lire pour la relève des téléphones) ;
+--      aucun accès pour anon / authenticated (écrite et lue seulement par les déclencheurs) ;
+--   2. lit l'en-tête x-tournee-ordre de la requête (« <appareil>:<numéro> », appareil = 16 caractères a-z 0-9, numéro = entier
+--      croissant pour cet appareil ; envoyé par l'appli v7.5.211, fonction tourneeOrdreMarque) :
 --        - écriture SANS repère valable (appli v7.5.210 et plus anciennes, fonctions du serveur, éditeur SQL) : passe EXACTEMENT
---          comme aujourd'hui ; la carte des repères est gardée telle quelle ;
+--          comme aujourd'hui, rien n'est noté ;
 --        - écriture avec repère, numéro PLUS GRAND que le dernier écrit par CE même appareil sur cette tournée (ou premier) :
---          passe, le numéro est noté ;
---        - écriture avec repère, numéro inférieur ou égal (envoi plus ancien, arrivé en retard, ou envoi rejoué) : IGNORÉE en
---          silence (la ligne n'est pas modifiée, aucune erreur rendue, donc aucune relance de l'appli ; une ligne « log » dans
---          les journaux de la base). La comparaison est faite par appareil : l'horloge d'un appareil n'a jamais d'effet sur les
---          écritures d'un autre ;
---        - une création de tournée (insertion) n'est jamais refusée.
---      Les écritures sont comparées sur la ligne verrouillée (déclencheur AVANT mise à jour) : deux écritures simultanées sont
---      traitées l'une après l'autre. Plus de 200 appareils notés sur une même tournée : la carte repart de l'appareil courant
---      (taille bornée).
+--          passe ; le numéro est noté APRÈS l'écriture réellement faite (déclencheur APRÈS : une écriture refusée par un autre
+--          contrôle, ex. le verrou de caisse, n'est pas notée) ;
+--        - écriture avec repère, numéro inférieur ou égal (envoi plus ancien arrivé en retard, ou envoi rejoué) : IGNORÉE en
+--          silence par le déclencheur AVANT (ligne inchangée, ou pas recréée si la tournée a été supprimée entre-temps ; aucune
+--          erreur rendue, donc aucune relance de l'appli ; une ligne « log » dans les journaux de la base). La comparaison est
+--          faite par appareil : l'horloge d'un appareil n'a jamais d'effet sur les écritures d'un autre.
+--      Mise à jour : comparaison sur la ligne de la tournée verrouillée (déclencheur AVANT mise à jour) : deux écritures
+--      simultanées sont traitées l'une après l'autre.
 -- À APPLIQUER AVANT la mise en ligne de l'appli v7.5.211, comme la 042. Sans la 043, l'appli v7.5.211 fonctionne (l'en-tête
 -- est ignoré) mais sans cette protection. Prérequis : table public.tournees (colonnes id, stops) et schéma interne (019).
--- La migration ne supprime aucune donnée : ajout d'une colonne (valeur par défaut '{}' pour les tournées existantes), d'une
--- fonction et d'un déclencheur. Rejouable. Une seule transaction (begin / commit ci-dessous).
+-- La migration ne modifie ni ne supprime aucune donnée : une table privée (vide au départ), deux fonctions, deux
+-- déclencheurs. Rejouable. Une seule transaction (begin / commit ci-dessous).
+-- Taille : une ligne par tournée et par onglet qui l'a enregistrée (l'appli tire un identifiant par onglet).
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel dans l'éditeur SQL si besoin ; aucune donnée de tournée touchée) :
 --   begin;
 --   drop trigger if exists tournees_043_ordre on public.tournees;
+--   drop trigger if exists tournees_043_noter on public.tournees;
 --   drop function if exists interne.l043_tournee_ordre();
+--   drop function if exists interne.l043_tournee_noter();
+--   drop function if exists interne.l043_repere();
 --   commit;
---   (la colonne ordre_ecritures peut rester : l'appli ne la lit pas ; la retirer ne retire que les repères :
---    alter table public.tournees drop column if exists ordre_ecritures;)
+--   (la table interne.tournees_ordre peut rester : elle ne contient que les repères ; pour la retirer aussi :
+--    drop table if exists interne.tournees_ordre;)
 
 begin;
 
@@ -52,69 +57,94 @@ begin
   end if;
 end $$;
 
--- 1. Carte des derniers numéros écrits, par appareil
-alter table public.tournees add column if not exists ordre_ecritures jsonb not null default '{}'::jsonb;
+-- 1. Derniers numéros écrits, par tournée et par appareil (table privée)
+create table if not exists interne.tournees_ordre (
+  tournee_id text not null,
+  appareil text not null,
+  no bigint not null,
+  maj_le timestamptz not null default now(),
+  primary key (tournee_id, appareil));
+revoke all on table interne.tournees_ordre from public, anon, authenticated;
 
--- 2. Contrôle d'ordre
-create or replace function interne.l043_tournee_ordre() returns trigger
-language plpgsql set search_path = public, pg_catalog as $$
-declare
-  v_h text; v_app text; v_no bigint; v_der bigint; v_carte jsonb;
+-- 2. Repère de la requête en cours : (appareil, numéro), ou rien si l'en-tête est absent ou invalide
+create or replace function interne.l043_repere(out appareil text, out no bigint)
+language plpgsql stable set search_path = pg_catalog as $$
+declare v_h text;
 begin
-  -- la carte n'est jamais prise dans la requête : celle de la ligne (mise à jour) ou vide (création)
-  v_carte := '{}'::jsonb;
-  if tg_op = 'UPDATE' then
-    begin
-      if jsonb_typeof(old.ordre_ecritures) = 'object' then v_carte := old.ordre_ecritures; end if;
-    exception when others then v_carte := '{}'::jsonb;
-    end;
-  end if;
-  new.ordre_ecritures := v_carte;
   begin
     v_h := current_setting('request.headers', true)::json ->> 'x-tournee-ordre';
   exception when others then v_h := null;
   end;
-  if v_h is null or v_h !~ '^[a-z0-9]{16}:[0-9]{1,18}$' then
-    return new; -- écriture sans repère valable : comme avant la 043
+  if v_h is null or v_h !~ '^[a-z0-9]{16}:[0-9]{1,18}$' then return; end if;
+  appareil := split_part(v_h, ':', 1);
+  no := split_part(v_h, ':', 2)::bigint;
+end $$;
+revoke all on function interne.l043_repere() from public, anon, authenticated;
+
+-- 3. AVANT écriture : une écriture repérée plus ancienne que la dernière écrite par le même appareil est ignorée
+create or replace function interne.l043_tournee_ordre() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare r record; v_der bigint;
+begin
+  select * into r from interne.l043_repere();
+  if r.appareil is null then return new; end if; -- sans repère valable : comme avant la 043
+  select o.no into v_der from interne.tournees_ordre o where o.tournee_id = new.id::text and o.appareil = r.appareil;
+  if v_der is not null and r.no <= v_der then
+    raise log 'tournees_043_ordre : écriture périmée ignorée (tournée %, appareil %, n° % <= %)', new.id, r.appareil, r.no, v_der;
+    return null; -- écriture PÉRIMÉE : rien n'est écrit, aucune erreur
   end if;
-  v_app := split_part(v_h, ':', 1);
-  v_no := split_part(v_h, ':', 2)::bigint;
-  if tg_op = 'UPDATE' then
-    begin
-      v_der := case when jsonb_typeof(v_carte -> v_app) = 'number' then (v_carte ->> v_app)::bigint end;
-    exception when others then v_der := null;
-    end;
-    if v_der is not null and v_no <= v_der then
-      raise log 'tournees_043_ordre : écriture périmée ignorée (tournée %, appareil %, n° % <= %)', old.id, v_app, v_no, v_der;
-      return null; -- écriture PÉRIMÉE : ligne inchangée, aucune erreur
-    end if;
-  end if;
-  if (select count(*) from jsonb_object_keys(v_carte)) >= 200 then v_carte := '{}'::jsonb; end if;
-  new.ordre_ecritures := v_carte || jsonb_build_object(v_app, v_no);
   return new;
 end $$;
 revoke all on function interne.l043_tournee_ordre() from public, anon, authenticated;
 
+-- 4. APRÈS écriture réellement faite : le numéro est noté (jamais abaissé)
+create or replace function interne.l043_tournee_noter() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare r record;
+begin
+  select * into r from interne.l043_repere();
+  if r.appareil is null then return null; end if;
+  insert into interne.tournees_ordre as o (tournee_id, appareil, no) values (new.id::text, r.appareil, r.no)
+    on conflict (tournee_id, appareil) do update set no = greatest(o.no, excluded.no), maj_le = now();
+  return null;
+end $$;
+revoke all on function interne.l043_tournee_noter() from public, anon, authenticated;
+
 drop trigger if exists tournees_043_ordre on public.tournees;
 create trigger tournees_043_ordre before insert or update on public.tournees
   for each row execute function interne.l043_tournee_ordre();
+drop trigger if exists tournees_043_noter on public.tournees;
+create trigger tournees_043_noter after insert or update on public.tournees
+  for each row execute function interne.l043_tournee_noter();
 
--- 3. Auto-contrôle : une erreur annule toute la migration
+-- 5. Auto-contrôle : une erreur annule toute la migration
 do $$
 declare f text;
 begin
-  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'tournees'
-                   and column_name = 'ordre_ecritures' and data_type = 'jsonb' and is_nullable = 'NO') then
-    f := 'colonne public.tournees.ordre_ecritures (jsonb, non nulle)';
+  if to_regclass('interne.tournees_ordre') is null
+     or (select count(*) from information_schema.columns where table_schema = 'interne' and table_name = 'tournees_ordre'
+           and column_name in ('tournee_id', 'appareil', 'no')) <> 3 then
+    f := 'table interne.tournees_ordre (tournee_id, appareil, no)';
   end if;
-  if f is null and to_regprocedure('interne.l043_tournee_ordre()') is null then
-    f := 'fonction interne.l043_tournee_ordre()';
+  if f is null and (has_table_privilege('anon', 'interne.tournees_ordre', 'select') or has_table_privilege('anon', 'interne.tournees_ordre', 'insert')
+                    or has_table_privilege('authenticated', 'interne.tournees_ordre', 'select')) then
+    f := 'aucun accès de anon / authenticated à interne.tournees_ordre';
+  end if;
+  if f is null and (to_regprocedure('interne.l043_repere()') is null or to_regprocedure('interne.l043_tournee_ordre()') is null
+                    or to_regprocedure('interne.l043_tournee_noter()') is null) then
+    f := 'fonctions interne.l043_repere / l043_tournee_ordre / l043_tournee_noter';
   end if;
   if f is null and not exists (select 1 from pg_trigger t where t.tgrelid = 'public.tournees'::regclass and t.tgname = 'tournees_043_ordre'
                                  and not t.tgisinternal and t.tgfoid = 'interne.l043_tournee_ordre()'::regprocedure
                                  and t.tgenabled <> 'D' and (t.tgtype & 1) = 1 and (t.tgtype & 2) = 2
                                  and (t.tgtype & 4) = 4 and (t.tgtype & 16) = 16 and (t.tgtype & 8) = 0) then
     f := 'déclencheur tournees_043_ordre (AVANT création et mise à jour, par ligne, actif)';
+  end if;
+  if f is null and not exists (select 1 from pg_trigger t where t.tgrelid = 'public.tournees'::regclass and t.tgname = 'tournees_043_noter'
+                                 and not t.tgisinternal and t.tgfoid = 'interne.l043_tournee_noter()'::regprocedure
+                                 and t.tgenabled <> 'D' and (t.tgtype & 1) = 1 and (t.tgtype & 2) = 0
+                                 and (t.tgtype & 4) = 4 and (t.tgtype & 16) = 16 and (t.tgtype & 8) = 0) then
+    f := 'déclencheur tournees_043_noter (APRÈS création et mise à jour, par ligne, actif)';
   end if;
   if f is not null then raise exception 'Auto-contrôle 043 en échec : « % ». Migration annulée.', f; end if;
 end $$;
