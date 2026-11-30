@@ -1557,6 +1557,81 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           test('INVARIANT (chemin de la relève) : modifier la tournée affichée ne change ni la version de la base notée, ni le dernier état écrit, ni les envois',
             JSON.stringify([b._tourneeServeur, b._tourneeRefs, b._sauvT]) === avant);
         }
+        {
+          // 16e RETOUR (revue native P2 sur 5f2b370) — cas exact, sur la VRAIE fonction de chargement complet (sbLoadAll) : arrêt mis
+          // « arrivé » (setLvSt) mais enregistrement de la tournée en échec ; le cache local mx_tournees_cache et la base rendent
+          // « en-attente ». Avant : sbLoadAll remplaçait d'abord la liste par le cache, la fusion recevait l'ancienne tournée du cache
+          // au lieu de la tournée vivante non enregistrée → « en-attente », marque et bandeau levés, sans avertissement.
+          const chargerComplet = async (stopsBase, cacheStops) => {
+            const b = bacArret(() => ({ ok: true }));
+            b.tournees = [TOURNEE([ARRET({ statut: 'en-attente' })])]; b.tourneeServeurNoter(b.tournees[0]);
+            const stock = { mx_tournees_cache: JSON.stringify([TOURNEE(cacheStops)]) };
+            b._retourT = () => ({ echec: true });
+            b.tournees[0].stops[0].statut = 'arrivé'; await b.sbSaveTournee(b.tournees[0]); await attendre(); // changement non enregistré
+            const ligneBase = { id: 'T-1', livreur: 'RANOU', date_tournee: '2026-11-27', statut: 'en-cours', stops: stopsBase };
+            Object.assign(b, { Number, String, Object, Array, parseFloat, parseInt, isNaN, isFinite, caissesRemises: {}, nextCmdId: 1, cmdTotalCount: 0, cmdAllLoaded: false,
+              CMD_SELECT_COLS: 'id,client,statut,updated_at', SUPABASE_URL: 'https://x.invalid', SUPABASE_KEY: 'k',
+              localStorage: { getItem: (k) => (k in stock ? stock[k] : null), setItem: (k, v) => { stock[k] = String(v); }, removeItem: (k) => { delete stock[k]; } },
+              clearTimeout() {}, renderCmds() {}, renderDash() {}, renderTournees() {}, renderLivreur() {}, livControleNonRemontees() {},
+              document: { querySelector: () => null, getElementById: () => null, hidden: false },
+              fetch: async (url) => {
+                if (url.includes('/tournees?')) return { ok: true, status: 200, headers: { get: () => null }, json: async () => [JSON.parse(JSON.stringify(ligneBase))] };
+                if (url.includes('/commandes?')) return { ok: true, status: 200, headers: { get: (k) => (k === 'Content-Range' ? '*/0' : null) }, json: async () => [] };
+                return { ok: true, status: 200, headers: { get: () => null }, json: async () => [] };
+              } });
+            vm.runInContext(extraireBloc('// CHARGE-DEBUT', '// CHARGE-FIN'), b);
+            vm.runInContext(html.slice(html.indexOf('var cmdChargementComplet = false;'), html.indexOf('var _pollingInterval = null;')), b);
+            vm.runInContext(extraireFonction('async function sbLoadAll()'), b);
+            const vivante = b.tournees[0];
+            await b.sbLoadAll(); await attendre();
+            return { b, vivante };
+          };
+          let { b, vivante } = await chargerComplet([ARRET({ statut: 'en-attente' })], [ARRET({ statut: 'en-attente' })]);
+          test('CACHE (16e retour, cas exact, vraie sbLoadAll) : arrêt « arrivé » non enregistré, cache et base « en-attente » → l\'écran garde « arrivé », la marque et le bandeau restent',
+            b.tournees.length === 1 && b.tournees[0].stops[0].statut === 'arrivé' && b._tourneeNonEcrite['T-1'] === true && vivante.stops[0].statut === 'arrivé',
+            [b.tournees.map((t) => t.stops[0].statut), b._tourneeNonEcrite]);
+          ({ b } = await chargerComplet([ARRET({ statut: 'arrivé' })], [ARRET({ statut: 'en-attente' })]));
+          test('CACHE : même cas mais la base contient « arrivé » (écrit finalement) → marque et bandeau levés, rien de perdu',
+            b.tournees[0].stops[0].statut === 'arrivé' && !b._tourneeNonEcrite['T-1']);
+          test('code : le cache local des tournées n\'est restauré qu\'au premier chargement (liste vide), dans sbLoadAll comme dans buildUI',
+            /if \(_pt\.length && !tournees\.length\)/.test(extraireFonction('async function sbLoadAll()')) && /if \(!tournees\.length\) tournees = JSON\.parse\(tourCache\);/.test(html));
+        }
+        {
+          // INVARIANT DES AFFECTATIONS (16e retour) : 1) inventaire STATIQUE de toutes les affectations de la liste des tournées dans
+          // la page (« tournees = », « tournees[i] = », push / unshift / splice), par fonction : toute nouvelle affectation non
+          // revue fait échouer ce test ; 2) une tournée MARQUÉE garde ses changements locaux et sa marque après chaque chemin de
+          // remplacement (relève, temps réel, chargement complet) tant que la base ne les contient pas.
+          const lignes = html.split('\n'); let fn = '(global)'; const vues = {};
+          const re = /(^|[^.\w])tournees(\s*=[^=]|\[[^\]]*\]\s*=[^=]|\.(push|unshift|splice)\()/;
+          lignes.forEach((l) => { const m = /^(?:async )?function (\w+)/.exec(l); if (m) fn = m[1]; if (re.test(l) && !/^\s*\/\//.test(l) && !/^let tournees = \[\];/.test(l.trim())) vues[fn] = (vues[fn] || 0) + 1; });
+          // verdicts : fusion (tourneeRemplacer, sbLoadAll → tourneeFusionnerListe) ; nouvelle tournée seulement (unshift / push) ;
+          // liste VIDE seulement (cache, secours) ; base qui fait foi après un refus (sbRechargerTournee) ; suppression voulue
+          const ATTENDU = { tourneeRemplacer: 2, tourneeReleveAppliquer: 1, sbRechargerTournee: 2, sbLoadAll: 3, sbStartRealtime: 1, buildUI: 1,
+            suiviValiderAjoutTournee: 1, supprimerTournee: 1, creerTournee: 1, reconcilierTournees: 1, sauvegarderModif: 1 };
+          test('INVENTAIRE des affectations de la liste des tournées : exactement celles revues au 16e retour (toute nouvelle affectation doit être revue)',
+            JSON.stringify(Object.keys(vues).sort().map((k) => [k, vues[k]])) === JSON.stringify(Object.keys(ATTENDU).sort().map((k) => [k, ATTENDU[k]])), vues);
+          // chemins dynamiques
+          const BOUCLE = extraireFonction('tData.forEach(function(r)') + ');';
+          const prepM = async () => {
+            const b = bacArret(() => ({ ok: true }));
+            vm.runInContext(extraireFonction('function tourneeReleveAppliquer(r)'), b);
+            b.tournees = [TOURNEE([ARRET({ statut: 'en-attente' })])]; b.tourneeServeurNoter(b.tournees[0]);
+            b._retourT = () => ({ echec: true });
+            b.tournees[0].stops[0].statut = 'arrivé'; b.tournees[0].stops[0].signataire = 'Client essai'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+            return b;
+          };
+          const ligneBase = () => ({ id: 'T-1', livreur: 'RANOU', date_tournee: '2026-11-27', statut: 'en-cours', stops: [ARRET({ statut: 'en-attente' })] });
+          const garde = (b) => b.tournees.length === 1 && b.tournees[0].stops[0].statut === 'arrivé' && b.tournees[0].stops[0].signataire === 'Client essai' && b._tourneeNonEcrite['T-1'] === true;
+          const res = [];
+          let b = await prepM(); b.tData = [ligneBase()]; b.tupdated = false; vm.runInContext(BOUCLE, b); vm.runInContext(BOUCLE, b); res.push(['relève (deux passages)', garde(b)]);
+          b = await prepM(); const lb = ligneBase(); b.tourneeRemplacer(0, { id: lb.id, livreur: lb.livreur, date: lb.date_tournee, statut: lb.statut, stops: lb.stops }); res.push(['temps réel', garde(b)]);
+          b = await prepM(); const lc = ligneBase(); b.tournees = b.tourneeFusionnerListe([{ id: lc.id, livreur: lc.livreur, date: lc.date_tournee, statut: lc.statut, stops: lc.stops }], b.tournees); res.push(['chargement complet (fusion de la liste)', garde(b)]);
+          b = await prepM(); b.tournees.push({ id: 'T-NEUVE', date: '2026-11-27', livreur: 'RANOU', statut: 'préparée', stops: [] }); res.push(['création d\'une autre tournée', garde(b) || (b.tournees[0].stops[0].statut === 'arrivé' && b._tourneeNonEcrite['T-1'] === true)]);
+          test('INVARIANT DES AFFECTATIONS : après la relève, le temps réel, le chargement complet et une création, la tournée marquée garde ses changements locaux et sa marque (la base ne les contient pas)',
+            res.every((x) => x[1]), res.filter((x) => !x[1]).map((x) => x[0]));
+          test('code : le gestionnaire temps réel des tournées passe par tourneeRemplacer pour une tournée connue ; la suppression d\'une tournée lève sa marque',
+            /if \(idx > -1\) tourneeRemplacer\(idx, mapped\);/.test(html) && /tourneeNonEcriteMarquer\(String\(tid\), false\)/.test(extraireFonction('function supprimerTournee(tid)')));
+        }
         // résultat rendu aux appelants : celui de l'envoi qui a porté leur demande ; tournée sans identifiant : envoi direct
         bA = bacArret(() => ({ ok: true }));
         let finir1 = null;

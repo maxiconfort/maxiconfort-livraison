@@ -7956,7 +7956,10 @@ async function sbLoadAll() {
     var _cc = localStorage.getItem('mx_commandes_cache');
     var _ct = localStorage.getItem('mx_tournees_cache');
     if (_cc) { var _pc = JSON.parse(_cc); if (_pc.length) { commandes = _pc; renderCmds(); renderDash(); } }
-    if (_ct) { var _pt = JSON.parse(_ct); if (_pt.length) { tournees  = _pt; renderTournees(); renderLivreur(); } }
+    // v7.5.211 (16e retour, revue native P2 sur 5f2b370) : le cache des tournées n'est restauré qu'au PREMIER chargement (liste
+    // vide). Avant, chaque chargement complet (toutes les minutes) remettait le cache, qui ne suit pas tous les changements locaux
+    // (setLvSt…) : une tournée vivante non enregistrée était remplacée par son ancienne version avant la fusion avec la base.
+    if (_ct) { var _pt = JSON.parse(_ct); if (_pt.length && !tournees.length) { tournees  = _pt; renderTournees(); renderLivreur(); } }
   } catch(e) {}
   // Charger remises de caisse — Supabase en priorité, localStorage en fallback
   try {
@@ -9596,7 +9599,7 @@ function buildUI(r) {
   var tourCache = localStorage.getItem('mx_tournees_cache');
   if (tourCache) {
     try {
-      tournees = JSON.parse(tourCache);
+      if (!tournees.length) tournees = JSON.parse(tourCache); // v7.5.211 (16e retour) : jamais par-dessus des tournées déjà en mémoire
     } catch(e) {}
   }
   var depCache = localStorage.getItem('mx_depenses_cache');
@@ -13834,6 +13837,7 @@ function supprimerTournee(tid) {
   if (rtRemiseValideeTournee(t)) { toast(RT_MSG_TOURNEE_CAISSE_VALIDEE, 'err'); return; }
   if (!confirm('Supprimer la tournée ' + tid + ' (' + t.livreur + ' — ' + t.date + ') ?\nLes commandes ne seront pas supprimées.')) return;
   tournees = tournees.filter(function(x){ return x.id !== tid; });
+  try { if (typeof tourneeNonEcriteMarquer === 'function') tourneeNonEcriteMarquer(String(tid), false); } catch(e) {} // v7.5.211 : tournée supprimée → plus de bandeau pour elle
   // Sync Supabase
   fetch(SUPABASE_URL + '/rest/v1/tournees?id=eq.' + encodeURIComponent(tid), {
     method: 'DELETE',
