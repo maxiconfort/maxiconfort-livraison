@@ -945,8 +945,11 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           annDemanderMotif(c, f) { f({ motif: 'essai', commentaire: '' }); },
           cmdEligibleTournee: (c) => !!(c && c.date && c.statut !== 'annulé' && c.statut !== 'livré'), nextTourneeId: () => 'T-NEUVE', paiModeStop: () => 'Espèces',
           _minuteurs: [], setTimeout(f, ms) { b._minuteurs.push({ f, ms }); return b._minuteurs.length; }, _retourT: null, _retourC: null, _enVol: 0, _maxEnVol: 0,
-          // faux ENVOI d'une tournée : note ce qui part (copie), compte les envois en vol en même temps
-          sbEnvoyerTournee(t) {
+          clearTimeout(id) { if (id && b._minuteurs[id - 1]) b._minuteurs[id - 1].annule = true; }, AbortController, _signaux: [], _etatSignaux: [],
+          // faux ENVOI d'une tournée : note ce qui part (copie), compte les envois en vol en même temps ; note aussi le signal
+          // d'interruption reçu et, au départ, l'état (interrompu ou non) des signaux des envois précédents
+          sbEnvoyerTournee(t, signal) {
+            b._etatSignaux.push(b._signaux.map((s) => !!(s && s.aborted))); b._signaux.push(signal);
             const copie = JSON.parse(JSON.stringify(t)); b._sauvT.push(copie);
             b._enVol++; b._maxEnVol = Math.max(b._maxEnVol, b._enVol);
             const fin = () => { b._enVol--; };
@@ -956,7 +959,8 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           },
           sbSaveCommande: () => (b._retourC ? b._retourC() : Promise.resolve(reponse())) };
         vm.createContext(b);
-        vm.runInContext(['var _tourneeFile = {};', extraireFonction('function sbSaveTournee(t, avant)'), extraireFonction('function tourneeFilePartir(tid, f, demandes)'),
+        vm.runInContext([html.match(/var TOURNEE_ENVOI_MAX_MS = \d+;/)[0], 'var _tourneeFile = {};', extraireFonction('function sbSaveTournee(t, avant)'), extraireFonction('function tourneeFilePartir(tid, f, demandes)'),
+          extraireFonction('function tourneeReconcilier(tid, t, ref)'),
           'var _arretsGen = {};', 'var _statutEssais = {};', extraireFonction('function arretsRelever(cmdId)'), extraireFonction('function statutEssaiPoser(id, de, vers, gen, arr)'),
           extraireFonction('function statutEssaiRegler(id, essai, refuse)'), extraireFonction('function arretsAppliquer(m, cmdId, seulementTid)'), extraireFonction('function arretsRemettre(cmdId, refuse, m)'),
           extraireFonction('function cmdRemettreStatut(c, ancien, refuse, res, arr)'), extraireFonction('function reconcilierTournees()'), extraireFonction('function chgStatut(id, st, _annOk)')].join('\n'), b);
@@ -968,6 +972,8 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
       const REFUS = { ok: false, definitif: true, message: 'PIECES_NON_CONFIRMEES' };
       const TOURNEE = (stops) => ({ id: 'T-1', date: '2026-11-27', livreur: 'RANOU', statut: 'en-cours', stops });
       const statuts = (b) => b._sauvT.map((t) => t.stops[0].statut).join(',');
+      // minuteurs de garde (hors délai d'un envoi de tournée, TOURNEE_ENVOI_MAX_MS, avis chatgpt-review sur d710b91)
+      const garde = (b) => b._minuteurs.filter((m) => m.ms !== b.TOURNEE_ENVOI_MAX_MS);
       // 1) « livré » refusé
       let bA = bacArret(() => REFUS);
       bA.commandes = [CMD(), CMD({ id: '#A0' })];
@@ -1041,7 +1047,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
         await attendre();
         test('ordre (1er enregistrement ' + issue + ') : une fois le 1er enregistrement terminé → tournée réenregistrée avec l\'arrêt remis (dernier envoi)',
           bA._sauvT.length === 2 && bA._sauvT[1].stops[0].statut === 'en-route', statuts(bA));
-        test('ordre (1er enregistrement ' + issue + ') : jamais deux envois en vol, aucun délai de garde, rien renvoyé une 2e fois', bA._maxEnVol === 1 && bA._minuteurs.length === 0 && bA._sauvT.length === 2);
+        test('ordre (1er enregistrement ' + issue + ') : jamais deux envois en vol, aucun délai de garde, rien renvoyé une 2e fois', bA._maxEnVol === 1 && garde(bA).length === 0 && bA._sauvT.length === 2);
       }
       {
         // tournées relues depuis la base PENDANT l'attente (arrêt « livré » relu) : la remise est refaite juste avant l'envoi
@@ -1072,11 +1078,11 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
         bA.commandes = [CMD()]; bA.tournees = [TOURNEE([ARRET()])];
         bA.chgStatut('#A1', 'livré'); await attendre();
         const enVolAuRefus = base.enCours.length, envoisAuRefus = bA._sauvT.length;
-        bA._minuteurs.forEach((m) => m.f()); await attendre(); // (plus aucun délai de garde : rien ne part)
+        garde(bA).forEach((m) => m.f()); await attendre(); // (plus aucun délai de garde : rien ne part)
         const apresDelai = bA._sauvT.length;
         await base.repondre();
         test('FILE (point 3), « livré » refusé pendant le 1er envoi de la tournée : la remise ATTEND (1 seul envoi en vol, rien au « délai de garde »), puis part seule',
-          enVolAuRefus === 1 && envoisAuRefus === 1 && apresDelai === 1 && bA._minuteurs.length === 0 && bA._maxEnVol === 1 && bA._sauvT.length === 2, [enVolAuRefus, apresDelai, statuts(bA)]);
+          enVolAuRefus === 1 && envoisAuRefus === 1 && apresDelai === 1 && garde(bA).length === 0 && bA._maxEnVol === 1 && bA._sauvT.length === 2, [enVolAuRefus, apresDelai, statuts(bA)]);
         test('FILE (point 3), RÉPONSES RENDUES DANS L\'ORDRE INVERSE : impossible de croiser deux envois — la base reçoit « livré » puis « en-route », son dernier état est l\'arrêt REMIS',
           base.recus.join() === 'livré,en-route' && base.recu.stops[0].statut === 'en-route' && bA.tournees[0].stops[0].statut === 'en-route' && bA.commandes[0].statut === 'en-attente', base.recus);
         // plusieurs demandes pendant un envoi (remise + autres enregistrements de la même tournée) : UNE seule suite, dernier état
@@ -1104,15 +1110,123 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
         await base.repondre();
         test('FILE (point 3), « Livré » accepté pendant que la remise est en vol : son enregistrement ATTEND la réponse de la remise, puis part — dernier état reçu par la base : « livré »',
           remiseEnVol && attendLaRemise && bA._maxEnVol === 1 && statuts(bA) === 'livré,en-route,livré' && bA.commandes[0].statut === 'livré' && bA.tournees[0].stops[0].statut === 'livré', statuts(bA));
-        // un envoi sans réponse retient les suivants (rien en parallèle) ; les AUTRES tournées ne sont pas retenues
+        // AVIS chatgpt-review SUR d710b91 : un envoi SANS RÉPONSE retenait TOUS les suivants de la tournée indéfiniment.
+        // Désormais : au bout de TOURNEE_ENVOI_MAX_MS, l'envoi est ABANDONNÉ (requête interrompue) AVANT que le suivant parte ;
+        // sa réponse tardive ne relance rien et ne touche à rien ; rien en attente → l'état COURANT est renvoyé UNE fois (reprise),
+        // et une reprise elle-même sans réponse ne relance plus rien (jamais de relance en chaîne). Les autres tournées ne sont pas retenues.
+        const delaiFile = (b) => b._minuteurs.filter((m) => m.ms === b.TOURNEE_ENVOI_MAX_MS && !m.annule && !m.fait);
+        const declencher = (b) => { const m = delaiFile(b)[0]; if (m) { m.fait = true; m.f(); } return !!m; };
         bA = bacArret(() => REFUS);
-        bA._retourT = (n, copie) => (copie.id === 'T-1' && n === 1 ? new Promise(() => {}) : 'envoi ' + n);
+        let finirTard = null;
+        bA._retourT = (n, copie) => (copie.id === 'T-1' && n === 1 ? new Promise((ok) => { finirTard = ok; }) : 'envoi ' + n);
         bA.commandes = [CMD()]; bA.tournees = [TOURNEE([ARRET()]), { id: 'T-2', date: '2026-11-27', livreur: 'RANOU', statut: 'en-cours', stops: [ARRET({ cmdId: '#B1' })] }];
         bA.chgStatut('#A1', 'livré'); await attendre();
-        bA._minuteurs.forEach((m) => m.f());
+        garde(bA).forEach((m) => m.f());
+        const retenue = bA.tournees[0].stops[0].statut === 'en-route' && bA._sauvT.filter((t) => t.id === 'T-1').length === 1 && garde(bA).length === 0;
         const rT2 = await bA.sbSaveTournee(bA.tournees[1]);
-        test('FILE (point 3), 1er envoi SANS réponse : la remise est faite à l\'écran et attend (jamais d\'envoi en parallèle, plus de délai de garde) ; une AUTRE tournée s\'enregistre sans attendre',
-          bA.tournees[0].stops[0].statut === 'en-route' && bA._sauvT.filter((t) => t.id === 'T-1').length === 1 && bA._minuteurs.length === 0 && rT2 === 'envoi 2' && bA._sauvT[1].id === 'T-2', bA._sauvT.map((t) => t.id));
+        test('FILE (point 3), 1er envoi sans réponse : la remise est faite à l\'écran et attend (jamais d\'envoi en parallèle, aucun délai de garde) ; une AUTRE tournée s\'enregistre sans attendre',
+          retenue && rT2 === 'envoi 2' && bA._sauvT[1].id === 'T-2', bA._sauvT.map((t) => t.id));
+        const declenche = declencher(bA); await attendre();
+        const t1 = bA._sauvT.filter((t) => t.id === 'T-1');
+        test('DÉLAI (avis chatgpt-review sur d710b91) : au bout de 30 s, le 1er envoi est ABANDONNÉ (requête interrompue) AVANT le départ de la remise, qui part alors seule avec l\'arrêt remis',
+          declenche && bA.TOURNEE_ENVOI_MAX_MS === 30000 && t1.length === 2 && t1[1].stops[0].statut === 'en-route' && bA._signaux[0] && bA._signaux[0].aborted === true
+          && bA._etatSignaux[2] && bA._etatSignaux[2][0] === true && bA._sauvT[2] === t1[1], [declenche, statuts(bA), bA._etatSignaux]);
+        const avantTard = bA._sauvT.length;
+        finirTard({ refuse: true }); await attendre(); // la réponse de l'envoi abandonné arrive ENFIN (même un refus)
+        test('DÉLAI : réponse TARDIVE de l\'envoi abandonné → ignorée : aucun nouvel envoi, arrêt et commande inchangés, file vidée normalement',
+          bA._sauvT.length === avantTard && bA.tournees[0].stops[0].statut === 'en-route' && bA.commandes[0].statut === 'en-attente' && !bA._tourneeFile['T-1'] && delaiFile(bA).length === 0, statuts(bA));
+        // rien en attente : UNE reprise de l'état courant, bornée ; l'appelant n'attend pas indéfiniment
+        bA = bacArret(() => ({ ok: true }));
+        bA._retourT = () => new Promise(() => {}); // la base ne répond JAMAIS
+        const tJ = TOURNEE([ARRET()]); bA.tournees = [tJ];
+        let rJ = 'en attente'; bA.sbSaveTournee(tJ).then((r) => { rJ = r; });
+        tJ.stops[0].instr = 'portail bleu'; // changé à l'écran sans nouvel enregistrement
+        declencher(bA); await attendre();
+        const apres1 = bA._sauvT.length, instr1 = bA._sauvT[1] && bA._sauvT[1].stops[0].instr;
+        const repris = declencher(bA); await attendre();
+        test('DÉLAI : rien en attente → l\'état COURANT est renvoyé UNE fois (reprise) ; la reprise sans réponse ne relance RIEN (pas de relance en chaîne) ; l\'appelant reçoit une fin (pas d\'attente sans fin)',
+          apres1 === 2 && instr1 === 'portail bleu' && repris && bA._sauvT.length === 2 && delaiFile(bA).length === 0 && rJ === undefined && !bA._tourneeFile['T-1']
+          && bA._signaux.length === 2 && bA._signaux.every((s) => s && s.aborted), [apres1, bA._sauvT.length, rJ]);
+        bA._retourT = () => 'ok';
+        const rN = await bA.sbSaveTournee(tJ); await attendre();
+        test('DÉLAI : ensuite, un nouvel enregistrement part normalement ; réponse reçue → son délai est ANNULÉ (aucun minuteur restant)',
+          rN === 'ok' && bA._sauvT.length === 3 && delaiFile(bA).length === 0 && !bA._tourneeFile['T-1']);
+        {
+          // le vrai sbEnvoyerTournee : la requête porte le signal d'interruption ; un refus lu APRÈS l'abandon ne recharge rien
+          const appels = [], recharges = [], toasts = [];
+          const bE = { console: { log() {}, warn() {} }, JSON, Date, Promise, AbortController, navigator: { onLine: true }, SUPABASE_URL: 'https://x.invalid', SUPABASE_KEY: 'k',
+            offlineQueueAdd() {}, toast(m) { toasts.push(m); }, RT_MSG_TOURNEE_CAISSE_VALIDEE: 'refus', rtRefusCaisseValidee: () => true, sbRechargerTournee(id) { recharges.push(id); } };
+          vm.createContext(bE);
+          vm.runInContext(extraireFonction('async function sbEnvoyerTournee(t'), bE);
+          const ctl = new AbortController();
+          bE.fetch = async (url, opt) => { appels.push(opt); return { ok: false, status: 400, text: async () => { ctl.abort(); return 'POINT_CAISSE_VALIDE'; } }; };
+          const rE = await bE.sbEnvoyerTournee(TOURNEE([ARRET()]), ctl.signal);
+          test('DÉLAI : sbEnvoyerTournee passe le signal à la requête ; refus lu après l\'abandon → ni message, ni rechargement de la tournée (l\'état local plus récent n\'est pas écrasé)',
+            appels.length === 1 && appels[0].signal === ctl.signal && recharges.length === 0 && toasts.length === 0 && !(rE && rE.refuse), [appels.length, recharges, toasts]);
+          bE.fetch = async () => ({ ok: false, status: 400, text: async () => 'POINT_CAISSE_VALIDE' });
+          const rE2 = await bE.sbEnvoyerTournee(TOURNEE([ARRET()]), new AbortController().signal);
+          test('DÉLAI : même refus SANS abandon → inchangé (message, tournée rechargée, { refuse: true })', rE2 && rE2.refuse === true && recharges.length === 1 && toasts.length === 1);
+        }
+        // REVUE NATIVE P2 SUR d710b91 : une demande en attente gardait l'objet tournée d'origine ; si la relève ou le temps réel
+        // REMPLACE la tournée pendant l'attente, l'envoi suivant renvoyait tout l'ancien tableau d'arrêts (B livré ailleurs → renvoyé
+        // « en-route »). Désormais, au départ, seuls les CHANGEMENTS LOCAUX en attente (écarts avec le dernier état envoyé) sont
+        // reportés sur la tournée COURANTE, qui est envoyée (et affichée).
+        const remplacer = (b, modif) => { const rt = JSON.parse(JSON.stringify(b._sauvT[0])); modif(rt); b.tournees[0] = rt; return rt; };
+        const bacRec = (stops) => {
+          const b = bacArret(() => ({ ok: true })); let fin = null;
+          b._retourT = (n) => (n === 1 ? new Promise((ok) => { fin = ok; }) : undefined);
+          b.tournees = [TOURNEE(stops)]; b.sbSaveTournee(b.tournees[0]); // envoi 1 en vol
+          return { b, finir: () => fin() };
+        };
+        const ids = (t) => t.stops.map((s) => s.cmdId).join();
+        {
+          const { b, finir } = bacRec([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })]);
+          const tDet = b.tournees[0];
+          tDet.stops[0].statut = 'livré'; tDet.stops[0].heureStatut = '2026-11-27T10:00:00.000Z'; b.sbSaveTournee(tDet); // livraison de A, en attente
+          const rt = remplacer(b, (t) => { t.stops[1].statut = 'livré'; }); // temps réel : B livré par un autre appareil, A encore en-route
+          finir(); await attendre();
+          const e2 = b._sauvT[1];
+          test('RÉCONCILIATION (revue native P2 sur d710b91) : livraison de A en attente + temps réel livrant B → l\'envoi suivant porte A ET B « livré » (B n\'est plus renvoyé « en-route »)',
+            b._sauvT.length === 2 && e2.stops[0].statut === 'livré' && e2.stops[0].heureStatut === '2026-11-27T10:00:00.000Z' && e2.stops[1].statut === 'livré', e2 && e2.stops.map((s) => s.statut));
+          test('RÉCONCILIATION : la tournée affichée (objet courant, celui du temps réel) porte elle aussi les deux livraisons ; l\'objet détaché n\'est pas réinséré',
+            b.tournees[0] === rt && rt.stops[0].statut === 'livré' && rt.stops[1].statut === 'livré' && b.tournees.length === 1 && b._maxEnVol === 1);
+        }
+        {
+          // arrêt A RETIRÉ localement (annulé) pendant l'attente ; le temps réel change B et AJOUTE un arrêt D
+          const { b, finir } = bacRec([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' }), ARRET({ num: 3, cmdId: '#C1' })]);
+          const tDet = b.tournees[0];
+          tDet.stops.splice(0, 1); b.sbSaveTournee(tDet);
+          remplacer(b, (t) => { t.stops[1].paie = 'CB'; t.stops.push(ARRET({ num: 4, cmdId: '#D1' })); });
+          finir(); await attendre();
+          const e2 = b._sauvT[1];
+          test('RÉCONCILIATION : arrêt retiré localement + arrêt changé et arrêt AJOUTÉ par le temps réel → envoi : A retiré, B changé gardé, D gardé',
+            e2 && ids(e2) === '#B1,#C1,#D1' && e2.stops[0].paie === 'CB' && ids(b.tournees[0]) === '#B1,#C1,#D1', e2 && ids(e2));
+        }
+        {
+          // même arrêt : champ changé localement (consigne) et AUTRE champ changé par le temps réel (paiement) → les deux gardés ;
+          // arrêt ajouté localement → gardé ; ordre des arrêts changé localement → ordre local
+          const { b, finir } = bacRec([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })]);
+          const tDet = b.tournees[0];
+          tDet.stops[0].instr = 'sonner 2 fois'; tDet.stops.push(ARRET({ num: 3, cmdId: '#E1' })); b.sbSaveTournee(tDet);
+          remplacer(b, (t) => { t.stops[0].paie = 'CB'; t.stops[1].statut = 'livré'; });
+          finir(); await attendre();
+          const e2 = b._sauvT[1];
+          test('RÉCONCILIATION : même arrêt changé des deux côtés sur des champs différents → les deux changements ; arrêt ajouté localement gardé',
+            e2 && ids(e2) === '#A1,#B1,#E1' && e2.stops[0].instr === 'sonner 2 fois' && e2.stops[0].paie === 'CB' && e2.stops[1].statut === 'livré', e2 && e2.stops);
+          const r2 = bacRec([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' }), ARRET({ num: 3, cmdId: '#C1' })]);
+          const tD2 = r2.b.tournees[0];
+          tD2.stops = [tD2.stops[2], tD2.stops[0], tD2.stops[1]]; r2.b.sbSaveTournee(tD2); // tournée réordonnée localement
+          remplacer(r2.b, (t) => { t.stops[1].statut = 'livré'; t.stops.push(ARRET({ num: 4, cmdId: '#D1' })); });
+          r2.finir(); await attendre();
+          const e3 = r2.b._sauvT[1];
+          test('RÉCONCILIATION : ordre changé localement → ordre local, changement du temps réel (B livré) gardé, arrêt ajouté par le temps réel placé à la fin',
+            e3 && ids(e3) === '#C1,#A1,#B1,#D1' && e3.stops[2].statut === 'livré', e3 && ids(e3));
+          // tournée NON remplacée : envoyée telle quelle (même objet), comme avant
+          const r3 = bacRec([ARRET({ num: 1, cmdId: '#A1' })]);
+          r3.b.tournees[0].stops[0].statut = 'livré'; r3.b.sbSaveTournee(r3.b.tournees[0]); const garde0 = r3.b.tournees[0];
+          r3.finir(); await attendre();
+          test('RÉCONCILIATION : tournée non remplacée pendant l\'attente → envoyée telle quelle (dernier état local)', r3.b._sauvT.length === 2 && r3.b._sauvT[1].stops[0].statut === 'livré' && r3.b.tournees[0] === garde0);
+        }
         // résultat rendu aux appelants : celui de l'envoi qui a porté leur demande ; tournée sans identifiant : envoi direct
         bA = bacArret(() => ({ ok: true }));
         let finir1 = null;
@@ -1122,7 +1236,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
         finir1('premier'); const [r1, r2, r3] = await Promise.all([p1, p2, p3]); await attendre();
         test('FILE : chaque appelant reçoit le résultat de l\'envoi qui a porté sa demande ; la file se vide ; tournée sans identifiant envoyée telle quelle',
           r1 === 'premier' && r2 && r2.refuse === 2 && r3 === r2 && bA._sauvT.length === 2 && !bA._tourneeFile['T-1'] && (bA.sbSaveTournee({ stops: [] }), bA._sauvT.length === 3));
-        const fSave = extraireFonction('function sbSaveTournee(t, avant)'), fEnv = extraireFonction('async function sbEnvoyerTournee(t)');
+        const fSave = extraireFonction('function sbSaveTournee(t, avant)'), fEnv = extraireFonction('async function sbEnvoyerTournee(t, signal)');
         test('code : sbSaveTournee ne fait plus AUCUN envoi lui-même (file), l\'envoi réel est sbEnvoyerTournee (hors ligne → file d\'attente, comme avant) ; plus aucun délai de garde dans la remise',
           !/fetch\(/.test(fSave) && /tourneeFilePartir\(tid, f, \[demande\]\)/.test(fSave) && /offlineQueueAdd\('tournee', t\)/.test(fEnv) && /\/rest\/v1\/tournees/.test(fEnv)
           && !/setTimeout|ARRETS_ATTENTE_MAX|arretsNoterEnvoi/.test(extraireFonction('function arretsRemettre(cmdId, refuse, m)')) && !/ARRETS_ATTENTE_MAX|arretsNoterEnvoi|_arretsEnvois/.test(html));

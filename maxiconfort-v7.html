@@ -5774,15 +5774,26 @@ async function resetSmsTourneeFlags(cmdId) {
 //   - UN SEUL envoi en vol par tournée ; le suivant ne part qu'après la RÉPONSE du précédent (réussie ou non) ;
 //   - pendant un envoi, les demandes suivantes sont regroupées en UNE seule : le DERNIER ÉTAT gagne (la tournée est lue au moment
 //     du départ, jamais à la demande) ;
-//   - plus aucun délai de garde ni renvoi : rien ne part en parallèle. Un envoi sans réponse retient les suivants jusqu'à ce que
-//     le navigateur ou la passerelle de la base y mette fin (comme une coupure : l'état local reste juste, il repart ensuite).
+//   - plus aucun délai de garde ni renvoi en parallèle : rien ne part en même temps.
+// v7.5.211 (avis chatgpt-review PR 31 sur d710b91) : un envoi SANS RÉPONSE ne retient plus la tournée indéfiniment. Au bout de
+// TOURNEE_ENVOI_MAX_MS, la requête est INTERROMPUE (abandon), PUIS la suite part : les demandes en attente (dernier état), ou, s'il
+// n'y en a pas, l'état courant de la tournée renvoyé UNE fois (reprise). Une reprise elle-même sans réponse ne relance plus rien
+// (jamais de relance en chaîne : au plus un renvoi automatique par enregistrement demandé). La réponse tardive d'un envoi abandonné
+// est ignorée (numéro d'envoi) : elle ne relance pas la file, ne rend rien aux appelants et, dans sbEnvoyerTournee, ne recharge
+// pas la tournée. Côté base : la requête interrompue n'est plus envoyée ; une requête déjà reçue par la base est bornée par les
+// délais de la base, bien plus courts que 30 s, d'où l'attente de 30 s avant la suite.
+// v7.5.211 (revue native P2 sur d710b91) : une demande en attente garde l'objet tournée d'origine ; si la relève ou le temps réel
+// a REMPLACÉ la tournée entre-temps, tourneeReconcilier reporte les seuls CHANGEMENTS LOCAUX (écarts avec le dernier état envoyé)
+// sur la tournée COURANTE, qui est envoyée (et affichée), au lieu de renvoyer l'ancien tableau d'arrêts.
 // « avant » (facultatif) : fonction appelée juste avant le départ ; elle rend la tournée à envoyer, ou null si cette demande n'a
-// plus lieu d'être (remise périmée). La promesse rendue se termine avec le résultat de l'envoi qui a porté la demande.
+// plus lieu d'être (remise périmée). La promesse rendue se termine avec le résultat de l'envoi qui a porté la demande
+// (undefined si cet envoi a été abandonné au délai).
+var TOURNEE_ENVOI_MAX_MS = 30000;
 var _tourneeFile = {};
 function sbSaveTournee(t, avant) {
   var tid = (t && t.id !== undefined && t.id !== null) ? String(t.id) : '';
   if (!tid) return sbEnvoyerTournee(t);
-  var f = _tourneeFile[tid] || (_tourneeFile[tid] = { enVol: false, attente: null });
+  var f = _tourneeFile[tid] || (_tourneeFile[tid] = { enVol: false, attente: null, no: 0, ref: null });
   var demande = { t: t, avant: (typeof avant === 'function') ? avant : null };
   if (!f.enVol) return tourneeFilePartir(tid, f, [demande]);
   if (!f.attente) { var a = { demandes: [], fin: null }; a.promesse = new Promise(function(r) { a.fin = r; }); f.attente = a; }
@@ -5791,26 +5802,88 @@ function sbSaveTournee(t, avant) {
 }
 function tourneeFilePartir(tid, f, demandes) {
   f.enVol = true;
-  var p;
+  var no = f.no = (f.no || 0) + 1, ref = f.ref, cible = null, ctl = null, p, reprise = false;
   try {
-    var cible = null;
     demandes.forEach(function(d) {
       var x = d.t;
+      if (d.reprise) reprise = true;
       if (d.avant) { try { x = d.avant(); } catch(e) { x = null; console.warn('[tournée] préparation de l\'envoi :', e && e.message); } }
+      else { try { x = tourneeReconcilier(tid, x, ref); } catch(e) { x = d.t; } }
       if (x) cible = x; // la dernière demande encore valable porte l'état à envoyer
     });
-    p = cible ? Promise.resolve(sbEnvoyerTournee(cible)) : Promise.resolve(undefined);
+    try { f.ref = cible ? JSON.parse(JSON.stringify(cible)) : ref; } catch(e) { f.ref = null; } // état porté par cet envoi
+    ctl = (cible && typeof AbortController === 'function') ? new AbortController() : null;
+    p = cible ? Promise.resolve(sbEnvoyerTournee(cible, ctl ? ctl.signal : undefined)) : Promise.resolve(undefined);
   } catch(e) { p = Promise.resolve(undefined); }
-  var suite = function(r) {
-    f.enVol = false;
-    var a = f.attente; f.attente = null;
-    if (a) { try { a.fin(tourneeFilePartir(tid, f, a.demandes)); } catch(e) { a.fin(undefined); } }
-    else if (_tourneeFile[tid] === f) delete _tourneeFile[tid];
-    return r;
-  };
-  return p.then(suite, function() { return suite(undefined); });
+  return new Promise(function(rendre) {
+    var minuteur = null;
+    var suite = function(r, depasse) {
+      if (f.no !== no || !f.enVol) return; // envoi déjà abandonné au délai : sa réponse tardive ne touche plus à rien
+      f.enVol = false;
+      if (minuteur !== null) { try { clearTimeout(minuteur); } catch(e) {} }
+      var a = f.attente; f.attente = null;
+      if (a) { try { a.fin(tourneeFilePartir(tid, f, a.demandes)); } catch(e) { a.fin(undefined); } }
+      else if (depasse && cible && !reprise) { try { tourneeFilePartir(tid, f, [{ t: cible, avant: null, reprise: true }]); } catch(e) {} }
+      else if (_tourneeFile[tid] === f) delete _tourneeFile[tid];
+      rendre(depasse ? undefined : r);
+    };
+    p.then(function(r) { suite(r, false); }, function() { suite(undefined, false); });
+    if (cible && typeof setTimeout === 'function') {
+      minuteur = setTimeout(function() {
+        if (f.no !== no || !f.enVol) return;
+        try { if (ctl) ctl.abort(); } catch(e) {}
+        console.warn('[tournée] ' + tid + ' : envoi sans réponse après ' + (TOURNEE_ENVOI_MAX_MS / 1000) + ' s, abandonné');
+        suite(undefined, true);
+      }, TOURNEE_ENVOI_MAX_MS);
+    }
+  });
 }
-async function sbEnvoyerTournee(t) {
+// Rend la tournée à envoyer pour une demande ordinaire en attente. t = objet retenu par la demande, ref = copie du dernier état
+// envoyé. Si t est toujours la tournée affichée (ou s'il manque la tournée courante ou la référence) : t, comme avant. Sinon
+// (tournée remplacée par la relève ou le temps réel) : les écarts de t avec ref (changements locaux en attente) sont reportés sur
+// la tournée COURANTE, champ par champ et arrêt par arrêt (repère : numéro de commande de l'arrêt, sinon son numéro d'ordre) ;
+// arrêt retiré localement : retiré ; ajouté localement : gardé ; ajouté ailleurs : gardé (à la fin si l'ordre a changé localement).
+function tourneeReconcilier(tid, t, ref) {
+  var liste = (typeof tournees !== 'undefined' && Array.isArray(tournees)) ? tournees : null, cour = null, i;
+  if (liste) for (i = 0; i < liste.length; i++) { if (liste[i] && String(liste[i].id) === tid) { cour = liste[i]; break; } }
+  if (!t || !ref || !cour || cour === t) return t;
+  var js = function(v) { return v === undefined ? '~' : JSON.stringify(v); };
+  var cle = function(s) { return (s && s.cmdId) ? 'c:' + s.cmdId : 'n:' + (s ? s.num : ''); };
+  var indexer = function(arr) { var m = {}, ordre = []; for (var j = 0; j < arr.length; j++) { var k = cle(arr[j]); if (m[k]) return null; m[k] = arr[j]; ordre.push(k); } m.__ordre = ordre; return m; };
+  var reporter = function(dest, loc, base) { // champs changés localement (loc différent de base) recopiés dans dest
+    var vus = {};
+    Object.keys(loc || {}).concat(Object.keys(base || {})).forEach(function(k) {
+      if (vus[k] || k === 'stops' || k === 'id') return; vus[k] = true;
+      if (js(loc ? loc[k] : undefined) === js(base ? base[k] : undefined)) return;
+      if (loc && k in loc) dest[k] = loc[k]; else delete dest[k];
+    });
+  };
+  var sT = Array.isArray(t.stops) ? t.stops : [], sR = Array.isArray(ref.stops) ? ref.stops : [], sC = Array.isArray(cour.stops) ? cour.stops : [];
+  var mT = indexer(sT), mR = indexer(sR), mC = indexer(sC);
+  if (!mT || !mR || !mC) return t; // repères en double : on ne devine pas, envoi comme avant
+  var communs = function(ordre, m) { return ordre.filter(function(k) { return !!m[k]; }).join('|'); };
+  var ordreLocal = communs(mT.__ordre, mR) !== communs(mR.__ordre, mT); // ordre des arrêts changé localement
+  var res = [], pris = {};
+  var fusion = function(k) {
+    if (!mR[k]) return mT[k];                 // ajouté localement : tel quel
+    var s = JSON.parse(JSON.stringify(mC[k])); // état courant de l'arrêt + changements locaux
+    reporter(s, mT[k], mR[k]);
+    return s;
+  };
+  (ordreLocal ? mT.__ordre : mC.__ordre).forEach(function(k) {
+    if (ordreLocal) { if (mR[k] && !mC[k]) return; res.push(fusion(k)); pris[k] = true; return; }
+    if (mR[k] && !mT[k]) return;              // retiré localement
+    if (mT[k]) { res.push(fusion(k)); pris[k] = true; return; }
+    res.push(mC[k]); pris[k] = true;          // ajouté ailleurs, ou inchangé
+  });
+  mT.__ordre.forEach(function(k) { if (!pris[k] && !mR[k]) { res.push(mT[k]); pris[k] = true; } }); // ajoutés localement
+  mC.__ordre.forEach(function(k) { if (!pris[k] && !mR[k]) { res.push(mC[k]); pris[k] = true; } }); // ajoutés ailleurs
+  reporter(cour, t, ref);
+  cour.stops = res;
+  try { renderTournees(); renderLivreur(); } catch(e) {}
+  return cour;
+}
+async function sbEnvoyerTournee(t, signal) {
   if (!navigator.onLine) { offlineQueueAdd('tournee', t); return; }
   try {
     // Upsert — crée si n'existe pas, met à jour si existe → déclenche Realtime
@@ -5822,6 +5895,7 @@ async function sbEnvoyerTournee(t) {
         'Authorization': 'Bearer ' + SUPABASE_KEY,
         'Prefer': 'resolution=merge-duplicates,return=minimal',
       },
+      signal: signal, // v7.5.211 (avis sur d710b91) : interrompu par la file au délai (TOURNEE_ENVOI_MAX_MS)
       body: JSON.stringify({
         id: t.id, livreur: t.livreur, date_tournee: t.date,
         statut: t.statut, stops: t.stops,
@@ -5830,6 +5904,7 @@ async function sbEnvoyerTournee(t) {
     });
     if (!resp.ok) {
       var e = await resp.text();
+      if (signal && signal.aborted) return; // v7.5.211 : envoi abandonné au délai, réponse tardive : rien n'est rechargé ni affiché
       // v7.5.184 (revue Codex PR 24 sur 639f2f5, point 1) : refus du verrou de la base (point de caisse validé) = définitif :
       // message clair, la tournée locale reprend l'état de la base (rien n'est rejoué)
       if (rtRefusCaisseValidee(resp.status, e)) { toast(RT_MSG_TOURNEE_CAISSE_VALIDEE, 'err'); await sbRechargerTournee(t.id); return { refuse: true }; }
