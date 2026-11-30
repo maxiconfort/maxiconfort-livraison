@@ -21,8 +21,15 @@
 --          silence par le déclencheur AVANT (ligne inchangée, ou pas recréée si la tournée a été supprimée entre-temps ; aucune
 --          erreur rendue, donc aucune relance de l'appli ; une ligne « log » dans les journaux de la base). La comparaison est
 --          faite par appareil : l'horloge d'un appareil n'a jamais d'effet sur les écritures d'un autre.
---      Mise à jour : comparaison sur la ligne de la tournée verrouillée (déclencheur AVANT mise à jour) : deux écritures
---      simultanées sont traitées l'une après l'autre.
+--      SÉRIALISATION (avis chatgpt-review sur 7bd71d4) : une écriture AVEC repère prend d'abord un VERROU CONSULTATIF de
+--      transaction propre à la tournée (pg_advisory_xact_lock, clé 43 << 32 | empreinte de l'identifiant : espace distinct du
+--      verrou de caisse 38002 de la 038b), AVANT toute lecture du repère, dès le déclencheur AVANT création (donc aussi pour la
+--      création d'une tournée, avant le conflit de l'upsert). Contrôle, écriture et notation du numéro (déclencheur APRÈS, même
+--      transaction) se font sous ce verrou, rendu à la fin de la transaction : deux écritures simultanées de la même tournée
+--      passent l'une après l'autre, la seconde relit le numéro noté par la première (image neuve à chaque requête).
+--      Une écriture SANS repère (v7.5.210 et avant, serveur, éditeur SQL) ne prend PAS ce verrou. Ordre des verrous d'une
+--      écriture de tournée : 043 (déclencheur tournees_043_ordre, premier par ordre alphabétique) puis ceux de la 038b
+--      (tournees_verrou_caisse) ; aucun autre chemin ne prend le verrou 043 : pas de cycle d'attente possible entre eux.
 -- À APPLIQUER AVANT la mise en ligne de l'appli v7.5.211, comme la 042. Sans la 043, l'appli v7.5.211 fonctionne (l'en-tête
 -- est ignoré) mais sans cette protection. Prérequis : table public.tournees (colonnes id, stops) et schéma interne (019).
 -- La migration ne modifie ni ne supprime aucune donnée : une table privée (vide au départ), deux fonctions, deux
@@ -87,7 +94,9 @@ language plpgsql security definer set search_path = public, interne, pg_catalog 
 declare r record; v_der bigint;
 begin
   select * into r from interne.l043_repere();
-  if r.appareil is null then return new; end if; -- sans repère valable : comme avant la 043
+  if r.appareil is null then return new; end if; -- sans repère valable : comme avant la 043 (aucun verrou)
+  -- l043_verrou (repère lu par l'auto-contrôle) : sérialise contrôle, écriture et notation pour cette tournée, AVANT toute lecture
+  perform pg_advisory_xact_lock((43::bigint << 32) | (hashtext(new.id::text)::bigint & 4294967295::bigint));
   select o.no into v_der from interne.tournees_ordre o where o.tournee_id = new.id::text and o.appareil = r.appareil;
   if v_der is not null and r.no <= v_der then
     raise log 'tournees_043_ordre : écriture périmée ignorée (tournée %, appareil %, n° % <= %)', new.id, r.appareil, r.no, v_der;
@@ -129,6 +138,11 @@ begin
   if f is null and (has_table_privilege('anon', 'interne.tournees_ordre', 'select') or has_table_privilege('anon', 'interne.tournees_ordre', 'insert')
                     or has_table_privilege('authenticated', 'interne.tournees_ordre', 'select')) then
     f := 'aucun accès de anon / authenticated à interne.tournees_ordre';
+  end if;
+  if f is null and (position('l043_verrou' in (select prosrc from pg_proc where oid = 'interne.l043_tournee_ordre()'::regprocedure)) = 0
+                    or position('pg_advisory_xact_lock' in (select prosrc from pg_proc where oid = 'interne.l043_tournee_ordre()'::regprocedure))
+                       > position('interne.tournees_ordre' in (select prosrc from pg_proc where oid = 'interne.l043_tournee_ordre()'::regprocedure))) then
+    f := 'verrou de la tournée pris AVANT la lecture du repère';
   end if;
   if f is null and (to_regprocedure('interne.l043_repere()') is null or to_regprocedure('interne.l043_tournee_ordre()') is null
                     or to_regprocedure('interne.l043_tournee_noter()') is null) then

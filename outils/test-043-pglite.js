@@ -191,6 +191,44 @@ const ARRET = (statut) => JSON.stringify([{ num: 1, cmdId: '#E1', client: 'Clien
   const eA1 = await envoyer(db, H(sA1), 'T-4', 'en-cours', ARRET('livré'));
   test('… puis l\'ANCIEN envoi de A arrive → toujours IGNORÉ (son repère n\'a pas été effacé)', eA1 === null && statutArret(await ligne(db, 'T-4')) === 'en-route', eA1);
   test('… et un envoi plus récent de A passe', (await envoyer(db, H(marqueA()), 'T-4', 'en-cours', ARRET('arrivé'))) === null && statutArret(await ligne(db, 'T-4')) === 'arrivé');
+  console.log('\n6 bis. SÉRIALISATION PAR TOURNÉE (avis chatgpt-review sur 7bd71d4) — LIMITE : pglite n\'a qu\'UNE connexion, deux transactions réellement simultanées ne peuvent PAS être jouées ici');
+  {
+    const src = (await db.query("select prosrc from pg_proc where oid = 'interne.l043_tournee_ordre()'::regprocedure")).rows[0].prosrc;
+    const iRep = src.indexOf('interne.l043_repere()'), iSans = src.indexOf('if r.appareil is null then return new;'), iVer = src.indexOf('pg_advisory_xact_lock'), iLit = src.indexOf('interne.tournees_ordre');
+    test('ordre dans le déclencheur AVANT (création ET mise à jour) : repère lu → sans repère, sortie SANS verrou → verrou de la tournée → PUIS lecture du numéro noté',
+      iRep > -1 && iRep < iSans && iSans < iVer && iVer < iLit, [iRep, iSans, iVer, iLit]);
+    test('clé du verrou : espace 43 (distinct du verrou de caisse 38002 de la 038b), par tournée', /\(43::bigint << 32\) \| \(hashtext\(new\.id::text\)::bigint & 4294967295::bigint\)/.test(src));
+    // verrou tenu pendant la transaction de l'écriture (lu dans pg_locks avant sa fin), rendu à la fin
+    const verrous = async (id) => Number((await db.query("select count(*)::int as n from pg_locks where locktype = 'advisory' and classid = 43 and objid = ((hashtext($1)::bigint & 4294967295)::oid) and pid = pg_backend_pid()", [id])).rows[0].n);
+    const dansTransaction = async (entetes, id) => {
+      await db.exec('begin');
+      try {
+        await db.query("select set_config('request.headers', $1, true)", [JSON.stringify(entetes)]);
+        await db.exec('set local role anon');
+        await db.query(UPSERT, [id, 'LIVREUR-TEST', '2026-11-30', 'en-cours', ARRET('en-route')]);
+        await db.exec('reset role');
+        return await verrous(id);
+      } finally { await db.exec('rollback'); }
+    };
+    const mV = appareil();
+    const avecNeuve = await dansTransaction(H(mV()), 'T-V1');                       // création (upsert d'une tournée absente)
+    await envoyer(db, H(mV()), 'T-V2', 'en-cours', ARRET('en-route'));
+    const avecExist = await dansTransaction(H(mV()), 'T-V2');                       // mise à jour
+    const sans = await dansTransaction({}, 'T-V2');                                 // v7.5.210 : aucun repère
+    const apres = await verrous('T-V2');
+    test('repère valable : verrou de la tournée TENU dans la transaction de l\'écriture, création comme mise à jour (lu dans pg_locks)', avecNeuve === 1 && avecExist === 1, [avecNeuve, avecExist]);
+    test('écriture SANS repère (v7.5.210, serveur) : AUCUN verrou pris (jamais ralentie) ; verrou rendu à la fin de la transaction', sans === 0 && apres === 0, [sans, apres]);
+    // ce que le verrou garantit, joué dans l'ordre qu'impose le verrou (le second arrivé passe APRÈS la fin du premier) : création
+    // simultanée, le récent puis l'ancien → l'ancien est ignoré, la tournée garde l'état récent (dans les deux sens)
+    const mS = appareil(); const ancien = mS(), recent = mS();
+    await envoyer(db, H(recent), 'T-V3', 'en-cours', ARRET('livré'));
+    await envoyer(db, H(ancien), 'T-V3', 'en-cours', ARRET('en-route'));
+    test('création « simultanée » sérialisée, le récent d\'abord puis l\'ancien : l\'ancien est IGNORÉ, la tournée garde l\'état récent, le numéro noté est le récent',
+      statutArret(await ligne(db, 'T-V3')) === 'livré' && (await notes(db, 'T-V3'))[app(recent)] === num(recent));
+    await envoyer(db, H(ancien), 'T-V4', 'en-cours', ARRET('en-route'));
+    await envoyer(db, H(recent), 'T-V4', 'en-cours', ARRET('livré'));
+    test('… l\'ancien d\'abord puis le récent : le récent l\'emporte (état et numéro)', statutArret(await ligne(db, 'T-V4')) === 'livré' && (await notes(db, 'T-V4'))[app(recent)] === num(recent));
+  }
   const retour = (SQL_043.match(/-- RETOUR ARRIÈRE[\s\S]*?--   commit;/) || [''])[0].split('\n').filter((x) => /^--   (begin|drop|commit)/.test(x)).map((x) => x.slice(5)).join('\n');
   await db.exec('set role l43_postgres'); let eR = null; try { await db.exec(retour); } catch (e) { eR = e.message; } await db.exec('reset role');
   test('retour arrière (tel qu\'écrit dans la migration) : exécuté sans erreur', eR === null && /drop trigger if exists tournees_043_ordre/.test(retour) && /drop trigger if exists tournees_043_noter/.test(retour), eR || retour);
