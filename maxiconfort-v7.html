@@ -5780,11 +5780,15 @@ async function resetSmsTourneeFlags(cmdId) {
 // n'y en a pas, l'état courant de la tournée renvoyé UNE fois (reprise). Une reprise elle-même sans réponse ne relance plus rien
 // (jamais de relance en chaîne : au plus un renvoi automatique par enregistrement demandé). La réponse tardive d'un envoi abandonné
 // est ignorée (numéro d'envoi) : elle ne relance pas la file, ne rend rien aux appelants et, dans sbEnvoyerTournee, ne recharge
-// pas la tournée. Côté base : la requête interrompue n'est plus envoyée ; une requête déjà reçue par la base est bornée par les
-// délais de la base, bien plus courts que 30 s, d'où l'attente de 30 s avant la suite.
+// pas la tournée. Côté base : la requête interrompue n'est plus envoyée ; et (avis chatgpt-review sur cd08494) une requête déjà
+// reçue par la base, qui y serait écrite APRÈS une plus récente, est IGNORÉE par la base (migration 043, repère d'ordre de chaque
+// envoi : en-tête x-tournee-ordre, voir tourneeOrdreMarque) ; sans réponse d'erreur, donc sans aucun renvoi de l'appli.
 // v7.5.211 (revue native P2 sur d710b91) : une demande en attente garde l'objet tournée d'origine ; si la relève ou le temps réel
 // a REMPLACÉ la tournée entre-temps, tourneeReconcilier reporte les seuls CHANGEMENTS LOCAUX (écarts avec le dernier état envoyé)
 // sur la tournée COURANTE, qui est envoyée (et affichée), au lieu de renvoyer l'ancien tableau d'arrêts.
+// v7.5.211 (revue native P2 sur cd08494) : les changements de CHAQUE demande en attente sont relevés (copie) AVANT toute
+// réconciliation, puis reportés dans l'ordre des demandes : la réconciliation d'une demande ancienne ne peut plus effacer ceux
+// d'une demande plus récente qui retient le même objet (la DERNIÈRE action demandée gagne).
 // « avant » (facultatif) : fonction appelée juste avant le départ ; elle rend la tournée à envoyer, ou null si cette demande n'a
 // plus lieu d'être (remise périmée). La promesse rendue se termine avec le résultat de l'envoi qui a porté la demande
 // (undefined si cet envoi a été abandonné au délai).
@@ -5804,11 +5808,13 @@ function tourneeFilePartir(tid, f, demandes) {
   f.enVol = true;
   var no = f.no = (f.no || 0) + 1, ref = f.ref, cible = null, ctl = null, p, reprise = false;
   try {
-    demandes.forEach(function(d) {
+    // changements de chaque demande ordinaire relevés AVANT toute réconciliation (revue native P2 sur cd08494)
+    var instants = demandes.map(function(d) { if (d.avant || !d.t) return null; try { return JSON.parse(JSON.stringify(d.t)); } catch(e) { return null; } });
+    demandes.forEach(function(d, i) {
       var x = d.t;
       if (d.reprise) reprise = true;
       if (d.avant) { try { x = d.avant(); } catch(e) { x = null; console.warn('[tournée] préparation de l\'envoi :', e && e.message); } }
-      else { try { x = tourneeReconcilier(tid, x, ref); } catch(e) { x = d.t; } }
+      else { try { x = tourneeReconcilier(tid, x, ref, instants[i]); } catch(e) { x = d.t; } }
       if (x) cible = x; // la dernière demande encore valable porte l'état à envoyer
     });
     try { f.ref = cible ? JSON.parse(JSON.stringify(cible)) : ref; } catch(e) { f.ref = null; } // état porté par cet envoi
@@ -5839,15 +5845,19 @@ function tourneeFilePartir(tid, f, demandes) {
   });
 }
 // Rend la tournée à envoyer pour une demande ordinaire en attente. t = objet retenu par la demande, ref = copie du dernier état
-// envoyé. Si t est toujours la tournée affichée (ou s'il manque la tournée courante ou la référence) : t, comme avant. Sinon
-// (tournée remplacée par la relève ou le temps réel) : les écarts de t avec ref (changements locaux en attente) sont reportés sur
+// envoyé, instant = copie de t relevée au départ, avant toute réconciliation (sinon t lui-même). Si t est toujours la tournée
+// affichée et n'a pas changé depuis le relevé (ou s'il manque la tournée courante ou la référence) : t, comme avant. Sinon
+// (tournée remplacée par la relève ou le temps réel, ou déjà modifiée par la réconciliation d'une demande plus ancienne) : les
+// écarts du relevé avec ref (changements locaux en attente) sont reportés sur
 // la tournée COURANTE, champ par champ et arrêt par arrêt (repère : numéro de commande de l'arrêt, sinon son numéro d'ordre) ;
 // arrêt retiré localement : retiré ; ajouté localement : gardé ; ajouté ailleurs : gardé (à la fin si l'ordre a changé localement).
-function tourneeReconcilier(tid, t, ref) {
+function tourneeReconcilier(tid, t, ref, instant) {
   var liste = (typeof tournees !== 'undefined' && Array.isArray(tournees)) ? tournees : null, cour = null, i;
   if (liste) for (i = 0; i < liste.length; i++) { if (liste[i] && String(liste[i].id) === tid) { cour = liste[i]; break; } }
-  if (!t || !ref || !cour || cour === t) return t;
+  if (!t || !ref || !cour) return t;
   var js = function(v) { return v === undefined ? '~' : JSON.stringify(v); };
+  var loc = instant || t; // changements de CETTE demande, tels que relevés au départ
+  if (cour === t && (loc === t || js(loc) === js(cour))) return t; // tournée affichée, inchangée depuis le relevé : telle quelle
   var cle = function(s) { return (s && s.cmdId) ? 'c:' + s.cmdId : 'n:' + (s ? s.num : ''); };
   var indexer = function(arr) { var m = {}, ordre = []; for (var j = 0; j < arr.length; j++) { var k = cle(arr[j]); if (m[k]) return null; m[k] = arr[j]; ordre.push(k); } m.__ordre = ordre; return m; };
   var reporter = function(dest, loc, base) { // champs changés localement (loc différent de base) recopiés dans dest
@@ -5858,7 +5868,7 @@ function tourneeReconcilier(tid, t, ref) {
       if (loc && k in loc) dest[k] = loc[k]; else delete dest[k];
     });
   };
-  var sT = Array.isArray(t.stops) ? t.stops : [], sR = Array.isArray(ref.stops) ? ref.stops : [], sC = Array.isArray(cour.stops) ? cour.stops : [];
+  var sT = Array.isArray(loc.stops) ? loc.stops : [], sR = Array.isArray(ref.stops) ? ref.stops : [], sC = Array.isArray(cour.stops) ? cour.stops : [];
   var mT = indexer(sT), mR = indexer(sR), mC = indexer(sC);
   if (!mT || !mR || !mC) return t; // repères en double : on ne devine pas, envoi comme avant
   var communs = function(ordre, m) { return ordre.filter(function(k) { return !!m[k]; }).join('|'); };
@@ -5878,23 +5888,44 @@ function tourneeReconcilier(tid, t, ref) {
   });
   mT.__ordre.forEach(function(k) { if (!pris[k] && !mR[k]) { res.push(mT[k]); pris[k] = true; } }); // ajoutés localement
   mC.__ordre.forEach(function(k) { if (!pris[k] && !mR[k]) { res.push(mC[k]); pris[k] = true; } }); // ajoutés ailleurs
-  reporter(cour, t, ref);
+  reporter(cour, loc, ref);
   cour.stops = res;
   try { renderTournees(); renderLivreur(); } catch(e) {}
   return cour;
 }
+// v7.5.211 (avis chatgpt-review PR 31 sur cd08494) : REPÈRE D'ORDRE de chaque envoi de tournée, « <appareil>:<numéro> », envoyé
+// dans l'en-tête x-tournee-ordre. Appareil = identifiant tiré au hasard, propre à l'onglet (sessionStorage : gardé au
+// rechargement de la page, distinct d'un onglet à l'autre) ; numéro = toujours croissant pour cet appareil (heure en ms, et au
+// moins le précédent + 1). La migration 043 ignore une écriture dont le numéro n'est pas plus grand que le dernier écrit par
+// le même appareil sur cette tournée (envoi abandonné au délai, arrivé en base APRÈS un plus récent). Sans 043 : en-tête ignoré.
+var _tourneeOrdre = null;
+function tourneeOrdreMarque() {
+  var e = _tourneeOrdre;
+  if (!e) { try { e = JSON.parse(sessionStorage.getItem('mx_tournee_ordre') || 'null'); } catch(x) { e = null; } }
+  if (!e || typeof e.app !== 'string' || !/^[a-z0-9]{16}$/.test(e.app)) {
+    var a = ''; for (var i = 0; i < 16; i++) a += 'abcdefghijklmnopqrstuvwxyz0123456789'.charAt(Math.floor(Math.random() * 36));
+    e = { app: a, no: 0 };
+  }
+  e.no = Math.max(Date.now(), (Number(e.no) || 0) + 1);
+  _tourneeOrdre = e;
+  try { sessionStorage.setItem('mx_tournee_ordre', JSON.stringify(e)); } catch(x) {}
+  return e.app + ':' + e.no;
+}
 async function sbEnvoyerTournee(t, signal) {
   if (!navigator.onLine) { offlineQueueAdd('tournee', t); return; }
   try {
+    var _ordre = ''; try { _ordre = tourneeOrdreMarque(); } catch(x) { _ordre = ''; }
+    var _ent = {
+      'Content-Type': 'application/json',
+      'apikey': SUPABASE_KEY,
+      'Authorization': 'Bearer ' + SUPABASE_KEY,
+      'Prefer': 'resolution=merge-duplicates,return=minimal',
+    };
+    if (_ordre) _ent['x-tournee-ordre'] = _ordre; // repère d'ordre lu par la migration 043
     // Upsert — crée si n'existe pas, met à jour si existe → déclenche Realtime
     var resp = await fetch(SUPABASE_URL + '/rest/v1/tournees', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': SUPABASE_KEY,
-        'Authorization': 'Bearer ' + SUPABASE_KEY,
-        'Prefer': 'resolution=merge-duplicates,return=minimal',
-      },
+      headers: _ent,
       signal: signal, // v7.5.211 (avis sur d710b91) : interrompu par la file au délai (TOURNEE_ENVOI_MAX_MS)
       body: JSON.stringify({
         id: t.id, livreur: t.livreur, date_tournee: t.date,

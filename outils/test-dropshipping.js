@@ -960,7 +960,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           sbSaveCommande: () => (b._retourC ? b._retourC() : Promise.resolve(reponse())) };
         vm.createContext(b);
         vm.runInContext([html.match(/var TOURNEE_ENVOI_MAX_MS = \d+;/)[0], 'var _tourneeFile = {};', extraireFonction('function sbSaveTournee(t, avant)'), extraireFonction('function tourneeFilePartir(tid, f, demandes)'),
-          extraireFonction('function tourneeReconcilier(tid, t, ref)'),
+          extraireFonction('function tourneeReconcilier(tid, t, ref'),
           'var _arretsGen = {};', 'var _statutEssais = {};', extraireFonction('function arretsRelever(cmdId)'), extraireFonction('function statutEssaiPoser(id, de, vers, gen, arr)'),
           extraireFonction('function statutEssaiRegler(id, essai, refuse)'), extraireFonction('function arretsAppliquer(m, cmdId, seulementTid)'), extraireFonction('function arretsRemettre(cmdId, refuse, m)'),
           extraireFonction('function cmdRemettreStatut(c, ancien, refuse, res, arr)'), extraireFonction('function reconcilierTournees()'), extraireFonction('function chgStatut(id, st, _annOk)')].join('\n'), b);
@@ -1166,6 +1166,31 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           bE.fetch = async () => ({ ok: false, status: 400, text: async () => 'POINT_CAISSE_VALIDE' });
           const rE2 = await bE.sbEnvoyerTournee(TOURNEE([ARRET()]), new AbortController().signal);
           test('DÉLAI : même refus SANS abandon → inchangé (message, tournée rechargée, { refuse: true })', rE2 && rE2.refuse === true && recharges.length === 1 && toasts.length === 1);
+          // AVIS chatgpt-review SUR cd08494 : REPÈRE D'ORDRE de chaque envoi (en-tête x-tournee-ordre, lu par la migration 043 ;
+          // l'écriture tardive elle-même est simulée en base par outils/test-043-pglite.js, avec ces mêmes en-têtes)
+          const stock = {};
+          const bO = { console: { log() {}, warn() {} }, JSON, Date, Math, Number, Promise, navigator: { onLine: true }, SUPABASE_URL: 'https://x.invalid', SUPABASE_KEY: 'k',
+            sessionStorage: { getItem: (k) => (k in stock ? stock[k] : null), setItem: (k, v) => { stock[k] = String(v); } }, offlineQueueAdd() {}, toast() {} };
+          vm.createContext(bO);
+          vm.runInContext(['var _tourneeOrdre = null;', extraireFonction('function tourneeOrdreMarque()'), extraireFonction('async function sbEnvoyerTournee(t')].join('\n'), bO);
+          const ent = [];
+          bO.fetch = async (url, opt) => { ent.push(opt.headers); return { ok: true, status: 201, text: async () => '' }; };
+          await bO.sbEnvoyerTournee(TOURNEE([ARRET()])); await bO.sbEnvoyerTournee(TOURNEE([ARRET()]));
+          const o1 = ent[0] && ent[0]['x-tournee-ordre'], o2 = ent[1] && ent[1]['x-tournee-ordre'];
+          const m1 = /^([a-z0-9]{16}):(\d+)$/.exec(o1 || ''), m2 = /^([a-z0-9]{16}):(\d+)$/.exec(o2 || '');
+          test('ORDRE (avis sur cd08494) : chaque envoi porte l\'en-tête x-tournee-ordre « appareil:numéro » ; même appareil, numéro STRICTEMENT croissant ; autres en-têtes inchangés',
+            m1 && m2 && m1[1] === m2[1] && Number(m2[2]) > Number(m1[2]) && ent[1].Prefer === 'resolution=merge-duplicates,return=minimal' && ent[1].apikey === 'k', [o1, o2]);
+          bO._tourneeOrdre = null; // page rechargée dans le même onglet : appareil relu, numéro toujours plus grand
+          await bO.sbEnvoyerTournee(TOURNEE([ARRET()]));
+          const m3 = /^([a-z0-9]{16}):(\d+)$/.exec(ent[2]['x-tournee-ordre'] || '');
+          test('ORDRE : page rechargée (même onglet) → même appareil, numéro toujours croissant', m3 && m3[1] === m1[1] && Number(m3[2]) > Number(m2[2]));
+          bO.sessionStorage = { getItem() { throw new Error('bloqué'); }, setItem() { throw new Error('bloqué'); } }; bO._tourneeOrdre = null;
+          await bO.sbEnvoyerTournee(TOURNEE([ARRET()])); await bO.sbEnvoyerTournee(TOURNEE([ARRET()]));
+          const m4 = /^([a-z0-9]{16}):(\d+)$/.exec(ent[3]['x-tournee-ordre'] || ''), m5 = /^([a-z0-9]{16}):(\d+)$/.exec(ent[4]['x-tournee-ordre'] || '');
+          test('ORDRE : stockage du navigateur bloqué → l\'envoi part quand même, repère gardé en mémoire et croissant', ent.length === 5 && m4 && m5 && m4[1] === m5[1] && Number(m5[2]) > Number(m4[2]));
+          delete bO.tourneeOrdreMarque; vm.runInContext('tourneeOrdreMarque = undefined;', bO);
+          await bO.sbEnvoyerTournee(TOURNEE([ARRET()]));
+          test('ORDRE : repère impossible à calculer → envoi SANS l\'en-tête (comme v7.5.210), jamais bloqué', ent.length === 6 && !('x-tournee-ordre' in ent[5]));
         }
         // REVUE NATIVE P2 SUR d710b91 : une demande en attente gardait l'objet tournée d'origine ; si la relève ou le temps réel
         // REMPLACE la tournée pendant l'attente, l'envoi suivant renvoyait tout l'ancien tableau d'arrêts (B livré ailleurs → renvoyé
@@ -1226,6 +1251,30 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           r3.b.tournees[0].stops[0].statut = 'livré'; r3.b.sbSaveTournee(r3.b.tournees[0]); const garde0 = r3.b.tournees[0];
           r3.finir(); await attendre();
           test('RÉCONCILIATION : tournée non remplacée pendant l\'attente → envoyée telle quelle (dernier état local)', r3.b._sauvT.length === 2 && r3.b._sauvT[1].stops[0].statut === 'livré' && r3.b.tournees[0] === garde0);
+        }
+        {
+          // REVUE NATIVE P2 SUR cd08494 : deux demandes en attente qui retiennent des objets DIFFÉRENTS. Cas exact : arrêt mis
+          // « en-route » (1re demande, objet d'origine) ; le temps réel remplace la tournée ; l'utilisateur met « arrivé » sur la
+          // tournée affichée (2e demande, objet courant). Avant : la réconciliation de la 1re remettait « en-route » sur l'objet
+          // courant, et la 2e partait telle quelle (même objet) → « arrivé » perdu à l'écran et en base.
+          const { b, finir } = bacRec([ARRET({ num: 1, cmdId: '#A1', statut: 'en-attente' })]);
+          const tAnc = b.tournees[0];
+          tAnc.stops[0].statut = 'en-route'; b.sbSaveTournee(tAnc);
+          const rt = remplacer(b, () => {});
+          rt.stops[0].statut = 'arrivé'; b.sbSaveTournee(rt);
+          finir(); await attendre();
+          test('RÉCONCILIATION (revue native P2 sur cd08494) : « en-route » en attente (ancien objet), temps réel, puis « arrivé » (objet courant) → la DERNIÈRE action gagne : « arrivé » envoyé ET affiché',
+            b._sauvT.length === 2 && b._sauvT[1].stops[0].statut === 'arrivé' && b.tournees[0] === rt && rt.stops[0].statut === 'arrivé' && b._maxEnVol === 1, b._sauvT.map((t) => t.stops[0].statut));
+          // même enchaînement, mais champs DIFFÉRENTS : le changement de la 1re demande est gardé aussi
+          const r2 = bacRec([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })]);
+          const tA2 = r2.b.tournees[0];
+          tA2.stops[0].instr = 'portail bleu'; r2.b.sbSaveTournee(tA2);
+          const rt2 = remplacer(r2.b, (t) => { t.stops[1].paie = 'CB'; });
+          rt2.stops[1].statut = 'arrivé'; r2.b.sbSaveTournee(rt2);
+          r2.finir(); await attendre();
+          const e2 = r2.b._sauvT[1];
+          test('RÉCONCILIATION (cd08494) : deux demandes sur des objets différents, champs différents → les deux changements ET celui du temps réel sont envoyés',
+            e2 && e2.stops[0].instr === 'portail bleu' && e2.stops[1].statut === 'arrivé' && e2.stops[1].paie === 'CB' && rt2.stops[0].instr === 'portail bleu', e2 && e2.stops);
         }
         // résultat rendu aux appelants : celui de l'envoi qui a porté leur demande ; tournée sans identifiant : envoi direct
         bA = bacArret(() => ({ ok: true }));
