@@ -5792,16 +5792,22 @@ async function resetSmsTourneeFlags(cmdId) {
 // réconciliation, puis reportés dans l'ordre des demandes : la réconciliation d'une demande ancienne ne peut plus effacer ceux
 // d'une demande plus récente qui retient le même objet (la DERNIÈRE action demandée gagne).
 // v7.5.211 (11e retour, revue native P2 sur a2bd550 — CHOIX DE CONCEPTION) : plus AUCUNE reprise automatique d'un envoi en échec
-// (la reprise différée du 10e retour pouvait renvoyer un état périmé). Un envoi EN ÉCHEC (coupure, erreur de la base) ou abandonné
-// au délai n'a rien écrit : la tournée est marquée « NON ENREGISTRÉE » (_tourneeNonEcrite) et un bandeau rouge le dit à l'écran
-// (« modifications NON ENREGISTRÉES — Réessayer ») :
+// (la reprise différée du 10e retour pouvait renvoyer un état périmé). Deux issues d'un envoi qui n'a pas réussi (avis
+// chatgpt-review sur 6bd5aad) :
+//   - ÉCHEC CERTAIN : la base a répondu une erreur (ou hors ligne : rien n'est parti) → « NON ENREGISTRÉE » ;
+//   - RÉSULTAT INCONNU : pas de réponse (délai dépassé, coupure pendant l'envoi, passerelle 408 / 502 / 504 / 52x) → la base a PU
+//     l'écrire (la 043 ne l'ignore que si un envoi plus récent du même appareil est déjà écrit) → « enregistrement NON CONFIRMÉ »
+//     (_tourneeIncertaine).
+// Dans les deux cas la tournée est marquée (_tourneeNonEcrite) et un bandeau rouge le dit à l'écran (« Réessayer ») :
 //   - ses changements locaux restent sur l'appareil : la relève, le temps réel et le chargement complet FUSIONNENT au lieu de
 //     remplacer (tourneeRemplacer / tourneeFusionnerListe → tourneeFusionner, à trois états : écran, base reçue, base d'avant) ;
 //     un champ ou un arrêt modifié ailleurs depuis garde la version de la base (jamais un état périmé par-dessus un plus récent),
 //     un arrêt retiré ici mais modifié ailleurs est gardé ;
 //   - ils repartent avec le PROCHAIN enregistrement de cette tournée (toute action), au retour du réseau (une fois), ou au clic
 //     « Réessayer » : jamais de minuteur, jamais de relance sans borne ;
-//   - la marque tombe au premier enregistrement réussi de la tournée (ou sur un refus définitif : la base fait foi).
+//   - la marque tombe au premier enregistrement réussi de la tournée (ou sur un refus définitif : la base fait foi), ou dès
+//     qu'une version reçue de la base (relève, temps réel, chargement complet : AUCUNE lecture en plus) contient déjà tout ce
+//     qu'affiche l'écran — c'est ainsi qu'un résultat inconnu finalement écrit est réconcilié, sans renvoi.
 // « avant » (facultatif) : fonction appelée juste avant le départ ; elle rend la tournée à envoyer, ou null si cette demande n'a
 // plus lieu d'être (remise périmée). La promesse rendue se termine avec le résultat de l'envoi qui a porté la demande
 // (undefined si cet envoi a été abandonné au délai).
@@ -5811,10 +5817,14 @@ var _tourneeFile = {};
 var _tourneeRefs = {};
 function tourneeRefNoter(tid, ref) { try { if (typeof _tourneeRefs !== 'undefined') { if (ref) _tourneeRefs[tid] = ref; else delete _tourneeRefs[tid]; } } catch(e) {} }
 // tournées aux modifications NON ENREGISTRÉES (tid → vrai) et dernier état connu de la base (tid → copie)
-var _tourneeNonEcrite = {}, _tourneeServeur = {};
+var _tourneeNonEcrite = {}, _tourneeServeur = {}, _tourneeIncertaine = {};
 function tourneeServeurNoter(t) { try { if (t && t.id !== undefined && t.id !== null) _tourneeServeur[String(t.id)] = JSON.parse(JSON.stringify(t)); } catch(e) {} }
-function tourneeNonEcriteMarquer(tid, oui) {
-  try { if (oui) _tourneeNonEcrite[tid] = true; else delete _tourneeNonEcrite[tid]; } catch(e) {}
+// incertain : résultat inconnu (pas de réponse) ; un échec certain ensuite l'emporte
+function tourneeNonEcriteMarquer(tid, oui, incertain) {
+  try {
+    if (oui) { _tourneeNonEcrite[tid] = true; if (incertain) _tourneeIncertaine[tid] = true; else delete _tourneeIncertaine[tid]; }
+    else { delete _tourneeNonEcrite[tid]; delete _tourneeIncertaine[tid]; }
+  } catch(e) {}
   try { tourneeBandeau(); } catch(e) {}
 }
 // Fusion à trois états : a = tournée à l'écran (changements locaux non enregistrés), n = version reçue de la base, b = dernière
@@ -5852,11 +5862,22 @@ function tourneeFusionner(a, n, b) {
   res.stops = out;
   return res;
 }
-// remplacement d'une tournée par la version reçue de la base (relève, temps réel)
+// même contenu enregistrable (champs envoyés par sbEnvoyerTournee) : plus rien à enregistrer
+function tourneeMemeContenu(a, b) {
+  if (!a || !b) return false;
+  var f = function(t) { return JSON.stringify([t.livreur, t.date, t.statut, t.stops || []]); };
+  return f(a) === f(b);
+}
+// remplacement d'une tournée par la version reçue de la base (relève, temps réel). Tournée marquée : fusion ; si la base contient
+// déjà tout ce qu'affiche l'écran (ex. envoi au résultat inconnu finalement écrit), la marque tombe, sans renvoi.
 function tourneeRemplacer(idx, m) {
   var tid = String(m.id), ancien = tournees[idx], base = _tourneeServeur[tid];
   tourneeServeurNoter(m);
-  if (ancien && _tourneeNonEcrite[tid]) { if (base) tournees[idx] = tourneeFusionner(ancien, m, base); return; } // sans base connue : l'écran est gardé
+  if (ancien && _tourneeNonEcrite[tid]) {
+    if (base) tournees[idx] = tourneeFusionner(ancien, m, base); // sans base connue : l'écran est gardé
+    if (tourneeMemeContenu(tournees[idx], m)) tourneeNonEcriteMarquer(tid, false);
+    return;
+  }
   tournees[idx] = m;
 }
 // chargement complet : même règle pour chaque tournée ; tournée non enregistrée absente de la base (créée ici) : gardée
@@ -5866,7 +5887,11 @@ function tourneeFusionnerListe(nouvelles, anciennes) {
   var res = nouvelles.map(function(m) {
     var tid = String(m.id), a = parId[tid], base = _tourneeServeur[tid]; vues[tid] = true;
     tourneeServeurNoter(m);
-    if (a && _tourneeNonEcrite[tid]) return base ? tourneeFusionner(a, m, base) : a;
+    if (a && _tourneeNonEcrite[tid]) {
+      var r = base ? tourneeFusionner(a, m, base) : a;
+      if (tourneeMemeContenu(r, m)) tourneeNonEcriteMarquer(tid, false); // la base contient déjà tout : marque levée, sans renvoi
+      return r;
+    }
     if (a && _tourneeFile[tid]) return a; // enregistrement en cours : gardé (comme la relève)
     return m;
   });
@@ -5883,7 +5908,10 @@ function tourneeBandeau() {
     el.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:99999;background:#b91c1c;color:#fff;padding:10px 12px;border-radius:12px;font-weight:800;font-size:14px;display:flex;gap:10px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.3)';
     document.body.appendChild(el);
   }
-  el.innerHTML = '<span style="flex:1">⚠️ ' + (n > 1 ? n + ' tournées : modifications' : 'Tournée : modifications') + ' NON ENREGISTRÉES (réseau ou base indisponible). Elles restent sur cet appareil et repartiront au prochain enregistrement : ne fermez pas l\'appli.</span>'
+  var certain = Object.keys(_tourneeNonEcrite).some(function(tid) { return !_tourneeIncertaine[tid]; });
+  el.innerHTML = '<span style="flex:1">⚠️ ' + (n > 1 ? n + ' tournées : ' : 'Tournée : ')
+    + (certain ? 'modifications NON ENREGISTRÉES (réseau ou base indisponible)' : 'enregistrement NON CONFIRMÉ (pas de réponse de la base ; vérifié à la prochaine lecture)')
+    + '. Elles restent sur cet appareil et repartiront au prochain enregistrement : ne fermez pas l\'appli.</span>'
     + '<button type="button" onclick="tourneeReessayer()" style="background:#fff;color:#b91c1c;border:0;border-radius:8px;padding:8px 12px;font-weight:900">Réessayer</button>';
 }
 // nouvel essai (clic « Réessayer », retour du réseau) : UN enregistrement par tournée non enregistrée, jamais pendant un envoi
@@ -5933,10 +5961,11 @@ function tourneeFilePartir(tid, f, demandes) {
       if (f.no !== no || !f.enVol) return; // envoi déjà abandonné au délai : sa réponse tardive ne touche plus à rien
       f.enVol = false;
       if (minuteur !== null) { try { clearTimeout(minuteur); } catch(e) {} }
-      // rien écrit (délai dépassé, coupure, erreur) : la référence revient à l'état d'avant cet envoi, et la tournée est marquée
-      // « NON ENREGISTRÉE » (bandeau ; changements gardés à l'écran, repartent au prochain enregistrement) — aucune reprise
+      // pas réussi : ÉCHEC CERTAIN (erreur de la base, hors ligne) ou RÉSULTAT INCONNU (délai dépassé, coupure, passerelle) — la
+      // référence revient à l'état d'avant cet envoi (rien n'est tenu pour écrit) et la tournée est marquée (bandeau ; changements
+      // gardés à l'écran, repartent au prochain enregistrement ; levée si une version reçue de la base les contient) — aucune reprise
       var echoue = !!cible && (depasse || !!(r && r.echec));
-      if (echoue) { f.ref = ref; tourneeRefNoter(tid, ref); tourneeNonEcriteMarquer(tid, true); }
+      if (echoue) { f.ref = ref; tourneeRefNoter(tid, ref); tourneeNonEcriteMarquer(tid, true, depasse || !!(r && r.inconnu)); }
       else if (cible && r && r.refuse) tourneeNonEcriteMarquer(tid, false);                      // refus définitif : la base fait foi
       else if (cible) { if (envoye) tourneeServeurNoter(envoye); tourneeNonEcriteMarquer(tid, false); } // écrit : la copie FIGÉE envoyée, jamais la tournée vivante
       var a = f.attente; f.attente = null;
@@ -6023,8 +6052,8 @@ function tourneeOrdreMarque() {
   return e.app + ':' + e.no;
 }
 async function sbEnvoyerTournee(t, signal) {
-  // v7.5.211 (12e retour) : hors ligne, rien n'est écrit dans la base (mis en file d'attente) : la file de la tournée le traite comme
-  // un échec (tournée « non enregistrée », jamais tenue pour la version de la base)
+  // v7.5.211 (12e retour) : hors ligne, rien n'est parti vers la base (mis en file d'attente) : échec CERTAIN pour la file de la
+  // tournée (« non enregistrée », jamais tenue pour la version de la base)
   if (!navigator.onLine) { offlineQueueAdd('tournee', t); return { echec: true, horsLigne: true }; }
   try {
     var _ordre = ''; try { _ordre = tourneeOrdreMarque(); } catch(x) { _ordre = ''; }
@@ -6053,9 +6082,12 @@ async function sbEnvoyerTournee(t, signal) {
       // message clair, la tournée locale reprend l'état de la base (rien n'est rejoué)
       if (rtRefusCaisseValidee(resp.status, e)) { toast(RT_MSG_TOURNEE_CAISSE_VALIDEE, 'err'); await sbRechargerTournee(t.id); return { refuse: true }; }
       console.warn('sbSaveTournee erreur', resp.status, e);
-      return { echec: true, status: resp.status }; // v7.5.211 : rien écrit → la file reprend ces changements une fois
+      // v7.5.211 : réponse d'erreur de la base = échec CERTAIN ; d'une passerelle sans réponse de la base (408, 502, 504, 520 à 524) =
+      // résultat INCONNU (la base a pu écrire)
+      var _inc = resp.status === 408 || resp.status === 502 || resp.status === 504 || (resp.status >= 520 && resp.status <= 524);
+      return _inc ? { echec: true, inconnu: true, status: resp.status } : { echec: true, status: resp.status };
     }
-  } catch(e) { console.warn('Supabase save tournee:', e.message); return { echec: true }; }
+  } catch(e) { console.warn('Supabase save tournee:', e.message); return { echec: true, inconnu: true }; } // coupure pendant l'envoi : résultat inconnu
 }
 // v7.5.184 : relit UNE tournée dans la base et remplace la copie locale (absente de la base -> retirée de la liste)
 async function sbRechargerTournee(id) {

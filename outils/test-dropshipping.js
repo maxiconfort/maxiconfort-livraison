@@ -959,7 +959,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           },
           sbSaveCommande: () => (b._retourC ? b._retourC() : Promise.resolve(reponse())) };
         vm.createContext(b);
-        vm.runInContext([html.match(/var TOURNEE_ENVOI_MAX_MS = \d+;/)[0], 'var _tourneeFile = {}; var _tourneeRefs = {}; var _tourneeNonEcrite = {}, _tourneeServeur = {};', extraireFonction('function tourneeRefNoter(tid, ref)'), extraireFonction('function tourneeServeurNoter(t)'), extraireFonction('function tourneeNonEcriteMarquer(tid, oui)'), extraireFonction('function tourneeFusionner(a, n, b)'), extraireFonction('function tourneeRemplacer(idx, m)'), extraireFonction('function tourneeFusionnerListe(nouvelles, anciennes)'), extraireFonction('function tourneeBandeau()'), extraireFonction('function tourneeReessayer()'), extraireFonction('function sbSaveTournee(t, avant)'), extraireFonction('function tourneeFilePartir(tid, f, demandes)'),
+        vm.runInContext([html.match(/var TOURNEE_ENVOI_MAX_MS = \d+;/)[0], 'var _tourneeFile = {}; var _tourneeRefs = {}; var _tourneeNonEcrite = {}, _tourneeServeur = {}, _tourneeIncertaine = {};', extraireFonction('function tourneeRefNoter(tid, ref)'), extraireFonction('function tourneeServeurNoter(t)'), extraireFonction('function tourneeNonEcriteMarquer(tid, oui, incertain)'), extraireFonction('function tourneeFusionner(a, n, b)'), extraireFonction('function tourneeMemeContenu(a, b)'), extraireFonction('function tourneeRemplacer(idx, m)'), extraireFonction('function tourneeFusionnerListe(nouvelles, anciennes)'), extraireFonction('function tourneeBandeau()'), extraireFonction('function tourneeReessayer()'), extraireFonction('function sbSaveTournee(t, avant)'), extraireFonction('function tourneeFilePartir(tid, f, demandes)'),
           extraireFonction('function tourneeReconcilier(tid, t, ref'),
           'var _arretsGen = {};', 'var _statutEssais = {};', extraireFonction('function arretsRelever(cmdId)'), extraireFonction('function statutEssaiPoser(id, de, vers, gen, arr)'),
           extraireFonction('function statutEssaiRegler(id, essai, refuse)'), extraireFonction('function arretsAppliquer(m, cmdId, seulementTid)'), extraireFonction('function arretsRemettre(cmdId, refuse, m)'),
@@ -1330,10 +1330,11 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           const rtC = JSON.parse(JSON.stringify(b._sauvT[0])); rtC.stops[0].statut = 'livré'; rtC.stops[0].signataire = 'Client essai'; rtC.stops[0].paie_especes = 40;
           tempsReel(b, rtC);
           const gardeC = b.tournees[0].stops.length === 1 && b.tournees[0].stops[0].statut === 'livré' && b.tournees[0].stops[0].signataire === 'Client essai';
-          b.tourneeReessayer(); await attendre();
+          const leveeC = !b._tourneeNonEcrite['T-1'], nC = b._sauvT.length; // l'écran = la base : plus rien à enregistrer
+          b.tournees[0].stops[0].instr = 'sonner'; await b.sbSaveTournee(b.tournees[0]); await attendre(); // enregistrement suivant
           const eC = b._sauvT[b._sauvT.length - 1];
-          test('REVUE NATIVE P2 (a2bd550, cas exact) : retrait en échec + arrêt devenu « livré » ailleurs (signataire, encaissement) → arrêt GARDÉ à l\'écran ET dans l\'envoi suivant (jamais une liste vide)',
-            gardeC && eC.stops.length === 1 && eC.stops[0].statut === 'livré' && eC.stops[0].paie_especes === 40, [gardeC, eC && eC.stops]);
+          test('REVUE NATIVE P2 (a2bd550, cas exact) : retrait en échec + arrêt devenu « livré » ailleurs (signataire, encaissement) → arrêt GARDÉ à l\'écran (la marque tombe : rien à renvoyer) ET dans l\'envoi suivant (jamais une liste vide)',
+            gardeC && leveeC && b._sauvT.length === nC + 1 && eC.stops.length === 1 && eC.stops[0].statut === 'livré' && eC.stops[0].paie_especes === 40, [gardeC, leveeC, eC && eC.stops]);
           // d) même retrait en échec, arrêt INCHANGÉ dans la base → le retrait est gardé à l'écran (changement non enregistré)
           b = bacEchec([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })], [undefined, { echec: true }]);
           b.tourneeServeurNoter(b.tournees[0]);
@@ -1462,6 +1463,67 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
           res.push(['statut refusé et arrêt remis', invariant(b)]);
           test('INVARIANT (12e retour) : après chaque suite d\'opérations, modifier la tournée affichée ne change JAMAIS la version de la base notée, le dernier état écrit, ni les envois',
             res.every((x) => x[1] === true), res.filter((x) => !x[1]).map((x) => x[0]));
+        }
+        {
+          // AVIS chatgpt-review SUR 6bd5aad : deux issues — ÉCHEC CERTAIN (réponse d'erreur, hors ligne) et RÉSULTAT INCONNU (pas de
+          // réponse : délai, coupure, passerelle). Inconnu : la PROCHAINE version reçue de la base (relève, temps réel : aucune
+          // lecture en plus) réconcilie — si elle contient déjà tout ce qu'affiche l'écran, la marque tombe SANS renvoi.
+          const bacI = () => { const b = bacArret(() => ({ ok: true })); b.tournees = [TOURNEE([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })])]; b.tourneeServeurNoter(b.tournees[0]); return b; };
+          const figesI = (x) => JSON.stringify([x._tourneeServeur, x._tourneeRefs, x._sauvT]);
+          const muterI = (x) => x.tournees.forEach((tt) => { (tt.stops || []).forEach((s) => { s.statut = 'MUTÉ'; s.signataire = 'MUTÉ'; }); tt.stops.push(ARRET({ num: 98, cmdId: '#MUT2' })); });
+          // a) envoi SANS RÉPONSE qui a en réalité été écrit : la relève le montre → marque levée, aucun renvoi
+          let b = bacI(); b._retourT = (n) => (n === 1 ? new Promise(() => {}) : undefined);
+          const t = b.tournees[0]; t.stops[0].statut = 'livré'; t.stops[0].signataire = 'Client essai'; b.sbSaveTournee(t); await attendre();
+          declencher(b); await attendre();
+          const incA = b._tourneeNonEcrite['T-1'] === true && b._tourneeIncertaine['T-1'] === true;
+          const nA = b._sauvT.length;
+          b.tourneeRemplacer(0, JSON.parse(JSON.stringify(b._sauvT[0]))); // la base contient l'envoi abandonné (écrit en retard)
+          const minuteursA = b._minuteurs.filter((m) => !m.annule && !m.fait).length;
+          test('INCONNU (avis sur 6bd5aad) : envoi sans réponse → « enregistrement NON CONFIRMÉ » (marque incertaine) ; la relève montre qu\'il a été ÉCRIT → marque levée, AUCUN renvoi, aucun minuteur',
+            incA && !b._tourneeNonEcrite['T-1'] && !b._tourneeIncertaine['T-1'] && b._sauvT.length === nA && minuteursA === 0 && b.tournees[0].stops[0].signataire === 'Client essai', [incA, b._sauvT.length, minuteursA]);
+          const invA = (() => { const av = figesI(b); muterI(b); return figesI(b) === av; })();
+          // b) envoi sans réponse NON écrit : la relève rend l'ancienne version → marque gardée, changements gardés, renvoyés au
+          //    prochain enregistrement
+          b = bacI(); b._retourT = (n) => (n === 1 ? new Promise(() => {}) : undefined);
+          b.tournees[0].stops[0].statut = 'livré'; b.tournees[0].stops[0].signataire = 'Client essai'; b.sbSaveTournee(b.tournees[0]); await attendre();
+          declencher(b); await attendre();
+          b.tourneeRemplacer(0, JSON.parse(JSON.stringify(b._tourneeServeur['T-1']))); // la base n'a rien reçu
+          const gardeB = b._tourneeNonEcrite['T-1'] === true && b.tournees[0].stops[0].statut === 'livré' && b.tournees[0].stops[0].signataire === 'Client essai';
+          b.tournees[0].stops[1].instr = 'sonner'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          const eB = b._sauvT[b._sauvT.length - 1];
+          test('INCONNU : envoi sans réponse NON écrit (la relève rend l\'ancienne version) → marque et changements GARDÉS, renvoyés avec le prochain enregistrement, puis marque levée',
+            gardeB && eB.stops[0].statut === 'livré' && eB.stops[0].signataire === 'Client essai' && eB.stops[1].instr === 'sonner' && !b._tourneeNonEcrite['T-1'], [gardeB, eB && eB.stops]);
+          const invB = (() => { const av = figesI(b); muterI(b); return figesI(b) === av; })();
+          // c) le vrai sbEnvoyerTournee : erreur de la base = CERTAIN ; passerelle 504 / 522 et coupure = INCONNU
+          {
+            const bS = { console: { log() {}, warn() {} }, JSON, Date, Math, Number, Promise, navigator: { onLine: true }, SUPABASE_URL: 'https://x.invalid', SUPABASE_KEY: 'k',
+              sessionStorage: { getItem: () => null, setItem() {} }, offlineQueueAdd() {}, toast() {}, rtRefusCaisseValidee: () => false };
+            vm.createContext(bS);
+            vm.runInContext(['var _tourneeOrdre = null;', extraireFonction('function tourneeOrdreMarque()'), extraireFonction('async function sbEnvoyerTournee(t')].join('\n'), bS);
+            const issue = async (rep) => { bS.fetch = async () => { if (rep === 'coupure') throw new Error('Failed to fetch'); return { ok: false, status: rep, text: async () => 'erreur' }; }; return bS.sbEnvoyerTournee(TOURNEE([ARRET()])); };
+            const r400 = await issue(400), r500 = await issue(500), r503 = await issue(503), r504 = await issue(504), r522 = await issue(522), rCo = await issue('coupure');
+            test('INCONNU / CERTAIN : 400, 500, 503 (réponse de la base) = échec CERTAIN ; 504, 522 (passerelle) et coupure = résultat INCONNU',
+              r400.echec && !r400.inconnu && r500.echec && !r500.inconnu && r503.echec && !r503.inconnu && r504.inconnu === true && r522.inconnu === true && rCo.inconnu === true, [r400, r500, r503, r504, r522, rCo]);
+          }
+          // d) échec CERTAIN : marque « non enregistrée » (pas incertaine) ; un échec certain l'emporte sur un inconnu précédent
+          b = bacI(); b._retourT = (n) => (n === 1 ? { echec: true, inconnu: true } : { echec: true });
+          b.tournees[0].stops[0].statut = 'livré'; await b.sbSaveTournee(b.tournees[0]); await attendre();
+          const inc1 = b._tourneeIncertaine['T-1'] === true;
+          await b.sbSaveTournee(b.tournees[0]); await attendre();
+          test('CERTAIN après INCONNU : la marque devient « non enregistrée » (certaine)', inc1 && b._tourneeNonEcrite['T-1'] === true && !b._tourneeIncertaine['T-1']);
+          // e) bandeau : texte selon l'issue
+          {
+            const el = { style: {}, setAttribute() {}, innerHTML: '', parentNode: null };
+            let pose = null;
+            b.document = { body: { appendChild(x) { pose = x; x.parentNode = { removeChild() { pose = null; } }; } }, createElement: () => el, getElementById: () => pose };
+            b._tourneeIncertaine['T-1'] = true; b.tourneeBandeau(); const txtInc = el.innerHTML;
+            delete b._tourneeIncertaine['T-1']; b.tourneeBandeau(); const txtCert = el.innerHTML;
+            b.tourneeNonEcriteMarquer('T-1', false); const retire = pose === null;
+            b.document = { getElementById: () => null };
+            test('BANDEAU : « enregistrement NON CONFIRMÉ » (résultat inconnu), « modifications NON ENREGISTRÉES » (échec certain), bouton « Réessayer », retiré quand plus rien n\'attend',
+              /NON CONFIRMÉ/.test(txtInc) && !/NON ENREGISTRÉES/.test(txtInc) && /NON ENREGISTRÉES/.test(txtCert) && /Réessayer/.test(txtCert) && retire, [txtInc.slice(0, 120), txtCert.slice(0, 120)]);
+          }
+          test('INVARIANT (chemin « résultat inconnu ») : modifier la tournée affichée ne change jamais la version de la base notée, le dernier état écrit, ni les envois', invA && invB, [invA, invB]);
         }
         // résultat rendu aux appelants : celui de l'envoi qui a porté leur demande ; tournée sans identifiant : envoi direct
         bA = bacArret(() => ({ ok: true }));
