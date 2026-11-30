@@ -45,8 +45,8 @@ const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     let r = spawnSync(BIN.initdb, ['-D', donnees, '-U', 'essai', '--auth=trust', '-E', 'UTF8', '--no-locale'], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error('initdb : ' + r.stderr);
-    r = spawnSync(BIN.pg_ctl, ['-D', donnees, '-l', path.join(dossier, 'journal.txt'), '-w', '-o', '-p ' + port + ' -c listen_addresses=127.0.0.1', 'start'], { encoding: 'utf8' });
-    if (r.status !== 0) throw new Error('pg_ctl start : ' + r.stderr);
+    r = spawnSync(BIN.pg_ctl, ['-D', donnees, '-l', path.join(dossier, 'journal.txt'), '-w', '-o', '-p ' + port + ' -c listen_addresses=127.0.0.1', 'start'], { stdio: 'ignore' });   // sous Windows, le serveur hérite des tuyaux de pg_ctl : avec des tuyaux, l'attente ne finit jamais
+    if (r.status !== 0) { let j = ''; try { j = fs.readFileSync(path.join(dossier, 'journal.txt'), 'utf8').slice(-600); } catch (e) {} throw new Error('pg_ctl start (code ' + r.status + ') : ' + j); }
     demarre = true;
     console.log('Instance PostgreSQL JETABLE : ' + psqlSync('select version();').split(' on ')[0] + ' — port local ' + port);
     psqlSync(`create role anon nologin; create role authenticated nologin; create schema interne;
