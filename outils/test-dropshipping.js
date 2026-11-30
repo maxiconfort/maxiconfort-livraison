@@ -1380,7 +1380,8 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
             && /tournees = tourneeFusionnerListe\(tourRes\.data\.map/.test(html) && /tourneeReessayer\(\); \} catch\(e\) \{\} \}, 2000\);/.test(html)
             && !/TOURNEE_REPRISE_MS|repriseMinuteur|dReprise/.test(html));
           test('code : la relève ne remplace pas une tournée dont la file est occupée (en vol ou en attente)',
-            /if \(idx > -1 && typeof _tourneeFile !== 'undefined' && _tourneeFile\[String\(r\.id\)\]\) return;/.test(html));
+            /if \(idx > -1 && typeof _tourneeFile !== 'undefined' && _tourneeFile\[String\(r\.id\)\]\) return false;/.test(extraireFonction('function tourneeReleveAppliquer(r)'))
+            && /tData\.forEach\(function\(r\) \{ if \(tourneeReleveAppliquer\(r\)\) tupdated = true; \}\);/.test(html));
         }
         {
           // 12e RETOUR (revue native P2 sur 6bd5aad) — cas exact : succès de l'envoi de l'arrêt A ; pendant cet envoi, livraison +
@@ -1524,6 +1525,37 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
               /NON CONFIRMÉ/.test(txtInc) && !/NON ENREGISTRÉES/.test(txtInc) && /NON ENREGISTRÉES/.test(txtCert) && /Réessayer/.test(txtCert) && retire, [txtInc.slice(0, 120), txtCert.slice(0, 120)]);
           }
           test('INVARIANT (chemin « résultat inconnu ») : modifier la tournée affichée ne change jamais la version de la base notée, le dernier état écrit, ni les envois', invA && invB, [invA, invB]);
+        }
+        {
+          // 15e RETOUR (revue native P2 sur 93dee9c) — cas exact : envoi au résultat INCONNU qui a en réalité été écrit, réponse et
+          // événement temps réel perdus ; la RELÈVE rend exactement la tournée affichée. Avant : l'égalité arrêts / statut sautait la
+          // réconciliation → marque et bandeau « NON CONFIRMÉ » restaient. On joue la VRAIE boucle de la relève (extraite de l'appli).
+          const BOUCLE_RELEVE = extraireFonction('tData.forEach(function(r)') + ');';
+          const b = bacArret(() => ({ ok: true }));
+          if (html.indexOf('function tourneeReleveAppliquer(r)') > -1) vm.runInContext(extraireFonction('function tourneeReleveAppliquer(r)'), b);
+          b.tournees = [TOURNEE([ARRET({ num: 1, cmdId: '#A1' }), ARRET({ num: 2, cmdId: '#B1' })])]; b.tourneeServeurNoter(b.tournees[0]);
+          b._retourT = () => new Promise(() => {});
+          b.tournees[0].stops[0].statut = 'livré'; b.tournees[0].stops[0].signataire = 'Client essai'; b.sbSaveTournee(b.tournees[0]); await attendre();
+          declencher(b); await attendre();
+          const marque = b._tourneeNonEcrite['T-1'] === true && b._tourneeIncertaine['T-1'] === true;
+          const releve = (stops) => { b.tData = [{ id: 'T-1', livreur: 'RANOU', date_tournee: '2026-11-27', statut: 'en-cours', stops }]; b.tupdated = false; vm.runInContext(BOUCLE_RELEVE, b); return b.tupdated; };
+          releve(JSON.parse(JSON.stringify(b._sauvT[0].stops))); releve(JSON.parse(JSON.stringify(b._sauvT[0].stops)));
+          test('RELÈVE (15e retour, cas exact) : envoi au résultat inconnu ÉCRIT, réponse et temps réel perdus, la relève rend la tournée affichée (deux fois) → marque et bandeau LEVÉS, version de la base notée, aucun renvoi',
+            marque && !b._tourneeNonEcrite['T-1'] && !b._tourneeIncertaine['T-1'] && b._tourneeServeur['T-1'].stops[0].statut === 'livré'
+            && b._sauvT.length === 1 && b.tournees[0].stops[0].signataire === 'Client essai', [marque, b._tourneeNonEcrite, b._tourneeIncertaine]);
+          // tournée NON marquée et identique : rien ne change (comme avant) ; marquée mais base différente : fusion (changements gardés)
+          const sansChangement = releve(JSON.parse(JSON.stringify(b.tournees[0].stops)));
+          const b2 = bacArret(() => ({ ok: true }));
+          if (html.indexOf('function tourneeReleveAppliquer(r)') > -1) vm.runInContext(extraireFonction('function tourneeReleveAppliquer(r)'), b2);
+          b2.tournees = [TOURNEE([ARRET()])]; b2.tourneeServeurNoter(b2.tournees[0]); b2._retourT = () => ({ echec: true, inconnu: true });
+          b2.tournees[0].stops[0].statut = 'livré'; await b2.sbSaveTournee(b2.tournees[0]); await attendre();
+          b2.tData = [{ id: 'T-1', livreur: 'RANOU', date_tournee: '2026-11-27', statut: 'en-cours', stops: [ARRET()] }]; b2.tupdated = false; vm.runInContext(BOUCLE_RELEVE, b2);
+          test('RELÈVE : tournée non marquée et identique → inchangée ; tournée marquée NON écrite (la base rend l\'ancien arrêt) → changement gardé, marque gardée',
+            sansChangement === false && b2._tourneeNonEcrite['T-1'] === true && b2.tournees[0].stops[0].statut === 'livré', [sansChangement, b2._tourneeNonEcrite]);
+          const avant = JSON.stringify([b._tourneeServeur, b._tourneeRefs, b._sauvT]);
+          b.tournees.forEach((tt) => { tt.stops.forEach((s) => { s.statut = 'MUTÉ'; s.signataire = 'MUTÉ'; }); tt.stops.push(ARRET({ num: 97, cmdId: '#MUT3' })); });
+          test('INVARIANT (chemin de la relève) : modifier la tournée affichée ne change ni la version de la base notée, ni le dernier état écrit, ni les envois',
+            JSON.stringify([b._tourneeServeur, b._tourneeRefs, b._sauvT]) === avant);
         }
         // résultat rendu aux appelants : celui de l'envoi qui a porté leur demande ; tournée sans identifiant : envoi direct
         bA = bacArret(() => ({ ok: true }));

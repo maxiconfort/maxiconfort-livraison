@@ -5880,6 +5880,29 @@ function tourneeRemplacer(idx, m) {
   }
   tournees[idx] = m;
 }
+// relève (polling) : une tournée lue dans la base. Rend vrai si la liste affichée a changé.
+//   - enregistrement de la tournée en cours ou en attente (file) : non remplacée (elle effacerait des changements pas encore écrits) ;
+//   - v7.5.211 (15e retour, revue native P2 sur 93dee9c) : tournée MARQUÉE (non enregistrée / non confirmée) : TOUJOURS réconciliée,
+//     même si arrêts et statut sont identiques à l'écran — c'est justement le cas d'un envoi écrit dont la réponse et l'événement
+//     temps réel ont été perdus : la marque et le bandeau tombent, la version de la base est notée ;
+//   - sinon : remplacée seulement si arrêts ou statut ont changé (comme avant).
+function tourneeReleveAppliquer(r) {
+  var idx = tournees.findIndex(function(t){ return t.id === r.id; });
+  var mapped = { id:r.id, livreur:r.livreur||'', date:r.date_tournee||'', statut:r.statut||'préparée', stops:r.stops||[] };
+  if (idx > -1 && typeof _tourneeFile !== 'undefined' && _tourneeFile[String(r.id)]) return false;
+  if (idx > -1) {
+    var marquee = typeof _tourneeNonEcrite !== 'undefined' && !!_tourneeNonEcrite[String(r.id)];
+    if (marquee || JSON.stringify(tournees[idx].stops) !== JSON.stringify(mapped.stops) || tournees[idx].statut !== mapped.statut) {
+      tourneeRemplacer(idx, mapped); // tournée marquée → fusion (jamais effacée), marque levée si la base contient déjà tout
+      return true;
+    }
+    return false;
+  }
+  // nouvelle tournée créée par un autre utilisateur
+  tourneeServeurNoter(mapped);
+  tournees.unshift(mapped);
+  return true;
+}
 // chargement complet : même règle pour chaque tournée ; tournée non enregistrée absente de la base (créée ici) : gardée
 function tourneeFusionnerListe(nouvelles, anciennes) {
   var parId = {}, vues = {};
@@ -8567,26 +8590,7 @@ function startPolling() {
         var tData = await _dRel.borne(rT.json());
         if (tData && tData.length > 0) {
           var tupdated = false;
-          tData.forEach(function(r) {
-            var idx = tournees.findIndex(function(t){ return t.id === r.id; });
-            var mapped = { id:r.id, livreur:r.livreur||'', date:r.date_tournee||'', statut:r.statut||'préparée', stops:r.stops||[] };
-            // v7.5.211 (règle des 10 retours, relecture complète) : tournée dont un enregistrement est en cours, en attente ou à
-            // reprendre (file de la tournée) : la relève ne la remplace pas (elle effacerait à l'écran des changements locaux pas
-            // encore écrits : arrêt « livré », signataire, encaissement) ; elle sera relue à la relève suivante, file vide
-            if (idx > -1 && typeof _tourneeFile !== 'undefined' && _tourneeFile[String(r.id)]) return;
-            if (idx > -1) {
-              var oldStops = JSON.stringify(tournees[idx].stops);
-              var newStops = JSON.stringify(mapped.stops);
-              if (oldStops !== newStops || tournees[idx].statut !== mapped.statut) {
-                tourneeRemplacer(idx, mapped); // v7.5.211 (11e retour) : tournée non enregistrée → fusion, jamais effacée
-                tupdated = true;
-              }
-            } else {
-              // Nouvelle tournée créée par un autre utilisateur
-              tournees.unshift(mapped);
-              tupdated = true;
-            }
-          });
+          tData.forEach(function(r) { if (tourneeReleveAppliquer(r)) tupdated = true; }); // v7.5.211 (15e retour) : voir tourneeReleveAppliquer
           if (tupdated) {
             renderTournees();
             renderDash();
