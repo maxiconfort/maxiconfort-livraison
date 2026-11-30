@@ -675,6 +675,116 @@ grant select, insert, update, delete on storage.objects to anon;
     (await echec(P, "update public.commandes set statut = 'en-attente' where id = '#N2'")) === null && (await echec(P, "update public.commandes set statut = 'livré' where id = '#N2'")) === null
     && (await jr('#N2')).length === 1);
 
+  console.log('\n11 septies. 042 — TABLEAU DE DÉCISION (en tête de la migration) joué ligne par ligne, journal disponible puis EN PANNE ; séquences à 2 et 4 écritures');
+  {
+    await db.exec(`set role l41i_postgres;
+      create function public.essai_tab_panne() returns trigger language plpgsql as $f$ begin if current_setting('essai.panne', true) = 'oui' then raise exception 'PANNE D''ESSAI DU TABLEAU'; end if; return new; end $f$;
+      create trigger essai_tab_panne_j before insert on public.drop_journal for each row when (new.action like '%pieces_non_declarees' or new.action = 'livre_sans_controle_non_concernee') execute function public.essai_tab_panne();
+      reset role;`);
+    const panne = async (oui) => { await db.query("select set_config('essai.panne', $1, false)", [oui ? 'oui' : 'non']); };
+    let nT = 0;
+    // commande d'essai : concernée au départ (Livreur-A), pièces mises dans l'état voulu par les vraies fonctions, dérogation par
+    // l'administrateur, puis (sans session : ni garde ni trace) livreur retiré et / ou statut « livré » si la ligne le demande
+    const prep = async (o) => {
+      const id = '#TB' + (++nT);
+      await cmd(id, [{ produitId: 'ps90', nom: 'Sommier fictif 90', qte: 1 }], 120);
+      if (o.pieces !== 'aucune') {
+        const ps = (await rpc('livreur', 'public.drop_pieces($1)', [id])).pieces || [];
+        if (o.pieces === 'decl' || o.pieces === 'conf') for (const pc of ps) await rpc('livreur', 'public.drop_declarer($1, $2, null, null)', [pc.id, 'depot']);
+        if (o.pieces === 'conf') await rpc('livreur', 'public.drop_confirmer_livraison($1, $2::jsonb)', [id, JSON.stringify(ps.map((pc) => ({ id: pc.id, livree: true })))]);
+      }
+      if (o.derog) { const d = await rpc('admin', 'public.drop_livre_sans_confirmation($1, $2)', [id, 'Dérogation d\'essai du tableau']); if (!d || !d.ok) throw new Error('dérogation ' + id + ' : ' + JSON.stringify(d)); }
+      if (o.conc === false) await q(P, "update public.commandes set livreur = '' where id = $1", [id]);
+      if (o.livre) await q(P, "update public.commandes set statut = 'livré' where id = $1", [id]);
+      return id;
+    };
+    const ECR = {
+      'livre': "update public.commandes set statut = 'livré' where id = $1",
+      'livre+retrait': "update public.commandes set statut = 'livré', livreur = '' where id = $1",
+      'livre+attrib': "update public.commandes set statut = 'livré', livreur = 'Livreur-A' where id = $1",
+      'retrait': "update public.commandes set livreur = '' where id = $1",
+      'sortieRanou': "update public.commandes set transporteur = 'GLS' where id = $1",
+      'changeAB': "update public.commandes set livreur = 'Livreur-B' where id = $1",
+      'attrib': "update public.commandes set livreur = 'Livreur-A' where id = $1",
+      'retour': "update public.commandes set statut = 'en-attente' where id = $1",
+      'relivre': "update public.commandes set statut = 'livré' where id = $1",
+      'enAttente': "update public.commandes set statut = 'en-attente' where id = $1",
+    };
+    const traces = async (id) => q(P, 'select action from public.drop_journal where cmd_id = $1 and action in ' + TRACES + ' order by id', [id]);
+    const alertes = async (id) => nb("public.drop_alertes where cmd_id = $1 and cle like 'non_concernee:%'", [id]);
+    const etat = async (id) => JSON.stringify(await un(P, 'select statut, livreur, transporteur from public.commandes where id = $1', [id]));
+    // une écriture : rend { garde: 'passe' | message court, trace: '-' | 'R' | 'L' | 'RL'…, alertes, inchange }
+    const jouer = async (id, ecr) => {
+      const t0 = (await traces(id)).length, a0 = await alertes(id), e0 = await etat(id);
+      const e = await echec('admin', ECR[ecr], [id]);
+      const tr = (await traces(id)).slice(t0).map((x) => (x.action === 'livre_sans_controle_non_concernee' ? 'L' : 'R')).join('') || '-';
+      const g = e === null ? 'passe' : /TRACE_IMPOSSIBLE/.test(e) ? 'TRACE_IMPOSSIBLE' : /DECOUPAGE_REQUIS/.test(e) ? 'DECOUPAGE_REQUIS' : /PIECES_NON_CONFIRMEES/.test(e) ? 'PIECES_NON_CONFIRMEES' : e;
+      return { garde: g, trace: tr, alertes: (await alertes(id)) - a0, inchange: (await etat(id)) === e0 };
+    };
+    const D = 'DECOUPAGE_REQUIS', PN = 'PIECES_NON_CONFIRMEES';
+    // [n°, écriture, préparation, garde attendue, trace attendue] — mêmes numéros que le tableau de la migration
+    const TAB = [
+      ['1', 'livre', { pieces: 'aucune' }, D, '-'], ['2', 'livre', { pieces: 'aucune', derog: true }, 'passe', '-'],
+      ['3', 'livre', { pieces: 'nondecl' }, PN, '-'], ['4', 'livre', { pieces: 'nondecl', derog: true }, 'passe', '-'],
+      ['5', 'livre', { pieces: 'decl' }, PN, '-'], ['6', 'livre', { pieces: 'decl', derog: true }, 'passe', '-'],
+      ['7', 'livre', { pieces: 'conf' }, 'passe', '-'],
+      ['8', 'livre', { pieces: 'aucune', conc: false }, 'passe', '-'], ['9', 'livre', { pieces: 'nondecl', conc: false }, 'passe', 'L'],
+      ['10', 'livre', { pieces: 'decl', conc: false }, PN, '-'], ['11', 'livre', { pieces: 'decl', derog: true, conc: false }, 'passe', '-'],
+      ['12', 'livre', { pieces: 'conf', conc: false }, 'passe', '-'],
+      ['13 aucune', 'livre+retrait', { pieces: 'aucune' }, D, '-'], ['13 aucune dérog.', 'livre+retrait', { pieces: 'aucune', derog: true }, 'passe', 'R'],
+      ['13 non décl.', 'livre+retrait', { pieces: 'nondecl' }, PN, '-'], ['13 non décl. dérog.', 'livre+retrait', { pieces: 'nondecl', derog: true }, 'passe', 'R'],
+      ['13 décl.', 'livre+retrait', { pieces: 'decl' }, PN, '-'], ['13 décl. dérog.', 'livre+retrait', { pieces: 'decl', derog: true }, 'passe', '-'],
+      ['13 confirmées', 'livre+retrait', { pieces: 'conf' }, 'passe', '-'],
+      ['14 aucune', 'livre+attrib', { pieces: 'aucune', conc: false }, D, '-'], ['14 aucune dérog.', 'livre+attrib', { pieces: 'aucune', derog: true, conc: false }, 'passe', '-'],
+      ['14 non décl.', 'livre+attrib', { pieces: 'nondecl', conc: false }, PN, '-'], ['14 confirmées', 'livre+attrib', { pieces: 'conf', conc: false }, 'passe', '-'],
+      ['15 aucune', 'retrait', { pieces: 'aucune' }, 'passe', 'R'], ['15 non décl.', 'retrait', { pieces: 'nondecl' }, 'passe', 'R'],
+      ['15 décl.', 'retrait', { pieces: 'decl' }, 'passe', '-'], ['15 confirmées', 'retrait', { pieces: 'conf' }, 'passe', '-'],
+      ['15 sortie de RANOU', 'sortieRanou', { pieces: 'nondecl' }, 'passe', 'R'],
+      ['16 aucune', 'retrait', { pieces: 'aucune', livre: true }, 'passe', 'R'], ['16 non décl.', 'retrait', { pieces: 'nondecl', livre: true }, 'passe', 'R'],
+      ['16 décl.', 'retrait', { pieces: 'decl', livre: true }, 'passe', '-'], ['16 confirmées', 'retrait', { pieces: 'conf', livre: true }, 'passe', '-'],
+      ['16 sortie de RANOU', 'sortieRanou', { pieces: 'aucune', livre: true }, 'passe', 'R'],
+      ['17', 'changeAB', { pieces: 'nondecl' }, 'passe', '-'], ['18', 'attrib', { pieces: 'nondecl', conc: false }, 'passe', '-'],
+      ['19 « livré » → « en attente »', 'retour', { pieces: 'nondecl', livre: true }, 'passe', '-'],
+      ['19 « livré » réenregistré', 'relivre', { pieces: 'nondecl', livre: true, conc: false }, 'passe', '-'],
+    ];
+    for (const enPanne of [false, true]) {
+      const ecarts = [];
+      for (const [num, ecr, o, gAtt, tAtt] of TAB) {
+        const id = await prep(o);
+        await panne(enPanne);
+        const r = await jouer(id, ecr);
+        await panne(false);
+        // journal en panne : une ligne qui devait tracer (garde passée) est REFUSÉE, rien d'écrit ; les autres ne changent pas
+        const g2 = (enPanne && gAtt === 'passe' && tAtt !== '-') ? 'TRACE_IMPOSSIBLE' : gAtt, t2 = (enPanne && tAtt !== '-') ? '-' : tAtt;
+        const al2 = t2 === 'L' ? 1 : 0;
+        const okL = r.garde === g2 && r.trace === t2 && r.alertes === al2 && (g2 === 'passe' || r.inchange);
+        if (!okL) ecarts.push({ ligne: num, ecr, prep: o, attendu: [g2, t2, al2], obtenu: [r.garde, r.trace, r.alertes, r.inchange] });
+      }
+      test('TABLEAU DE DÉCISION de la 042, ' + TAB.length + ' lignes, journal ' + (enPanne ? 'EN PANNE (trace impossible → refus, rien d\'écrit ; sans trace → inchangé)' : 'DISPONIBLE') + ' : chaque ligne donne la garde, la trace et l\'alerte du tableau',
+        ecarts.length === 0, ecarts);
+    }
+    // SÉQUENCES
+    const seq = async (o, ecrs, enPanne) => { const id = await prep(o); const res = []; await panne(enPanne); for (const e of ecrs) res.push(await jouer(id, e)); await panne(false); return res.map((x) => x.garde + '/' + x.trace + '/' + x.alertes).join(' ; '); };
+    const sA1 = await seq({ pieces: 'aucune' }, ['retrait', 'livre'], false), sA2 = await seq({ pieces: 'nondecl' }, ['retrait', 'livre'], false);
+    test('SÉQUENCE retrait puis « livré » (jamais découpée / découpée non déclarée) : retrait tracé (R), puis « livré » accepté, tracé et signalé (L + alerte)',
+      sA1 === 'passe/R/0 ; passe/L/1' && sA2 === 'passe/R/0 ; passe/L/1', [sA1, sA2]);
+    const sA3 = await seq({ pieces: 'aucune' }, ['retrait', 'livre'], true), sA4 = await seq({ pieces: 'nondecl' }, ['retrait', 'livre'], true);
+    test('SÉQUENCE retrait puis « livré », journal EN PANNE : retrait REFUSÉ (TRACE_IMPOSSIBLE) ; la commande reste concernée, son « livré » repasse par la garde (refusé sans dérogation)',
+      sA3 === 'TRACE_IMPOSSIBLE/-/0 ; ' + D + '/-/0' && sA4 === 'TRACE_IMPOSSIBLE/-/0 ; ' + PN + '/-/0', [sA3, sA4]);
+    const sB1 = await seq({ pieces: 'aucune', derog: true }, ['livre', 'retrait', 'enAttente', 'livre'], false);
+    const sB2 = await seq({ pieces: 'nondecl', derog: true }, ['livre', 'retrait', 'enAttente', 'livre'], false);
+    test('SÉQUENCE (avis sur bd166dd) « livré » par dérogation, livreur retiré (commande LIVRÉE), « en attente », « livré » : retrait tracé (R), dernier « livré » tracé et signalé (L)',
+      sB1 === 'passe/-/0 ; passe/R/0 ; passe/-/0 ; passe/L/1' && sB2 === 'passe/-/0 ; passe/R/0 ; passe/-/0 ; passe/L/1', [sB1, sB2]);
+    const sB3 = await seq({ pieces: 'aucune', derog: true }, ['livre', 'retrait', 'enAttente', 'livre'], true);
+    test('… même séquence journal EN PANNE : retrait REFUSÉ (TRACE_IMPOSSIBLE) ; « livré » suivant : commande toujours concernée, dérogation existante → accepté, contrôlé (sans trace)',
+      sB3 === 'passe/-/0 ; TRACE_IMPOSSIBLE/-/0 ; passe/-/0 ; passe/-/0', sB3);
+    // compatibilité : dérogation déjà posée (cycle 1) sur une commande concernée jamais découpée → « livré » toujours accepté
+    const idC = await prep({ pieces: 'aucune', derog: true });
+    test('COMPATIBILITÉ : dérogation déjà posée (cycle 1, commande concernée jamais découpée) → « livré » accepté, sans trace',
+      (await jouer(idC, 'livre')).garde === 'passe' && (await nb("public.drop_derogations where cmd_id = $1 and cycle = 1", [idC])) === 1);
+    await db.exec(`set role l41i_postgres; drop trigger essai_tab_panne_j on public.drop_journal; drop function public.essai_tab_panne(); reset role;`);
+  }
+
   console.log('\n12. REJEU FINAL DE LA 041 : le relevé des commandes livrées à l\'activation n\'est JAMAIS complété');
   await db.exec('set role l41i_postgres');
   let eFin = null; try { await db.exec(lireMigration('041_dropshipping_provenance.sql')); } catch (e) { eFin = e.message; }

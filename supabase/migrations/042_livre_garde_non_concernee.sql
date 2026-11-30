@@ -40,6 +40,51 @@
 --      Chemin normal (journal disponible) : rien n'est bloqué, comme avant. L'ALERTE reste « au mieux » (son propre bloc
 --      d'exception : si elle ne peut pas être créée, l'écriture passe, la ligne de journal fait foi, un avertissement part dans
 --      les journaux de la base). Une commande jamais découpée et jamais retirée (sans livreur depuis toujours, GLS…) ne produit aucune ligne.
+--
+-- TABLEAU DE DÉCISION (13e retour, avis chatgpt-review sur bd166dd ; joué ligne par ligne par outils/test-041-integration-pglite.js,
+-- section « 11 septies »). Écritures d'une SESSION de l'appli (administrateur, collaboratrice, livreur) ; les écritures du serveur
+-- (sans session) ne sont ni contrôlées ni tracées. Principe de Borhen (choix B, 27/11) : on LAISSE PASSER, mais TOUJOURS avec
+-- journal (+ alerte pour un « livré » sans contrôle) ; journal impossible → refus « TRACE_IMPOSSIBLE », rien d'écrit.
+--   C avant / C après : commande concernée (RANOU ou vide, livreur attribué, pas livrée avant l'activation) avant / après l'écriture.
+--   Pièces : AUCUNE (jamais découpée) ; NON DÉCL. (découpée, aucune pièce déclarée : ni provenance, ni issue, ni achat) ;
+--            DÉCL. NON CONF. (au moins une pièce déclarée, une au moins sans issue de livraison) ; CONFIRMÉES (toutes ont leur issue).
+--   Dérog. : dérogation « livré sans confirmation » de l'administrateur pour le cycle courant (cycle 1 si jamais découpée).
+--   Garde = commandes_livre_garde (AVANT écriture) ; Trace = commandes_trace_042 (APRÈS écriture) : R = ligne « livreur retiré » ou
+--   « transporteur changé » (sans alerte), L = ligne « livré sans contrôle » + alerte, — = rien.
+--
+--  n° | écriture                            | C av. | C ap. | pièces          | dérog. | garde                     | trace
+--  ---+-------------------------------------+-------+-------+-----------------+--------+---------------------------+------
+--   1 | passage à « livré »                 | oui   | oui   | AUCUNE          | non    | REFUS DECOUPAGE_REQUIS    | —
+--   2 | passage à « livré »                 | oui   | oui   | AUCUNE          | oui    | passe                     | —
+--   3 | passage à « livré »                 | oui   | oui   | NON DÉCL.       | non    | REFUS PIECES_NON_CONF.    | —
+--   4 | passage à « livré »                 | oui   | oui   | NON DÉCL.       | oui    | passe                     | —
+--   5 | passage à « livré »                 | oui   | oui   | DÉCL. NON CONF. | non    | REFUS PIECES_NON_CONF.    | —
+--   6 | passage à « livré »                 | oui   | oui   | DÉCL. NON CONF. | oui    | passe                     | —
+--   7 | passage à « livré »                 | oui   | oui   | CONFIRMÉES      | —      | passe                     | —
+--   8 | passage à « livré »                 | non   | non   | AUCUNE          | —      | passe                     | — (jamais retirée : vente du bureau, GLS) ;
+--     |                                     |       |       |                 |        |                           |   L si un retrait a été tracé (ligne R antérieure)
+--   9 | passage à « livré »                 | non   | non   | NON DÉCL.       | —      | passe                     | L
+--  10 | passage à « livré »                 | non   | non   | DÉCL. NON CONF. | non    | REFUS PIECES_NON_CONF.    | —
+--  11 | passage à « livré »                 | non   | non   | DÉCL. NON CONF. | oui    | passe                     | —
+--  12 | passage à « livré »                 | non   | non   | CONFIRMÉES      | —      | passe                     | —
+--  13 | « livré » + livreur retiré (même    | oui   | non   | comme 1 à 7 (la garde lit avant OU après)    | R si la garde passe et
+--     | écriture)                           |       |       |                 |        |                           | pièces AUCUNE ou NON DÉCL.
+--  14 | « livré » + livreur attribué (même  | non   | oui   | comme 1 à 7                                  | —
+--     | écriture)                           |       |       |                 |        |                           |
+--  15 | livreur retiré (ou sortie de RANOU),| oui   | non   | AUCUNE / NON DÉCL. | —   | — (pas de passage à livré)| R
+--     | statut NON livré                    |       |       | DÉCL. / CONFIRMÉES | —   |                           | —
+--  16 | livreur retiré (ou sortie de RANOU),| oui   | non   | AUCUNE / NON DÉCL. | —   | — (pas de passage à livré)| R (13e retour : avant, rien)
+--     | commande DÉJÀ livrée                |       |       | DÉCL. / CONFIRMÉES | —   |                           | —
+--  17 | livreur changé A → B                | oui   | oui   | toutes          | —      | —                         | —
+--  18 | livreur attribué, statut non livré  | non   | oui   | toutes          | —      | —                         | —
+--  19 | « livré » → autre statut, ou        | —     | —     | toutes          | —      | —                         | —
+--     | « livré » réenregistré « livré »    |       |       |                 |        |                           |
+-- Journal en panne : toute ligne R ou L à écrire → l'écriture entière est REFUSÉE « TRACE_IMPOSSIBLE » (rien d'écrit) ; les lignes
+-- sans trace (—) ne dépendent jamais du journal. Alerte en panne : l'écriture passe (la ligne de journal fait foi).
+-- Séquences jouées : retrait puis « livré » (15 puis 8 avec ligne R → L) ; « livré » par dérogation, retrait (16 → R), « en
+-- attente » (19), « livré » (8 avec ligne R → L) ; et les mêmes journal en panne (retrait refusé ; la commande reste concernée,
+-- son « livré » suivant repasse par la garde : dérogation existante → passe, sans trace).
+-- Compatibilité : les dérogations déjà posées (cycle 1, commandes concernées jamais découpées) laissent toujours passer « livré » (ligne 2).
 -- La migration elle-même ne crée, ne modifie ni ne supprime aucune ligne (fonctions et un déclencheur seulement). Les lignes de
 -- journal et les alertes sont écrites ensuite, par le déclencheur, à chaque passage par le chemin tracé. Rejouable. Une seule
 -- transaction.
@@ -204,7 +249,7 @@ grant execute on function public.drop_pieces_lire(text) to anon;   -- session v�
 -- 5. TRACES DU CHOIX B (DÉCISION DE BORHEN, 27/11/2026 vers 21h45). Déclencheur APRÈS écriture : il ne voit que les écritures
 --    réellement faites (un « livré » refusé par la garde n'écrit rien), il ne modifie jamais la commande (sa valeur de retour
 --    est ignorée) et il est indépendant de la garde. Aucune lecture tant que l'écriture n'est ni un passage à « livré » ni un
---    changement de livreur / transporteur. Mêmes règles que la garde : sessions de l'application seulement, « concernée » lue
+--    changement de livreur / transporteur (quel que soit le statut). Règles : TABLEAU DE DÉCISION en tête du fichier. Mêmes règles que la garde : sessions de l'application seulement, « concernée » lue
 --    AVANT et APRÈS l'écriture.
 --    TRACE OBLIGATOIRE (avis chatgpt-review sur 3aba95e, point 1 ; application stricte du choix B de Borhen) : sur le chemin
 --    tracé, la ligne de journal est écrite dans la MÊME transaction que la commande, et son numéro est relu (insertion
@@ -219,8 +264,10 @@ declare v_livre boolean; v_chg boolean; v_avant boolean; v_apres boolean; v_n in
   v_action text; v_det jsonb; v_ligne bigint; v_cause text;
 begin
   v_livre := coalesce(new.statut, '') in ('livré', 'livre') and (tg_op = 'INSERT' or coalesce(old.statut, '') not in ('livré', 'livre'));
-  v_chg := tg_op = 'UPDATE' and coalesce(new.statut, '') not in ('livré', 'livre')
-           and (old.livreur is distinct from new.livreur or old.transporteur is distinct from new.transporteur);
+  -- (avis chatgpt-review sur bd166dd) changement de livreur / transporteur QUEL QUE SOIT le statut : la sortie du périmètre d'une
+  -- commande DÉJÀ livrée est tracée aussi (ligne 16 du tableau) ; avant, « livreur retiré » d'une commande livrée, puis « en
+  -- attente », puis « livré » passait sans aucune ligne
+  v_chg := tg_op = 'UPDATE' and (old.livreur is distinct from new.livreur or old.transporteur is distinct from new.transporteur);
   if not v_livre and not v_chg then return null; end if;
   -- 1) l'écriture est-elle sur le chemin tracé ? puis 2) LIGNE DE JOURNAL OBLIGATOIRE. Tout échec ici refuse l'écriture.
   begin
