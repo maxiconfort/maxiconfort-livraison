@@ -4206,6 +4206,8 @@ async function offlineQueueFlush() {
 window.addEventListener('online', function() {
   toast('🌐 Connexion rétablie — synchronisation...', 'ok');
   setTimeout(offlineQueueFlush, 1500);
+  // v7.5.211 (11e retour) : tournées aux modifications non enregistrées → UN nouvel essai chacune au retour du réseau
+  setTimeout(function() { try { if (typeof tourneeReessayer === 'function') tourneeReessayer(); } catch(e) {} }, 2000);
 });
 window.addEventListener('offline', function() {
   toast('📵 Mode hors ligne — les modifications seront sauvegardées à la reconnexion', 'info');
@@ -5789,21 +5791,111 @@ async function resetSmsTourneeFlags(cmdId) {
 // v7.5.211 (revue native P2 sur cd08494) : les changements de CHAQUE demande en attente sont relevés (copie) AVANT toute
 // réconciliation, puis reportés dans l'ordre des demandes : la réconciliation d'une demande ancienne ne peut plus effacer ceux
 // d'une demande plus récente qui retient le même objet (la DERNIÈRE action demandée gagne).
-// v7.5.211 (règle des 10 retours, relecture complète) : un envoi EN ÉCHEC (coupure, erreur de la base) ou abandonné au délai n'a
-// rien écrit. Avant, ses changements (arrêt « livré », signataire, encaissement) étaient perdus dès que la relève remplaçait la
-// tournée par celle de la base : la suite les comparait à l'état de cet envoi, comme s'il avait réussi. Désormais : la référence
-// des changements locaux revient à l'état d'AVANT cet envoi, et ses changements sont repris UNE fois (reprise prudente : un champ
-// n'est restauré que s'il porte encore, dans la tournée courante, la valeur d'avant l'envoi — jamais par-dessus un changement plus
-// récent) : tout de suite au délai dépassé ou si d'autres demandes attendent, sinon TOURNEE_REPRISE_MS (30 s) après l'échec. Une
-// reprise elle-même en échec ne relance plus rien. Refus définitif (point de caisse validé) : jamais repris.
+// v7.5.211 (11e retour, revue native P2 sur a2bd550 — CHOIX DE CONCEPTION) : plus AUCUNE reprise automatique d'un envoi en échec
+// (la reprise différée du 10e retour pouvait renvoyer un état périmé). Un envoi EN ÉCHEC (coupure, erreur de la base) ou abandonné
+// au délai n'a rien écrit : la tournée est marquée « NON ENREGISTRÉE » (_tourneeNonEcrite) et un bandeau rouge le dit à l'écran
+// (« modifications NON ENREGISTRÉES — Réessayer ») :
+//   - ses changements locaux restent sur l'appareil : la relève, le temps réel et le chargement complet FUSIONNENT au lieu de
+//     remplacer (tourneeRemplacer / tourneeFusionnerListe → tourneeFusionner, à trois états : écran, base reçue, base d'avant) ;
+//     un champ ou un arrêt modifié ailleurs depuis garde la version de la base (jamais un état périmé par-dessus un plus récent),
+//     un arrêt retiré ici mais modifié ailleurs est gardé ;
+//   - ils repartent avec le PROCHAIN enregistrement de cette tournée (toute action), au retour du réseau (une fois), ou au clic
+//     « Réessayer » : jamais de minuteur, jamais de relance sans borne ;
+//   - la marque tombe au premier enregistrement réussi de la tournée (ou sur un refus définitif : la base fait foi).
 // « avant » (facultatif) : fonction appelée juste avant le départ ; elle rend la tournée à envoyer, ou null si cette demande n'a
 // plus lieu d'être (remise périmée). La promesse rendue se termine avec le résultat de l'envoi qui a porté la demande
 // (undefined si cet envoi a été abandonné au délai).
-var TOURNEE_ENVOI_MAX_MS = 30000, TOURNEE_REPRISE_MS = 30000;
+var TOURNEE_ENVOI_MAX_MS = 30000;
 var _tourneeFile = {};
 // dernier état ÉCRIT par cet appareil, par tournée (référence des changements locaux), gardé quand la file se vide
 var _tourneeRefs = {};
 function tourneeRefNoter(tid, ref) { try { if (typeof _tourneeRefs !== 'undefined') { if (ref) _tourneeRefs[tid] = ref; else delete _tourneeRefs[tid]; } } catch(e) {} }
+// tournées aux modifications NON ENREGISTRÉES (tid → vrai) et dernier état connu de la base (tid → copie)
+var _tourneeNonEcrite = {}, _tourneeServeur = {};
+function tourneeServeurNoter(t) { try { if (t && t.id !== undefined && t.id !== null) _tourneeServeur[String(t.id)] = JSON.parse(JSON.stringify(t)); } catch(e) {} }
+function tourneeNonEcriteMarquer(tid, oui) {
+  try { if (oui) _tourneeNonEcrite[tid] = true; else delete _tourneeNonEcrite[tid]; } catch(e) {}
+  try { tourneeBandeau(); } catch(e) {}
+}
+// Fusion à trois états : a = tournée à l'écran (changements locaux non enregistrés), n = version reçue de la base, b = dernière
+// version connue de la base avant n. Rend n + les changements locaux (écarts de a avec b) là où la base n'a pas changé depuis b.
+function tourneeFusionner(a, n, b) {
+  var js = function(v) { return v === undefined ? '~' : JSON.stringify(v); };
+  var cle = function(s) { return (s && s.cmdId) ? 'c:' + s.cmdId : 'n:' + (s ? s.num : ''); };
+  var indexer = function(arr) { var m = {}, o = []; for (var j = 0; j < arr.length; j++) { var k = cle(arr[j]); if (m[k]) return null; m[k] = arr[j]; o.push(k); } m.__o = o; return m; };
+  var champs = function(x, y, z) { // copie de y + champs changés ici (x ≠ z) que la base n'a pas changés (y = z)
+    var r = JSON.parse(JSON.stringify(y)), vus = {};
+    Object.keys(x || {}).concat(Object.keys(z || {})).forEach(function(k) {
+      if (vus[k] || k === 'stops' || k === 'id') return; vus[k] = true;
+      if (js(x ? x[k] : undefined) === js(z ? z[k] : undefined)) return; // pas changé ici
+      if (js(y[k]) !== js(z ? z[k] : undefined)) return;                 // changé dans la base depuis : la base gagne
+      if (x && k in x) r[k] = x[k]; else delete r[k];
+    });
+    return r;
+  };
+  var sA = Array.isArray(a.stops) ? a.stops : [], sN = Array.isArray(n.stops) ? n.stops : [], sB = Array.isArray(b.stops) ? b.stops : [];
+  var mA = indexer(sA), mN = indexer(sN), mB = indexer(sB);
+  if (!mA || !mN || !mB) return a; // repères en double : rien n'est deviné, l'écran est gardé
+  var res = champs(a, n, b), out = [], pris = {};
+  mN.__o.forEach(function(k) {
+    if (mB[k] && !mA[k]) { if (js(mN[k]) !== js(mB[k])) { out.push(mN[k]); pris[k] = true; } return; } // retiré ici : seulement si inchangé dans la base
+    if (mB[k] && mA[k]) { out.push(champs(mA[k], mN[k], mB[k])); pris[k] = true; return; }
+    out.push(mN[k]); pris[k] = true; // ajouté dans la base (ou des deux côtés : version de la base)
+  });
+  mA.__o.forEach(function(k) { if (!pris[k] && !mB[k] && !mN[k]) { out.push(mA[k]); pris[k] = true; } }); // ajouté ici, pas encore enregistré
+  // ordre des arrêts changé ici et pas dans la base : ordre d'ici (arrêts venus de la base à la fin)
+  var ordre = function(o, m) { return o.filter(function(k) { return !!m[k]; }).join('|'); };
+  if (ordre(mA.__o, mB) !== ordre(mB.__o, mA) && ordre(mN.__o, mB) === ordre(mB.__o, mN)) {
+    var rang = {}; mA.__o.forEach(function(k, i) { rang[k] = i; });
+    out.sort(function(x, y) { var p = rang[cle(x)], q = rang[cle(y)]; if (p === undefined && q === undefined) return 0; if (p === undefined) return 1; if (q === undefined) return -1; return p - q; });
+  }
+  res.stops = out;
+  return res;
+}
+// remplacement d'une tournée par la version reçue de la base (relève, temps réel)
+function tourneeRemplacer(idx, m) {
+  var tid = String(m.id), ancien = tournees[idx], base = _tourneeServeur[tid];
+  tourneeServeurNoter(m);
+  if (ancien && _tourneeNonEcrite[tid]) { if (base) tournees[idx] = tourneeFusionner(ancien, m, base); return; } // sans base connue : l'écran est gardé
+  tournees[idx] = m;
+}
+// chargement complet : même règle pour chaque tournée ; tournée non enregistrée absente de la base (créée ici) : gardée
+function tourneeFusionnerListe(nouvelles, anciennes) {
+  var parId = {}, vues = {};
+  (anciennes || []).forEach(function(t) { if (t && t.id !== undefined && t.id !== null) parId[String(t.id)] = t; });
+  var res = nouvelles.map(function(m) {
+    var tid = String(m.id), a = parId[tid], base = _tourneeServeur[tid]; vues[tid] = true;
+    tourneeServeurNoter(m);
+    if (a && _tourneeNonEcrite[tid]) return base ? tourneeFusionner(a, m, base) : a;
+    if (a && _tourneeFile[tid]) return a; // enregistrement en cours : gardé (comme la relève)
+    return m;
+  });
+  Object.keys(_tourneeNonEcrite).forEach(function(tid) { if (!vues[tid] && parId[tid]) res.unshift(parId[tid]); });
+  return res;
+}
+// bandeau rouge « modifications NON ENREGISTRÉES » (haut de l'écran) ; retiré quand plus rien n'attend
+function tourneeBandeau() {
+  if (typeof document === 'undefined' || !document || !document.body || typeof document.createElement !== 'function') return;
+  var n = Object.keys(_tourneeNonEcrite).length, el = document.getElementById('tournee-non-ecrite');
+  if (!n) { if (el && el.parentNode) el.parentNode.removeChild(el); return; }
+  if (!el) {
+    el = document.createElement('div'); el.id = 'tournee-non-ecrite'; el.setAttribute('role', 'alert');
+    el.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:99999;background:#b91c1c;color:#fff;padding:10px 12px;border-radius:12px;font-weight:800;font-size:14px;display:flex;gap:10px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.3)';
+    document.body.appendChild(el);
+  }
+  el.innerHTML = '<span style="flex:1">⚠️ ' + (n > 1 ? n + ' tournées : modifications' : 'Tournée : modifications') + ' NON ENREGISTRÉES (réseau ou base indisponible). Elles restent sur cet appareil et repartiront au prochain enregistrement : ne fermez pas l\'appli.</span>'
+    + '<button type="button" onclick="tourneeReessayer()" style="background:#fff;color:#b91c1c;border:0;border-radius:8px;padding:8px 12px;font-weight:900">Réessayer</button>';
+}
+// nouvel essai (clic « Réessayer », retour du réseau) : UN enregistrement par tournée non enregistrée, jamais pendant un envoi
+function tourneeReessayer() {
+  var n = 0;
+  Object.keys(_tourneeNonEcrite).forEach(function(tid) {
+    if (_tourneeFile[tid]) return;
+    var t = (typeof tournees !== 'undefined' && Array.isArray(tournees)) ? tournees.find(function(x) { return x && String(x.id) === tid; }) : null;
+    if (t) { n++; try { sbSaveTournee(t); } catch(e) {} }
+  });
+  return n;
+}
 function sbSaveTournee(t, avant) {
   var tid = (t && t.id !== undefined && t.id !== null) ? String(t.id) : '';
   if (!tid) return sbEnvoyerTournee(t);
@@ -5817,15 +5909,13 @@ function sbSaveTournee(t, avant) {
 function tourneeFilePartir(tid, f, demandes) {
   f.enVol = true;
   var no = f.no = (f.no || 0) + 1, ref = f.ref, cible = null, ctl = null, p;
-  // reprise seule (aucune demande de l'utilisateur dans ce départ) : jamais reprise à son tour
-  var reprise = demandes.length > 0 && demandes.every(function(d) { return !!d.reprise; });
   try {
     // changements de chaque demande ordinaire relevés AVANT toute réconciliation (revue native P2 sur cd08494)
     var instants = demandes.map(function(d) { if (d.avant || !d.t) return null; try { return JSON.parse(JSON.stringify(d.t)); } catch(e) { return null; } });
     demandes.forEach(function(d, i) {
       var x = d.t;
       if (d.avant) { try { x = d.avant(); } catch(e) { x = null; console.warn('[tournée] préparation de l\'envoi :', e && e.message); } }
-      else { try { x = tourneeReconcilier(tid, x, d.reprise ? d.base : ref, instants[i], !!d.reprise); } catch(e) { x = d.t; } }
+      else { try { x = tourneeReconcilier(tid, x, ref, instants[i]); } catch(e) { x = d.t; } }
       if (x) cible = x; // la dernière demande encore valable porte l'état à envoyer
     });
     try { f.ref = cible ? JSON.parse(JSON.stringify(cible)) : ref; } catch(e) { f.ref = null; } // état porté par cet envoi
@@ -5839,28 +5929,15 @@ function tourneeFilePartir(tid, f, demandes) {
       if (f.no !== no || !f.enVol) return; // envoi déjà abandonné au délai : sa réponse tardive ne touche plus à rien
       f.enVol = false;
       if (minuteur !== null) { try { clearTimeout(minuteur); } catch(e) {} }
-      // rien écrit (délai dépassé, coupure, erreur) : la référence revient à l'état d'avant cet envoi, ses changements seront repris
+      // rien écrit (délai dépassé, coupure, erreur) : la référence revient à l'état d'avant cet envoi, et la tournée est marquée
+      // « NON ENREGISTRÉE » (bandeau ; changements gardés à l'écran, repartent au prochain enregistrement) — aucune reprise
       var echoue = !!cible && (depasse || !!(r && r.echec));
-      if (echoue) { f.ref = ref; tourneeRefNoter(tid, ref); }
-      var dReprise = (echoue && !reprise) ? { t: cible, avant: null, reprise: true, base: ref } : null;
+      if (echoue) { f.ref = ref; tourneeRefNoter(tid, ref); tourneeNonEcriteMarquer(tid, true); }
+      else if (cible && r && r.refuse) tourneeNonEcriteMarquer(tid, false);                      // refus définitif : la base fait foi
+      else if (cible) { tourneeServeurNoter(cible); tourneeNonEcriteMarquer(tid, false); }       // écrit
       var a = f.attente; f.attente = null;
-      if (a) {
-        if (dReprise) a.demandes.unshift(dReprise); // reprise d'abord, puis les demandes plus récentes (la dernière gagne)
-        try { a.fin(tourneeFilePartir(tid, f, a.demandes)); } catch(e) { a.fin(undefined); }
-      }
-      else if (dReprise && depasse) { try { tourneeFilePartir(tid, f, [dReprise]); } catch(e) {} }
-      else if (dReprise && typeof setTimeout === 'function') {
-        // échec : reprise UNE fois, 30 s plus tard (jamais tout de suite contre une base en difficulté)
-        if (f.repriseMinuteur) { try { clearTimeout(f.repriseMinuteur); } catch(e) {} }
-        f.repriseMinuteur = setTimeout(function() {
-          f.repriseMinuteur = null;
-          try {
-            if (!f.enVol) tourneeFilePartir(tid, f, [dReprise]);
-            else { if (!f.attente) { var a2 = { demandes: [], fin: null }; a2.promesse = new Promise(function(x) { a2.fin = x; }); f.attente = a2; } f.attente.demandes.unshift(dReprise); }
-          } catch(e) {}
-        }, TOURNEE_REPRISE_MS);
-      }
-      else if (_tourneeFile[tid] === f && !f.repriseMinuteur) delete _tourneeFile[tid];
+      if (a) { try { a.fin(tourneeFilePartir(tid, f, a.demandes)); } catch(e) { a.fin(undefined); } }
+      else if (_tourneeFile[tid] === f) delete _tourneeFile[tid];
       rendre(depasse ? undefined : r);
     };
     p.then(function(r) { suite(r, false); }, function() { suite({ echec: true }, false); });
@@ -5881,13 +5958,9 @@ function tourneeFilePartir(tid, f, demandes) {
 // écarts du relevé avec ref (changements locaux en attente) sont reportés sur
 // la tournée COURANTE, champ par champ et arrêt par arrêt (repère : numéro de commande de l'arrêt, sinon son numéro d'ordre) ;
 // arrêt retiré localement : retiré ; ajouté localement : gardé ; ajouté ailleurs : gardé (à la fin si l'ordre a changé localement).
-// prudent (reprise d'un envoi en échec) : un champ n'est reporté que si la tournée courante porte encore la valeur de ref.
-function tourneeReconcilier(tid, t, ref, instant, prudent) {
+function tourneeReconcilier(tid, t, ref, instant) {
   var liste = (typeof tournees !== 'undefined' && Array.isArray(tournees)) ? tournees : null, cour = null, i;
   if (liste) for (i = 0; i < liste.length; i++) { if (liste[i] && String(liste[i].id) === tid) { cour = liste[i]; break; } }
-  // reprise sans état d'avant connu : seulement si la tournée affichée est l'objet repris (jamais un ancien objet par-dessus la
-  // tournée courante, jamais une tournée supprimée entre-temps recréée)
-  if (prudent && (!ref || !cour)) return (cour && cour === t) ? t : null;
   if (!t || !ref || !cour) return t;
   var js = function(v) { return v === undefined ? '~' : JSON.stringify(v); };
   var loc = instant || t; // changements de CETTE demande, tels que relevés au départ
@@ -5899,7 +5972,6 @@ function tourneeReconcilier(tid, t, ref, instant, prudent) {
     Object.keys(loc || {}).concat(Object.keys(base || {})).forEach(function(k) {
       if (vus[k] || k === 'stops' || k === 'id') return; vus[k] = true;
       if (js(loc ? loc[k] : undefined) === js(base ? base[k] : undefined)) return;
-      if (prudent && js(dest[k]) !== js(base ? base[k] : undefined)) return; // changé depuis : jamais écrasé par une reprise
       if (loc && k in loc) dest[k] = loc[k]; else delete dest[k];
     });
   };
@@ -5992,6 +6064,7 @@ async function sbRechargerTournee(id) {
     if (rows.length) {
       var row = rows[0], m = { id: row.id, livreur: row.livreur, date: row.date_tournee, statut: row.statut, stops: row.stops || [] };
       if (idx > -1) tournees[idx] = m; else tournees.unshift(m);
+      try { tourneeServeurNoter(m); tourneeNonEcriteMarquer(String(m.id), false); } catch(e) {} // v7.5.211 : la base fait foi
     } else if (idx > -1) tournees.splice(idx, 1);
     try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch(e) {}
     try { renderTournees(); renderLivreur(); renderDash(); } catch(e) {}
@@ -7927,13 +8000,14 @@ async function sbLoadAll() {
     // v7.5.154 (revue Codex PR 27 sur aa07e1e) : liste complète ET synchronisation garantie depuis le début de la lecture
     cmdChargementComplet = cmdsComplet && _rejeu.incertains === 0 && cmdSynchroGarantieDepuis(_cmdDebutLecture);
     if (tourRes.data && tourRes.data.length > 0) {
-      tournees = tourRes.data.map(function(r) {
+      // v7.5.211 (11e retour) : tournées non enregistrées fusionnées (jamais effacées), tournée en cours d'enregistrement gardée
+      tournees = tourneeFusionnerListe(tourRes.data.map(function(r) {
         return {
           id:r.id, livreur:r.livreur||'',
           date:r.date_tournee||'', statut:r.statut||'préparée',
           stops:r.stops||[]
         };
-      });
+      }), tournees);
       try { livControleNonRemontees(); } catch(e) {} // v7.5.191 : contrôle admin, lecture seule
     }
 
@@ -8466,7 +8540,7 @@ function startPolling() {
               var oldStops = JSON.stringify(tournees[idx].stops);
               var newStops = JSON.stringify(mapped.stops);
               if (oldStops !== newStops || tournees[idx].statut !== mapped.statut) {
-                tournees[idx] = mapped;
+                tourneeRemplacer(idx, mapped); // v7.5.211 (11e retour) : tournée non enregistrée → fusion, jamais effacée
                 tupdated = true;
               }
             } else {
@@ -8546,8 +8620,8 @@ function sbStartRealtime() {
       if (!r || !r.id) return;
       var idx = tournees.findIndex(function(t){ return t.id === r.id; });
       var mapped = { id:r.id, livreur:r.livreur, date:r.date_tournee, statut:r.statut, stops:r.stops||[] };
-      if (idx > -1) tournees[idx] = mapped;
-      else tournees.unshift(mapped);
+      if (idx > -1) tourneeRemplacer(idx, mapped); // v7.5.211 (11e retour) : tournée non enregistrée → fusion, jamais effacée
+      else { tourneeServeurNoter(mapped); tournees.unshift(mapped); }
       renderTournees(); renderLivreur(); renderDash();
     })
     .on('postgres_changes', {event:'*', schema:'public', table:'depenses'}, function(payload) {
