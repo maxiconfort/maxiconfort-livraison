@@ -163,7 +163,11 @@ Deno.serve(async (req: Request) => {
         // Relecture v2.2 (MAJEUR 1) : Supabase rend au plus 1 000 lignes par requête → 3 tranches de 1 000, comme klaviyo-exclusion.
         const tous: any[] = [];
         for (let de = 0; de < 3000; de += 1000) {
-          let q2 = sb.from('commandes').select('id, produit, statut, transporteur, date_livraison, adresse, tracking_transporteur, livreur, created_at, client').not('client', 'is', null);
+          // revue native #32 (717dedaf) : mêmes filtres que la liste exacte — #TEST, date de prise, SAV par origine OU numéro
+          let q2 = sb.from('commandes').select('id, produit, statut, transporteur, date_livraison, adresse, tracking_transporteur, livreur, created_at, client, date_commande').not('client', 'is', null).not('id', 'like', '#TEST%');
+          if (ddebut) q2 = q2.gte('date_commande', ddebut);
+          if (dfin) q2 = q2.lte('date_commande', dfin);
+          if (prise) q2 = q2.or('origine.is.null,origine.not.ilike.SAV%').not('id', 'ilike', '#SAV%');
           if (d.date) q2 = q2.eq('date_livraison', d.date);
           if ((d as any).sans_date) q2 = q2.or('date_livraison.is.null,date_livraison.eq.'); // v2.6 (relecture, mineur)
           if (d.statut) q2 = q2.eq('statut', d.statut);
@@ -174,8 +178,8 @@ Deno.serve(async (req: Request) => {
         }
         const vus = new Set<string>(); const uniques = tous.filter((x) => { const k = String(x.id); if (vus.has(k)) return false; vus.add(k); return true; }); // commande lue deux fois entre deux tranches
         const proches = rechercheApprochee(String(d.client), uniques, Math.min(d.limite || 10, 10));
-        return rep(200, { ...base, recherche: 'nom', approchee: true, ...((d as any).sans_date ? { sans_date: true } : {}), total: proches.length, ...(proches.plus ? { plus: true } : {}),
-          commandes: proches.map((x: any) => ({ ...apercuCommande(x), livreur: String(x.livreur || ''), client_initiales: initiales(String(x.client || '')), score: x.score })) });
+        return rep(200, { ...base, recherche: 'nom', approchee: true, tri: 'score', ...((d as any).sans_date ? { sans_date: true } : {}), ...(prise ? { cree_debut: ddebut, cree_fin: dfin, sav_exclus: true } : {}), total: proches.length, ...(proches.plus ? { plus: true } : {}),
+          commandes: proches.map((x: any) => ({ ...apercuCommande(x), date_commande: String(x.date_commande || ''), livreur: String(x.livreur || ''), client_initiales: initiales(String(x.client || '')), score: x.score })) });
       }
       // v2.3 (06/11, recette Borhen) : « total » était la longueur de la liste COUPÉE (30 par défaut, 100 au plus) → JARVIS comptait faux.
       // revue #32 (136ba303) : sans nombre exact de la base, on ne sait pas si la liste est coupée → refus, jamais « complète » par défaut

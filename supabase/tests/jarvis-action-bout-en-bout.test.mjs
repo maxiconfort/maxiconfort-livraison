@@ -94,3 +94,21 @@ test('revue #32 (136ba303, point 3) : sans nombre exact de la base, la liste est
     assert.equal(http, 502); assert.match(j.erreur, /nombre exact/); assert.equal(j.commandes, undefined);
   } finally { globalThis.__SANS_COMPTE = false; }
 });
+
+test('revue native #32 (717dedaf, P2) : la recherche APPROCHÉE applique les mêmes filtres que la liste (date de prise, SAV, #TEST) et le dit', async () => {
+  const BASE3 = [c('#8001', 'livré', 10, { client: 'Laurence Rubini', date_commande: '2026-11-01', created_at: '2026-11-01T08:00:00Z' }),
+    c('#8002', 'en-attente', 20, { client: 'Laurence Rubini', date_commande: '2026-12-02', created_at: '2026-12-02T08:00:00Z' }),
+    c('#SAV8003', 'en-attente', 0, { client: 'Laurence Rubini', origine: 'LeBonCoin', date_commande: '2026-12-02', created_at: '2026-12-02T09:00:00Z' }),
+    c('#8004', 'en-attente', 0, { client: 'Laurence Rubini', origine: 'SAV - Échange', date_commande: '2026-12-02', created_at: '2026-12-02T10:00:00Z' }),
+    c('#TEST8005', 'en-attente', 0, { client: 'Laurence Rubini', date_commande: '2026-12-02', created_at: '2026-12-02T11:00:00Z' })];
+  const avant = globalThis.__FAUSSE_BASE; globalThis.__FAUSSE_BASE = { commandes: BASE3 };
+  try {
+    const j = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny', cree_debut: '2026-12-02', cree_fin: '2026-12-02' })).j;
+    assert.equal(j.approchee, true); assert.deepEqual(j.commandes.map((x) => x.cmd), ['#8002'], 'hors période, SAV (origine ou numéro) et #TEST écartés');
+    assert.equal(j.cree_debut, '2026-12-02'); assert.equal(j.cree_fin, '2026-12-02'); assert.equal(j.sav_exclus, true); assert.equal(j.tri, 'score');
+    const vide = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny', cree_debut: '2026-12-03', cree_fin: '2026-12-03' })).j;
+    assert.equal(vide.total, 0, 'aucune commande ce jour-là : liste vide, jamais une commande d’un autre jour');
+    const sansPrise = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny' })).j;
+    assert.ok(!sansPrise.commandes.some((x) => x.cmd.startsWith('#TEST')), '#TEST écarté aussi sans période (cas voisin)');
+  } finally { globalThis.__FAUSSE_BASE = avant; }
+});

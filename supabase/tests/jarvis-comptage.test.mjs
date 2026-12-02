@@ -144,7 +144,7 @@ test('v2.24 (revue #32, points 2 et 4) : tous les prix présents → totaux ; la
 test('revue #32, point 1 : origine vide gardée avec une date de prise (liste et comptage), SAV seuls exclus', () => {
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /not\('origine', 'ilike', 'SAV%'\)/, 'NOT (NULL ILIKE …) écarte aussi les origines vides');
-  assert.equal(src.split(".or('origine.is.null,origine.not.ilike.SAV%')").length - 1, 2, 'liste et comptage');
+  assert.equal(src.split(".or('origine.is.null,origine.not.ilike.SAV%')").length - 1, 3, 'liste, recherche approchée et comptage');
 });
 
 test('revue #572 (e7a680b, point 1, aligné) : lecture des montants coupée = jamais un total des ouvertes, même quand la base n’en compte aucune', async () => {
@@ -177,7 +177,7 @@ test('revue #32 (42274989, point 3) : SAV reconnu par l’origine OU le numéro,
   const r = await comptageCommandes(lecteur(jeu).l);
   assert.equal(r.montant_par_statut['en-attente'].sav_exclus, 3); assert.equal(r.montant_par_statut['en-attente'].montant_eur, 0);
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
-  assert.equal(src.split(".not('id', 'ilike', '#SAV%')").length - 1, 2, 'liste et comptage par date de prise : numéro #SAV exclu aussi');
+  assert.equal(src.split(".not('id', 'ilike', '#SAV%')").length - 1, 3, 'liste, recherche approchée et comptage par date de prise : numéro #SAV exclu aussi');
 });
 
 test('revue #32 (136ba303, point 1) : 0 ouverte comptée mais une ligne ouverte apparaît à la lecture → jamais 0 € présenté comme total', async () => {
