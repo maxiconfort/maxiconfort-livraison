@@ -64,7 +64,7 @@ test('v2.24 : montants LUS, indicatifs (jamais exacts) ; prix absent = incomplet
   assert.equal(r.montant_hors_annulees, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 500 + 40 + 60); assert.equal(r.montant_partiel, true); assert.equal(r.montant_hors_annulees_etat, 'incomplet');
   assert.deepEqual(plat(r.par_paiement), { 'Non payé': { nombre: 8, montant_lu_eur: 1360.4, etat: 'incomplet', sans_prix: 1 }, 'Payé': { nombre: 1, montant_lu_eur: 500, etat: 'indicatif' }, 'Partiel': { nombre: 1, montant_lu_eur: 60, etat: 'indicatif' } });
   assert.deepEqual(r.par_produit, [{ produit: 'Matelas 140x190', nombre: 9, montant_lu_eur: 1920.4, etat: 'indicatif' }, { produit: 'Sommier 140x190', nombre: 1, montant_lu_eur: 0, etat: 'incomplet', sans_prix: 1 }]);
-  assert.match(r.limite_instantane, /INDICATIFS, jamais un total exact/); assert.equal(r.produits_non_affiches, 0);
+  assert.match(r.limite_instantane, /INDICATIFS, jamais un total exact/); assert.equal(r.produits_non_affiches, undefined);
   // charge : 11 nombres en parallèle + 1 relecture des statuts inconnus + 4 pages — jamais une requête par commande
   assert.equal(appels.compter, STATUTS_COMPTES.length + 3); assert.equal(appels.horsListe, 1); assert.equal(appels.page, 4);
 });
@@ -210,4 +210,12 @@ test('revue #32 (92f575a9) : paiement ou produit VIDE compté à part, jamais fu
   assert.deepEqual(plat(r.produit_vide), { nombre: 3, montant_lu_eur: 50, etat: 'incomplet', sans_prix: 1 });
   const sansVide = await comptageCommandes(lecteur([c('#7401', 'en-attente', 10)]).l);
   assert.equal(sansVide.paiement_vide, undefined); assert.equal(sansVide.produit_vide, undefined);
+});
+
+test('revue #32 (0ea2eb56) : plus de 15 produits — TOUS rendus avec leur montant, aucun produit caché', async () => {
+  const jeu = Array.from({ length: 20 }, (_, i) => c('#75' + String(i).padStart(2, '0'), 'en-attente', 10 + i, { produit: 'Produit ' + String(i).padStart(2, '0') }));
+  const r = await comptageCommandes(lecteur(jeu).l);
+  assert.equal(r.par_produit.length, 20); assert.equal(r.produits_non_affiches, undefined, 'plus de produits « non affichés »');
+  assert.equal(r.par_produit.reduce((a, p) => a + p.nombre, 0), 20);
+  assert.deepEqual(r.par_produit.find((p) => p.produit === 'Produit 19'), { produit: 'Produit 19', nombre: 1, montant_lu_eur: 29, etat: 'indicatif' });
 });

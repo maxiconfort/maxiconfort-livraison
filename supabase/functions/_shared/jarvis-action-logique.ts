@@ -971,7 +971,7 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
     montants_etat: etat(sansPrixTout),
     montant_par_statut, ...(sans_statut || vides.length ? { montant_sans_statut: montant(vides) } : {}),
     montant_ouvertes: { montant_lu_eur: so.montant, etat: etat(so.sans_prix), ...(so.sans_prix ? { sans_prix: so.sans_prix } : {}) },
-    ...(coherent ? { par_paiement: paiements, par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...presenter(x) })), produits_non_affiches: Math.max(0, produits.length - 15),
+    ...(coherent ? { par_paiement: paiements, par_produit: produits.map(([produit, x]) => ({ produit, ...presenter(x) })), // revue #32 (0ea2eb56) : tous les produits, aucun caché
       ...(parPaiement.vide ? { paiement_vide: presenter(parPaiement.vide) } : {}), ...(parProduit.vide ? { produit_vide: presenter(parProduit.vide) } : {}) } : {}),
     // v2.4 (gardé pour les appelants existants) : montant hors annulées, « partiel » dès que la lecture n'est pas cohérente ; lui aussi indicatif
     montant_hors_annulees: horsAnnulees, montant_partiel: !coherent || sansPrixHorsAnnulees > 0, montant_hors_annulees_etat: etat(sansPrixHorsAnnulees),
