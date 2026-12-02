@@ -178,7 +178,9 @@ Deno.serve(async (req: Request) => {
           commandes: proches.map((x: any) => ({ ...apercuCommande(x), livreur: String(x.livreur || ''), client_initiales: initiales(String(x.client || '')), score: x.score })) });
       }
       // v2.3 (06/11, recette Borhen) : « total » était la longueur de la liste COUPÉE (30 par défaut, 100 au plus) → JARVIS comptait faux.
-      const n = (data || []).length; const totalExact = typeof count === 'number' ? count : n;
+      // revue #32 (136ba303) : sans nombre exact de la base, on ne sait pas si la liste est coupée → refus, jamais « complète » par défaut
+      if (typeof count !== 'number') return rep(502, { ok: false, erreur: 'nombre exact de la liste refusé par la base : rien n’est rendu plutôt qu’une liste peut-être coupée' });
+      const n = (data || []).length; const totalExact = count;
       return rep(200, { ...base, ...(crit ? { recherche: crit.genre } : {}), ...((d as any).sans_date ? { sans_date: true } : {}), total: totalExact, affichees: n, tronquee: totalExact > n,
         ...marqueListe(totalExact, n, tri), ...(prise ? { cree_debut: ddebut, cree_fin: dfin, sav_exclus: true } : {}),
         commandes: (data || []).map((x: any) => ({ ...apercuCommande(x), date_commande: String(x.date_commande || ''), livreur: String(x.livreur || ''), ...(crit ? { client_initiales: initiales(String(x.client || '')) } : {}) })) });

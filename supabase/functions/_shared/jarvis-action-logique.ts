@@ -890,7 +890,10 @@ const arrondi = (x: number) => Math.round(x * 100) / 100;
 const estSav = (r: Record<string, unknown>) => /^SAV/i.test(String(r.origine ?? '')) || /^#SAV/i.test(String(r.id ?? ''));
 // revue #32 (42274989) : un statut fait d'espaces = sans statut ; tout autre statut est gardé TEL QUEL (« en-attente » entouré d'espaces
 // n'est pas « en-attente » pour la base) — la même clé sert au comptage relu et au regroupement des lignes
-const cleStatut = (s: unknown) => { const brut = String(s ?? ''); return brut.trim() ? brut.replace(/[\u0000-\u001f]/g, ' ').slice(0, 40) : SANS_STATUT; };
+// revue #32 (136ba303) : statut gardé ENTIER (ni coupé, ni caractère remplacé) : deux statuts distincts ne sont jamais fusionnés
+const cleStatut = (s: unknown) => { const brut = String(s ?? ''); return brut.trim() ? brut : SANS_STATUT; };
+// revue #32 (136ba303) : dictionnaires SANS prototype (« __proto__ », « constructor » sont des clés ordinaires)
+const dico = <T>(): Record<string, T> => Object.create(null);
 const prixLu = (v: unknown) => { if (v === null || v === undefined || String(v).trim() === '') return NaN; const n = Number(v); return Number.isFinite(n) ? n : NaN; };
 
 export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: number; lignesMax?: number } = {}) {
@@ -898,7 +901,7 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
   const statuts = STATUTS_COMPTES;
   const n = await Promise.all([...statuts.map((st) => l.compter({ statut: st })), l.compter({}), l.compter({ sansStatut: true }), l.compter({ test: true })]);
   if (n.some((x) => typeof x !== 'number')) return { erreur: 'comptage refusé par la base' } as const;
-  const par_statut: Record<string, number> = {}; statuts.forEach((st, i) => { par_statut[st] = n[i] as number; });
+  const par_statut = dico<number>(); statuts.forEach((st, i) => { par_statut[st] = n[i] as number; });
   const total = n[statuts.length] as number, sansStatut = n[statuts.length + 1] as number, test = n[statuts.length + 2] as number;
   if (sansStatut > 0) par_statut[SANS_STATUT] = sansStatut;
   let reste = total - statuts.reduce((a, st) => a + par_statut[st], 0) - sansStatut;
@@ -919,14 +922,14 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
     lignes.push(...p); if (p.length < taille) { finVue = true; break; }
   }
   const lectureComplete = lu && finVue;
-  const groupes: Record<string, Record<string, unknown>[]> = {};
+  const groupes = dico<Record<string, unknown>[]>();
   for (const r of lignes) (groupes[cleStatut(r.statut)] ||= []).push(r);
   const somme = (rs: Record<string, unknown>[]) => {
     const ventes = rs.filter((r) => !estSav(r)); const prix = ventes.map((r) => prixLu(r.prix)); const connus = prix.filter(Number.isFinite);
     return { montant: arrondi(connus.reduce((a, b) => a + b, 0)), dans_la_somme: connus.length, sans_prix: prix.length - connus.length, sav_exclus: rs.length - ventes.length };
   };
   const coherent = lectureComplete && !ecart_lecture && lignes.length === total;
-  const montant_par_statut: Record<string, Record<string, unknown>> = {}; const completStatut: Record<string, boolean> = {};
+  const montant_par_statut = dico<Record<string, unknown>>(); const completStatut = dico<boolean>();
   for (const st of Object.keys(par_statut)) {
     if (st === ECART_LECTURE) continue;
     // revue #32 : une commande sans prix exclue de la somme = la somme n'est PAS un total
@@ -938,22 +941,23 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
   const ouvertesCles = Object.keys(par_statut).filter((st) => !STATUTS_TERMINES.includes(st) && par_statut[st] > 0);
   const so = somme(ouvertesCles.flatMap((st) => groupes[st] || []));
   // revue #572 (e7a680b), aligné : une lecture coupée ne donne jamais un total des ouvertes, même sans statut ouvert (every([]) vaut vrai)
-  const ouvertesCompletes = lectureComplete && !ecart_lecture && ouvertesCles.every((st) => completStatut[st]) && so.sans_prix === 0;
+  // revue #32 (136ba303) : lecture cohérente PARTOUT exigée (une ligne apparue entre comptage et lecture ne laisse jamais passer 0 €)
+  const ouvertesCompletes = coherent && ouvertesCles.every((st) => completStatut[st]) && so.sans_prix === 0;
   const toutLu = coherent;
   const ventes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
   // revue #32 : chaque regroupement dit s'il lui manque des prix ; alors son montant n'est pas un total
   const regrouper = (cle: (r: Record<string, unknown>) => string) => {
-    const g: Record<string, { nombre: number; montant: number; sans_prix: number }> = {};
+    const g = dico<{ nombre: number; montant: number; sans_prix: number }>();
     for (const r of ventes) { const k = cle(r); const x = (g[k] ||= { nombre: 0, montant: 0, sans_prix: 0 }); x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant = arrondi(x.montant + p); else x.sans_prix++; }
     return g;
   };
   const presenter = (x: { nombre: number; montant: number; sans_prix: number }) => (x.sans_prix ? { nombre: x.nombre, incomplet: true, montant_partiel_eur_pas_un_total: x.montant, sans_prix: x.sans_prix } : { nombre: x.nombre, montant_eur: x.montant });
-  const paiements = Object.fromEntries(Object.entries(regrouper((r) => texte(r.stpaie, 30) || 'non renseigné')).map(([k, x]) => [k, presenter(x)]));
-  const produits = Object.entries(regrouper((r) => texte(r.produit, 80) || '(sans produit)')).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant - a[1].montant || (a[0] < b[0] ? -1 : 1));
-  const horsAnnuleesLignes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé');
+  const paiements = dico<Record<string, unknown>>(); for (const [k, x] of Object.entries(regrouper((r) => (String(r.stpaie ?? '').trim() ? String(r.stpaie) : 'non renseigné')))) paiements[k] = presenter(x);
+  const produits = Object.entries(regrouper((r) => (String(r.produit ?? '').trim() ? String(r.produit) : '(sans produit)'))).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant - a[1].montant || (a[0] < b[0] ? -1 : 1));
+  // revue #32 (136ba303) : montant hors annulées SANS les SAV, quel que soit le filtre (avant : seulement exclus par le filtre de date de prise)
+  const horsAnnuleesLignes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
   const sansPrixHorsAnnulees = horsAnnuleesLignes.filter((r) => !Number.isFinite(prixLu(r.prix))).length;
   const sansPrixTout = lignes.filter((r) => !estSav(r) && !Number.isFinite(prixLu(r.prix))).length;
-  // montant hors annulées (v2.4, gardé) : lignes non annulées lues, SAV compris (le filtre de prise de commande les exclut déjà, comme avant)
   const horsAnnulees = arrondi(horsAnnuleesLignes.map((r) => prixLu(r.prix)).filter(Number.isFinite).reduce((a, b) => a + b, 0));
   return {
     statuts_reels: true, par_statut, ouvertes, total, commandes_test_exclues: test, ...(ecart_lecture ? { ecart_lecture: true } : {}),

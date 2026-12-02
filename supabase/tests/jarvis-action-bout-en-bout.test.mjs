@@ -86,3 +86,11 @@ test('bout en bout lister_commandes avec un client : le tri demandé est appliqu
     assert.equal(rec.tri, 'recentes'); assert.deepEqual(rec.commandes.map((x) => x.cmd), ['#4002', '#4003', '#4001'], 'date de PRISE décroissante, comme annoncé');
   } finally { globalThis.__FAUSSE_BASE = avant; }
 });
+
+test('revue #32 (136ba303, point 3) : sans nombre exact de la base, la liste est refusée (jamais déclarée complète)', async () => {
+  globalThis.__SANS_COMPTE = true;
+  try {
+    const { http, j } = await appeler({ action: 'lister_commandes', limite: 2 });
+    assert.equal(http, 502); assert.match(j.erreur, /nombre exact/); assert.equal(j.commandes, undefined);
+  } finally { globalThis.__SANS_COMPTE = false; }
+});

@@ -50,7 +50,7 @@ class Requete {
   executer() {
     (globalThis.__REQUETES ||= []).push({ table: this.table, cols: this.cols, head: !!this.opts.head });
     let l = (globalThis.__FAUSSE_BASE?.[this.table] || []).filter((r) => this.filtres.every((f) => f(r)));
-    const count = this.opts.count === 'exact' ? l.length : null;
+    const count = this.opts.count === 'exact' && !globalThis.__SANS_COMPTE ? l.length : null; // __SANS_COMPTE : la base ne rend pas le nombre exact
     if (this.opts.head) return { data: null, error: null, count };
     l = [...l].sort((x, y) => { for (const t of this.tris) { const a = x[t.c], b = y[t.c];
       if (vide(a) && vide(b)) continue; if (vide(a)) return t.nullsFirst ? -1 : 1; if (vide(b)) return t.nullsFirst ? 1 : -1;

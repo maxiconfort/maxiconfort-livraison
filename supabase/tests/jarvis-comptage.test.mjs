@@ -57,7 +57,7 @@ test('v2.24 : montant par statut, ouvertes, paiement, produit ; SAV exclus des s
   assert.equal(r.montant_par_statut['litige-transport'].montant_eur, 60);
   assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montant_ouvertes_incomplet, true); assert.equal(r.montant_ouvertes_partiel_eur_pas_un_total, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 60); assert.equal(r.montant_ouvertes_sans_prix, 1);
   assert.equal(r.montant_hors_annulees, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 500 + 40 + 60 + 0); assert.equal(r.montant_partiel, true, 'un prix manque : montant hors annulées partiel');
-  assert.deepEqual(r.par_paiement, { 'Non payé': { nombre: 8, incomplet: true, montant_partiel_eur_pas_un_total: 1360.4, sans_prix: 1 }, 'Payé': { nombre: 1, montant_eur: 500 }, 'Partiel': { nombre: 1, montant_eur: 60 } });
+  assert.deepEqual({ ...r.par_paiement }, { 'Non payé': { nombre: 8, incomplet: true, montant_partiel_eur_pas_un_total: 1360.4, sans_prix: 1 }, 'Payé': { nombre: 1, montant_eur: 500 }, 'Partiel': { nombre: 1, montant_eur: 60 } });
   assert.deepEqual(r.par_produit, [{ produit: 'Matelas 140x190', nombre: 9, montant_eur: 1920.4 }, { produit: 'Sommier 140x190', nombre: 1, incomplet: true, montant_partiel_eur_pas_un_total: 0, sans_prix: 1 }]);
   assert.match(r.limite_instantane, /sans instantané commun/);
   assert.equal(r.produits_non_affiches, 0);
@@ -178,4 +178,31 @@ test('revue #32 (42274989, point 3) : SAV reconnu par l’origine OU le numéro,
   assert.equal(r.montant_par_statut['en-attente'].sav_exclus, 3); assert.equal(r.montant_par_statut['en-attente'].montant_eur, 0);
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
   assert.equal(src.split(".not('id', 'ilike', '#SAV%')").length - 1, 2, 'liste et comptage par date de prise : numéro #SAV exclu aussi');
+});
+
+test('revue #32 (136ba303, point 1) : 0 ouverte comptée mais une ligne ouverte apparaît à la lecture → jamais 0 € présenté comme total', async () => {
+  const jeu = [c('#7001', 'livré', 10)]; const base = lecteur(jeu).l;
+  const l = { ...base, page: async (de, a) => { const p = await base.page(de, a); return de === 0 ? [...p, c('#7002', 'en-attente', 99)] : p; } };
+  const r = await comptageCommandes(l);
+  assert.equal(r.ouvertes, 0); assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montant_ouvertes_incomplet, true);
+  assert.equal(r.montants_complets, false); assert.equal(r.montant_partiel, true); assert.equal(r.montant_par_statut['livré'].montant_eur, undefined);
+});
+test('revue #32 (136ba303, point 2) : statuts gardés entiers (aucune coupe, aucun caractère remplacé), « __proto__ » compté comme les autres', async () => {
+  const long1 = 'x'.repeat(40) + '-un', long2 = 'x'.repeat(40) + '-deux';
+  const jeu = [c('#7101', long1, 1), c('#7102', long2, 2), c('#7103', 'a\nb', 3), c('#7104', 'a b', 4), c('#7105', '__proto__', 5), c('#7106', 'constructor', 6)];
+  const r = await comptageCommandes(lecteur(jeu).l);
+  assert.equal(r.ecart_lecture, undefined);
+  for (const [k, v] of [[long1, 1], [long2, 1], ['a\nb', 1], ['a b', 1], ['__proto__', 1], ['constructor', 1]]) {
+    assert.ok(Object.prototype.hasOwnProperty.call(r.par_statut, k), JSON.stringify(k)); assert.equal(r.par_statut[k], v, JSON.stringify(k));
+    assert.ok(Object.prototype.hasOwnProperty.call(r.montant_par_statut, k), 'montant ' + JSON.stringify(k));
+  }
+  assert.equal(r.montant_par_statut['__proto__'].montant_eur, 5); assert.equal(r.montants_complets, true);
+  assert.equal(JSON.parse(JSON.stringify(r)).par_statut['__proto__'], 1, 'sérialisé comme une clé ordinaire');
+  // cas voisins : produit et statut de paiement « __proto__ » ou longs, gardés entiers
+  const p = await comptageCommandes(lecteur([c('#7201', 'en-attente', 7, { produit: '__proto__', stpaie: '__proto__' }), c('#7202', 'en-attente', 8, { produit: 'P'.repeat(90) + '1' }), c('#7203', 'en-attente', 9, { produit: 'P'.repeat(90) + '2' })]).l);
+  assert.equal(p.par_paiement['__proto__'].montant_eur, 7); assert.equal(p.par_produit.length, 3);
+});
+test('revue #32 (136ba303, point 4) : montant hors annulées sans SAV, même avec une origine seule', async () => {
+  const r = await comptageCommandes(lecteur([c('#7301', 'en-attente', 100), c('#SAV7302', 'livré', 50), c('#7303', 'en-attente', 30, { origine: 'SAV - Reprise' }), c('#7304', 'en-attente', null, { origine: 'SAV - Échange' })]).l);
+  assert.equal(r.montant_hors_annulees, 100); assert.equal(r.montant_partiel, false, 'le SAV sans prix ne rend pas le montant partiel');
 });
