@@ -146,3 +146,11 @@ test('revue #32, point 1 : origine vide gardée avec une date de prise (liste et
   assert.doesNotMatch(src, /not\('origine', 'ilike', 'SAV%'\)/, 'NOT (NULL ILIKE …) écarte aussi les origines vides');
   assert.equal(src.split(".or('origine.is.null,origine.not.ilike.SAV%')").length - 1, 2, 'liste et comptage');
 });
+
+test('revue #572 (e7a680b, point 1, aligné) : lecture des montants coupée = jamais un total des ouvertes, même quand la base n’en compte aucune', async () => {
+  const seulementTerminees = [c('#5001', 'livré', 10), c('#5002', 'annulé', 20)];
+  const r = await comptageCommandes(lecteur(seulementTerminees, { refuser: 'page' }).l);
+  assert.equal(r.ouvertes, 0); assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montant_ouvertes_incomplet, true);
+  const ok = await comptageCommandes(lecteur(seulementTerminees).l);
+  assert.equal(ok.montant_ouvertes_eur, 0, 'lecture complète : 0 € est un vrai total');
+});

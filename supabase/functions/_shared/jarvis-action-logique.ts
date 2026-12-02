@@ -932,7 +932,8 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
   }
   const ouvertesCles = Object.keys(par_statut).filter((st) => !STATUTS_TERMINES.includes(st) && par_statut[st] > 0);
   const so = somme(ouvertesCles.flatMap((st) => groupes[st] || []));
-  const ouvertesCompletes = !ecart_lecture && ouvertesCles.every((st) => completStatut[st]) && so.sans_prix === 0;
+  // revue #572 (e7a680b), aligné : une lecture coupée ne donne jamais un total des ouvertes, même sans statut ouvert (every([]) vaut vrai)
+  const ouvertesCompletes = lectureComplete && !ecart_lecture && ouvertesCles.every((st) => completStatut[st]) && so.sans_prix === 0;
   const toutLu = lectureComplete && !ecart_lecture && lignes.length === total;
   const ventes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
   // revue #32 : chaque regroupement dit s'il lui manque des prix ; alors son montant n'est pas un total
