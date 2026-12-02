@@ -925,29 +925,38 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
   const montant_par_statut: Record<string, Record<string, unknown>> = {}; const completStatut: Record<string, boolean> = {};
   for (const st of Object.keys(par_statut)) {
     if (st === ECART_LECTURE) continue;
-    const rs = groupes[st] || []; const s = somme(rs); const complet = lectureComplete && rs.length === par_statut[st]; completStatut[st] = complet;
+    // revue #32 : une commande sans prix exclue de la somme = la somme n'est PAS un total
+    const rs = groupes[st] || []; const s = somme(rs); const complet = lectureComplete && rs.length === par_statut[st] && s.sans_prix === 0; completStatut[st] = complet;
     if (!par_statut[st] && complet) continue; // aucune commande à ce statut : rien à dire
     montant_par_statut[st] = { ...(complet ? { montant_eur: s.montant } : { incomplet: true, montant_partiel_eur_pas_un_total: s.montant }), commandes_dans_la_somme: s.dans_la_somme, sans_prix: s.sans_prix, sav_exclus: s.sav_exclus };
   }
   const ouvertesCles = Object.keys(par_statut).filter((st) => !STATUTS_TERMINES.includes(st) && par_statut[st] > 0);
-  const ouvertesCompletes = !ecart_lecture && ouvertesCles.every((st) => completStatut[st]);
   const so = somme(ouvertesCles.flatMap((st) => groupes[st] || []));
+  const ouvertesCompletes = !ecart_lecture && ouvertesCles.every((st) => completStatut[st]) && so.sans_prix === 0;
   const toutLu = lectureComplete && !ecart_lecture && lignes.length === total;
   const ventes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
+  // revue #32 : chaque regroupement dit s'il lui manque des prix ; alors son montant n'est pas un total
   const regrouper = (cle: (r: Record<string, unknown>) => string) => {
-    const g: Record<string, { nombre: number; montant_eur: number }> = {};
-    for (const r of ventes) { const k = cle(r); const x = (g[k] ||= { nombre: 0, montant_eur: 0 }); x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant_eur = arrondi(x.montant_eur + p); }
+    const g: Record<string, { nombre: number; montant: number; sans_prix: number }> = {};
+    for (const r of ventes) { const k = cle(r); const x = (g[k] ||= { nombre: 0, montant: 0, sans_prix: 0 }); x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant = arrondi(x.montant + p); else x.sans_prix++; }
     return g;
   };
-  const produits = Object.entries(regrouper((r) => texte(r.produit, 80) || '(sans produit)')).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant_eur - a[1].montant_eur || (a[0] < b[0] ? -1 : 1));
+  const presenter = (x: { nombre: number; montant: number; sans_prix: number }) => (x.sans_prix ? { nombre: x.nombre, incomplet: true, montant_partiel_eur_pas_un_total: x.montant, sans_prix: x.sans_prix } : { nombre: x.nombre, montant_eur: x.montant });
+  const paiements = Object.fromEntries(Object.entries(regrouper((r) => texte(r.stpaie, 30) || 'non renseigné')).map(([k, x]) => [k, presenter(x)]));
+  const produits = Object.entries(regrouper((r) => texte(r.produit, 80) || '(sans produit)')).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant - a[1].montant || (a[0] < b[0] ? -1 : 1));
+  const horsAnnuleesLignes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé');
+  const sansPrixHorsAnnulees = horsAnnuleesLignes.filter((r) => !Number.isFinite(prixLu(r.prix))).length;
+  const sansPrixTout = lignes.filter((r) => !estSav(r) && !Number.isFinite(prixLu(r.prix))).length;
   // montant hors annulées (v2.4, gardé) : lignes non annulées lues, SAV compris (le filtre de prise de commande les exclut déjà, comme avant)
-  const horsAnnulees = arrondi(lignes.filter((r) => cleStatut(r.statut) !== 'annulé').map((r) => prixLu(r.prix)).filter(Number.isFinite).reduce((a, b) => a + b, 0));
+  const horsAnnulees = arrondi(horsAnnuleesLignes.map((r) => prixLu(r.prix)).filter(Number.isFinite).reduce((a, b) => a + b, 0));
   return {
     statuts_reels: true, par_statut, ouvertes, total, commandes_test_exclues: test, ...(ecart_lecture ? { ecart_lecture: true } : {}),
-    montant_par_statut, montants_complets: toutLu,
-    ...(ouvertesCompletes ? { montant_ouvertes_eur: so.montant } : { montant_ouvertes_incomplet: true, montant_ouvertes_partiel_eur_pas_un_total: so.montant }),
-    ...(toutLu ? { par_paiement: regrouper((r) => texte(r.stpaie, 30) || 'non renseigné'), par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...x })), produits_non_affiches: Math.max(0, produits.length - 15) } : {}),
-    montant_hors_annulees: horsAnnulees, montant_partiel: !toutLu,
+    montant_par_statut, montants_complets: toutLu && sansPrixTout === 0,
+    ...(ouvertesCompletes ? { montant_ouvertes_eur: so.montant } : { montant_ouvertes_incomplet: true, montant_ouvertes_partiel_eur_pas_un_total: so.montant, ...(so.sans_prix ? { montant_ouvertes_sans_prix: so.sans_prix } : {}) }),
+    ...(toutLu ? { par_paiement: paiements, par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...presenter(x) })), produits_non_affiches: Math.max(0, produits.length - 15) } : {}),
+    montant_hors_annulees: horsAnnulees, montant_partiel: !toutLu || sansPrixHorsAnnulees > 0,
+    // revue #32, point 4 : pas d'instantané commun sans fonction SQL (aucune migration ici) — la limite est dite à chaque réponse
+    limite_instantane: 'nombres et montants lus en plusieurs requêtes sans instantané commun : une commande créée ou modifiée pendant la lecture peut fausser un montant sans être détectée (les écarts de nombre, eux, sont signalés)',
     regle: 'nombres comptés par la base ; ouvertes = ni livrées ni annulées ; montants en euros (colonne prix), SAV exclus des sommes par statut, #TEST exclus de tout ; « incomplet » = jamais un total ; par_paiement et par_produit = commandes non annulées hors SAV, statut de paiement tel qu’enregistré (pas le reste dû exact)',
   };
 }

@@ -17,6 +17,7 @@ function cond(col, op, val) {
       case 'lte': return s <= String(val);
       case 'like': return motif(val, false).test(s);
       case 'ilike': return motif(val, true).test(s);
+      case 'imatch': return new RegExp(String(val).split(String.fromCharCode(92)+'D').join('[^0-9]'), 'i').test(s);
       case 'in': return String(val).replace(/^\(|\)$/g, '').split(',').map((x) => x.replace(/^"|"$/g, '')).includes(s);
       default: throw new Error('opérateur non simulé : ' + op);
     }
@@ -24,7 +25,9 @@ function cond(col, op, val) {
 }
 const nonSql = (f) => (r) => { const x = f(r); return x === null ? false : !x; };
 function ouLogique(chaine) { // « a.is.null,a.eq. » → OU
-  const parts = chaine.split(',').map((p) => { const [col, op, ...reste] = p.split('.'); return cond(col, op, reste.join('.')); });
+  const parts = chaine.split(',').map((p) => { const [col, op, ...reste] = p.split('.');
+    if (op === 'not') { const [op2, ...r2] = reste; const f = cond(col, op2, r2.join('.')); return (r) => (vide(r[col]) && op2 !== 'is' ? false : !f(r)); }
+    return cond(col, op, reste.join('.')); });
   return (r) => parts.some((f) => f(r));
 }
 class Requete {

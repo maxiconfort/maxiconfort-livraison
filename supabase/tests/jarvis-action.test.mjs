@@ -329,7 +329,7 @@ test('v2.4 compter_commandes : par origine (valeurs de l’appli) et date de pri
   const fs = await import('node:fs'); const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
   const bloc = src.slice(src.indexOf("d.action === 'compter_commandes'"), src.indexOf("d.action === 'lire_stock'"));
   assert.match(bloc, /q\.ilike\('origine', origine/); assert.match(bloc, /gte\('date_commande'/); assert.match(bloc, /lte\('date_commande'/);
-  assert.doesNotMatch(bloc.replace(/\/\/.*/g, ''), /created_at/, 'date de prise = date_commande, comme l’appli'); assert.match(bloc, /not\('origine', 'ilike', 'SAV%'\)/);
+  assert.doesNotMatch(bloc.replace(/\/\/.*/g, ''), /created_at/, 'date de prise = date_commande, comme l’appli'); assert.match(bloc, /or\('origine\.is\.null,origine\.not\.ilike\.SAV%'\)/, 'revue #32 : origine vide gardée');
   assert.match(bloc, /select\('id, statut, prix, origine, stpaie, produit'\)/, 'v2.24 : montants = colonnes non nominatives seulement'); assert.match(bloc, /\.range\(de, a\)/, 'par pages');
   assert.doesNotMatch(bloc.replace(/\/\/.*/g, ''), /'(client|tel|email|adresse)'|select\('\*'/, 'aucune donnée client');
 });

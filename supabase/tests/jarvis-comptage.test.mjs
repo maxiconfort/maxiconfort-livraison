@@ -50,15 +50,16 @@ test('v2.24 : chaque statut RÉEL compté sous son nom, plus de case « statut v
 test('v2.24 : montant par statut, ouvertes, paiement, produit ; SAV exclus des sommes, prix absent signalé (A-10)', async () => {
   const { l, appels } = lecteur(JEU);
   const r = await comptageCommandes(l, { pageTaille: 4 });
-  assert.equal(r.montants_complets, true);
+  assert.equal(r.montants_complets, false, '#3010 n’a pas de prix : aucun regroupement qui la contient n’est un total');
   assert.deepEqual(r.montant_par_statut['en-attente'], { montant_eur: 300, commandes_dans_la_somme: 1, sans_prix: 0, sav_exclus: 1 });
   assert.equal(r.montant_par_statut['en-route'].montant_eur, 450.5);
-  assert.deepEqual(r.montant_par_statut[SANS_STATUT], { montant_eur: 40, commandes_dans_la_somme: 1, sans_prix: 1, sav_exclus: 0 });
+  assert.deepEqual(r.montant_par_statut[SANS_STATUT], { incomplet: true, montant_partiel_eur_pas_un_total: 40, commandes_dans_la_somme: 1, sans_prix: 1, sav_exclus: 0 });
   assert.equal(r.montant_par_statut['litige-transport'].montant_eur, 60);
-  assert.equal(r.montant_ouvertes_eur, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 60);
-  assert.equal(r.montant_hors_annulees, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 500 + 40 + 60 + 0);
-  assert.deepEqual(r.par_paiement, { 'Non payé': { nombre: 8, montant_eur: 1360.4 }, 'Payé': { nombre: 1, montant_eur: 500 }, 'Partiel': { nombre: 1, montant_eur: 60 } });
-  assert.deepEqual(r.par_produit, [{ produit: 'Matelas 140x190', nombre: 9, montant_eur: 1920.4 }, { produit: 'Sommier 140x190', nombre: 1, montant_eur: 0 }]);
+  assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montant_ouvertes_incomplet, true); assert.equal(r.montant_ouvertes_partiel_eur_pas_un_total, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 60); assert.equal(r.montant_ouvertes_sans_prix, 1);
+  assert.equal(r.montant_hors_annulees, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 500 + 40 + 60 + 0); assert.equal(r.montant_partiel, true, 'un prix manque : montant hors annulées partiel');
+  assert.deepEqual(r.par_paiement, { 'Non payé': { nombre: 8, incomplet: true, montant_partiel_eur_pas_un_total: 1360.4, sans_prix: 1 }, 'Payé': { nombre: 1, montant_eur: 500 }, 'Partiel': { nombre: 1, montant_eur: 60 } });
+  assert.deepEqual(r.par_produit, [{ produit: 'Matelas 140x190', nombre: 9, montant_eur: 1920.4 }, { produit: 'Sommier 140x190', nombre: 1, incomplet: true, montant_partiel_eur_pas_un_total: 0, sans_prix: 1 }]);
+  assert.match(r.limite_instantane, /sans instantané commun/);
   assert.equal(r.produits_non_affiches, 0);
   // charge : 11 nombres en parallèle + 1 relecture des statuts inconnus + 4 pages (12 lignes / 4, la dernière vide) — jamais une requête par commande
   assert.equal(appels.compter, STATUTS_COMPTES.length + 3); assert.equal(appels.horsListe, 1); assert.equal(appels.page, 4);
@@ -128,8 +129,20 @@ test('v2.24 lister_commandes : date de prise, tri « recentes », marque de list
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
   const bloc = src.slice(src.indexOf("d.action === 'lister_commandes'"), src.indexOf("d.action === 'compter_commandes'"));
   assert.match(bloc, /gte\('date_commande', ddebut\)/); assert.match(bloc, /lte\('date_commande', dfin\)/);
-  assert.match(bloc, /if \(prise\) q = q\.not\('origine', 'ilike', 'SAV%'\)/, 'mêmes SAV exclus que le comptage');
+  assert.match(bloc, /if \(prise\) q = q\.or\('origine\.is\.null,origine\.not\.ilike\.SAV%'\)/, 'mêmes SAV exclus que le comptage, origine vide gardée');
   assert.match(bloc, /!d\.date && !crit && !prise\) q = q\.not\('statut', 'in'/, 'avec une date de prise : toutes les commandes du jour, livrées et annulées comprises');
   assert.match(bloc, /tri === 'recentes' \? q\.order\('date_commande', \{ ascending: false, nullsFirst: false \}\)\.order\('created_at', \{ ascending: false \}\)/);
-  assert.match(bloc, /\.\.\.marqueListe\(totalExact, n, crit \? 'recentes' : tri\)/);
+  assert.match(bloc, /\.\.\.marqueListe\(totalExact, n, tri\)/, 'revue #32 : la marque annonce le tri réellement appliqué');
+});
+
+test('v2.24 (revue #32, points 2 et 4) : tous les prix présents → totaux ; la limite d’instantané est toujours écrite', async () => {
+  const r = await comptageCommandes(lecteur(JEU.map((x) => (x.prix === null ? { ...x, prix: 25 } : x))).l, { pageTaille: 4 });
+  assert.equal(r.montants_complets, true); assert.equal(r.montant_ouvertes_eur, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 25 + 60); assert.equal(r.montant_partiel, false);
+  assert.deepEqual(r.par_paiement['Non payé'], { nombre: 8, montant_eur: 1385.4 });
+  assert.match(r.limite_instantane, /plusieurs requêtes/);
+});
+test('revue #32, point 1 : origine vide gardée avec une date de prise (liste et comptage), SAV seuls exclus', () => {
+  const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /not\('origine', 'ilike', 'SAV%'\)/, 'NOT (NULL ILIKE …) écarte aussi les origines vides');
+  assert.equal(src.split(".or('origine.is.null,origine.not.ilike.SAV%')").length - 1, 2, 'liste et comptage');
 });

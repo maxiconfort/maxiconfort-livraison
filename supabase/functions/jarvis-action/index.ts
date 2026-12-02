@@ -147,14 +147,14 @@ Deno.serve(async (req: Request) => {
       q = q.not('id', 'like', '#TEST%'); // v2.3 : mêmes exclusions que compter_commandes (relecture : sinon 73 ici, 72 là)
       if (ddebut) q = q.gte('date_commande', ddebut);
       if (dfin) q = q.lte('date_commande', dfin);
-      if (prise) q = q.not('origine', 'ilike', 'SAV%');
+      if (prise) q = q.or('origine.is.null,origine.not.ilike.SAV%'); // revue #32 : origine vide gardée (NOT ILIKE seul l'écartait)
       if (d.date) q = q.eq('date_livraison', d.date);
       if ((d as any).sans_date) q = q.or('date_livraison.is.null,date_livraison.eq.'); // v2.6 : sans date (vide ou absente)
       if (d.statut) q = q.eq('statut', d.statut); else if (!d.date && !crit && !prise) q = q.not('statut', 'in', '(' + STATUTS_TERMINES.map((s) => '"' + s + '"').join(',') + ')');
       if (d.livreur) q = q.eq('transporteur', d.livreur);
       for (const f of crit?.filtres || []) q = q.filter(f.colonne, f.operateur, f.valeur);
-      const { data, error, count } = await (crit ? q.order('created_at', { ascending: false })
-        : tri === 'recentes' ? q.order('date_commande', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).order('id', { ascending: false })
+      // revue #32 : le tri annoncé est celui appliqué, critère client compris (« recentes » = date de prise décroissante)
+      const { data, error, count } = await (tri === 'recentes' ? q.order('date_commande', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).order('id', { ascending: false })
         : q.order('date_livraison', { ascending: true, nullsFirst: false }).order('created_at', { ascending: false }));
       if (error) return rep(502, { ok: false, erreur: 'lecture refusée par la base' });
       // v2.2 : rien d'exact pour un NOM → recherche approchée sur les 3 000 commandes les plus récentes (mêmes filtres date / statut /
@@ -180,7 +180,7 @@ Deno.serve(async (req: Request) => {
       // v2.3 (06/11, recette Borhen) : « total » était la longueur de la liste COUPÉE (30 par défaut, 100 au plus) → JARVIS comptait faux.
       const n = (data || []).length; const totalExact = typeof count === 'number' ? count : n;
       return rep(200, { ...base, ...(crit ? { recherche: crit.genre } : {}), ...((d as any).sans_date ? { sans_date: true } : {}), total: totalExact, affichees: n, tronquee: totalExact > n,
-        ...marqueListe(totalExact, n, crit ? 'recentes' : tri), ...(prise ? { cree_debut: ddebut, cree_fin: dfin, sav_exclus: true } : {}),
+        ...marqueListe(totalExact, n, tri), ...(prise ? { cree_debut: ddebut, cree_fin: dfin, sav_exclus: true } : {}),
         commandes: (data || []).map((x: any) => ({ ...apercuCommande(x), date_commande: String(x.date_commande || ''), livreur: String(x.livreur || ''), ...(crit ? { client_initiales: initiales(String(x.client || '')) } : {}) })) });
     }
     if (d.action === 'compter_commandes') {
@@ -194,7 +194,7 @@ Deno.serve(async (req: Request) => {
         if (origine) q = q.ilike('origine', origine.replace(/[%_\\]/g, '\\$&'));
         if ((d as any).cree_debut) q = q.gte('date_commande', String((d as any).cree_debut));
         if ((d as any).cree_fin) q = q.lte('date_commande', String((d as any).cree_fin));
-        if (prise) q = q.not('origine', 'ilike', 'SAV%');
+        if (prise) q = q.or('origine.is.null,origine.not.ilike.SAV%'); // revue #32 : origine vide gardée (NOT ILIKE seul l'écartait)
         return q;
       };
       // v2.24 (audit JARVIS R2, 02/12) : statuts RÉELS sous leur nom, « ouvertes » = ni livrées ni annulées, montant par statut, par paiement
