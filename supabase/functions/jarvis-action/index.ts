@@ -12,6 +12,9 @@
 // v2.13 14/11/2026 : sms_statut (N1, lecture seule) = SMS parti ou non pour une commande : commandes.sms_envoyes + sms_historique (échecs, envois manuels) ; jamais texte, téléphone ni nom
 // v2.11 10/11/2026 : nom complet du client (client_nom) dans chaque commande renvoyée (colonne client lue aussi pour la liste d'un jour) ;
 // v2.3 06/11/2026 : « total » = nombre EXACT compté par la base (plus la longueur de la liste coupée) + action compter_commandes)
+// v2.24 02/12/2026 (audit JARVIS R1 liste + R2) : lister_commandes { cree_debut, cree_fin, tri: recentes | livraison } + marque « liste_coupee » ; compter_commandes :
+//   statuts RÉELS sous leur nom (absent compris, plus de case « statut vide ou ancien »), ouvertes = ni livrées ni annulées, montant par statut,
+//   par statut de paiement et par produit, nombre de #TEST exclus rendu à part (logique : comptageCommandes dans _shared)
 // ════════════════════════════════════════════════════════════════════
 // Porte d'entrée RÉSERVÉE À JARVIS (MAXI BRAIN, mini-PC de Borhen). Décision de Borhen du 30/10 : « autorisation totale sur
 // commandes et stock », confirmation vocale en deux temps, graduée par NIVEAU (logique dans _shared/jarvis-action-logique.ts) :
@@ -32,7 +35,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { VERSION, alerteCorrectionStock, apercuCommande, catalogueJarvis, avantLitige, champsAnnulation, champsLitige, champsModification, champsPlanification, champsPrix, construireCommande, construireSav,
-  controlerCommande, controlerDemande, critereClient, origineCanonique, egal, initiales, rechercheApprochee, entreeStock, estimerStock, ficheCommande, lienFacture, coordonneesDepuis, nomConcorde, resumeSuivi, resumeSms, variantesTel, resumeCredits, lignesCommande, produitPrincipalNonVendable, produitNonVendableDeCommande, remiseGlobaleModifiee, mouvementCamion, niveauDe, prochainNumero, telMasque, STATUTS_COMPTES, STATUTS_COMPTES_OUVERTS, STATUTS_TERMINES, type Catalogue, type Demande } from '../_shared/jarvis-action-logique.ts';
+  controlerCommande, controlerDemande, critereClient, comptageCommandes, triListe, marqueListe, type FiltreComptage, origineCanonique, egal, initiales, rechercheApprochee, entreeStock, estimerStock, ficheCommande, lienFacture, coordonneesDepuis, nomConcorde, resumeSuivi, resumeSms, variantesTel, resumeCredits, lignesCommande, produitPrincipalNonVendable, produitNonVendableDeCommande, remiseGlobaleModifiee, mouvementCamion, niveauDe, prochainNumero, telMasque, STATUTS_TERMINES, type Catalogue, type Demande } from '../_shared/jarvis-action-logique.ts';
 import { lireCompteSmsOVH } from '../_shared/ovh-sms.ts';
 import { nomNormalise } from '../_shared/produits-vendables.ts';
 import { envoyerAvecReservation, echecCertain, phraseIndetermine } from '../_shared/sms-prevenir.ts';
@@ -136,14 +139,23 @@ Deno.serve(async (req: Request) => {
     if (d.action === 'lister_commandes') {
       // v2.1 (04/11) : recherche par client (nom / téléphone / e-mail) — toutes commandes, les plus récentes d'abord ; nom complet (client_nom, v2.11), jamais téléphone, e-mail ni adresse.
       const crit = d.client !== undefined ? critereClient(d.client) : null;
-      let q = sb.from('commandes').select('id, produit, statut, transporteur, date_livraison, adresse, tracking_transporteur, livreur, created_at, client', { count: 'exact' }).limit(d.limite || 30);
+      // v2.24 (audit JARVIS R1, partie liste) : + date de PRISE (cree_debut / cree_fin sur date_commande, SAV exclus comme compter_commandes)
+      // et tri « recentes » (date de prise la plus récente d'abord) ; la réponse dit si la liste est coupée et ce qu'on peut en conclure.
+      const ddebut = (d as any).cree_debut ? String((d as any).cree_debut) : null, dfin = (d as any).cree_fin ? String((d as any).cree_fin) : null;
+      const prise = !!(ddebut || dfin); const tri = triListe({ ...(d as any), client: d.client });
+      let q = sb.from('commandes').select('id, produit, statut, transporteur, date_livraison, adresse, tracking_transporteur, livreur, created_at, client, date_commande', { count: 'exact' }).limit(d.limite || 30);
       q = q.not('id', 'like', '#TEST%'); // v2.3 : mêmes exclusions que compter_commandes (relecture : sinon 73 ici, 72 là)
+      if (ddebut) q = q.gte('date_commande', ddebut);
+      if (dfin) q = q.lte('date_commande', dfin);
+      if (prise) q = q.not('origine', 'ilike', 'SAV%');
       if (d.date) q = q.eq('date_livraison', d.date);
       if ((d as any).sans_date) q = q.or('date_livraison.is.null,date_livraison.eq.'); // v2.6 : sans date (vide ou absente)
-      if (d.statut) q = q.eq('statut', d.statut); else if (!d.date && !crit) q = q.not('statut', 'in', '(' + STATUTS_TERMINES.map((s) => '"' + s + '"').join(',') + ')');
+      if (d.statut) q = q.eq('statut', d.statut); else if (!d.date && !crit && !prise) q = q.not('statut', 'in', '(' + STATUTS_TERMINES.map((s) => '"' + s + '"').join(',') + ')');
       if (d.livreur) q = q.eq('transporteur', d.livreur);
       for (const f of crit?.filtres || []) q = q.filter(f.colonne, f.operateur, f.valeur);
-      const { data, error, count } = await (crit ? q.order('created_at', { ascending: false }) : q.order('date_livraison', { ascending: true, nullsFirst: false }).order('created_at', { ascending: false }));
+      const { data, error, count } = await (crit ? q.order('created_at', { ascending: false })
+        : tri === 'recentes' ? q.order('date_commande', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).order('id', { ascending: false })
+        : q.order('date_livraison', { ascending: true, nullsFirst: false }).order('created_at', { ascending: false }));
       if (error) return rep(502, { ok: false, erreur: 'lecture refusée par la base' });
       // v2.2 : rien d'exact pour un NOM → recherche approchée sur les 3 000 commandes les plus récentes (mêmes filtres date / statut /
       // livreur), réponse marquée « approchee » avec un score par ligne ; nom complet (client_nom, v2.11), jamais téléphone, e-mail ni adresse.
@@ -168,7 +180,8 @@ Deno.serve(async (req: Request) => {
       // v2.3 (06/11, recette Borhen) : « total » était la longueur de la liste COUPÉE (30 par défaut, 100 au plus) → JARVIS comptait faux.
       const n = (data || []).length; const totalExact = typeof count === 'number' ? count : n;
       return rep(200, { ...base, ...(crit ? { recherche: crit.genre } : {}), ...((d as any).sans_date ? { sans_date: true } : {}), total: totalExact, affichees: n, tronquee: totalExact > n,
-        commandes: (data || []).map((x: any) => ({ ...apercuCommande(x), livreur: String(x.livreur || ''), ...(crit ? { client_initiales: initiales(String(x.client || '')) } : {}) })) });
+        ...marqueListe(totalExact, n, crit ? 'recentes' : tri), ...(prise ? { cree_debut: ddebut, cree_fin: dfin, sav_exclus: true } : {}),
+        commandes: (data || []).map((x: any) => ({ ...apercuCommande(x), date_commande: String(x.date_commande || ''), livreur: String(x.livreur || ''), ...(crit ? { client_initiales: initiales(String(x.client || '')) } : {}) })) });
     }
     if (d.action === 'compter_commandes') {
       // v2.3 (06/11) : un comptage exact par statut, fait par la base (requêtes « head », aucune ligne lue, aucune donnée client).
@@ -184,47 +197,40 @@ Deno.serve(async (req: Request) => {
         if (prise) q = q.not('origine', 'ilike', 'SAV%');
         return q;
       };
-      const compter = async (st: string | null) => {
-        let q = sb.from('commandes').select('id', { count: 'exact', head: true }).not('id', 'like', '#TEST%');
-        if (st) q = q.eq('statut', st);
+      // v2.24 (audit JARVIS R2, 02/12) : statuts RÉELS sous leur nom, « ouvertes » = ni livrées ni annulées, montant par statut, par paiement
+      // et par produit — logique testée dans _shared (comptageCommandes). Nombres : requêtes « head » (aucune ligne) ; montants : colonnes
+      // non nominatives lues par pages de 1 000 (jamais une requête par commande). Aucune donnée client.
+      const filtres = (q: any) => {
         if (d.livreur) q = q.eq('transporteur', d.livreur);
         if (d.date) q = q.eq('date_livraison', d.date);
         if ((d as any).date_debut) q = q.gte('date_livraison', (d as any).date_debut);
         if ((d as any).date_fin) q = q.lte('date_livraison', (d as any).date_fin);
         if ((d as any).sans_date) q = q.or('date_livraison.is.null,date_livraison.eq.'); // v2.6
-        q = filtresPrise(q);
-        const { count, error } = await q; return error || typeof count !== 'number' ? null : count;
+        return filtresPrise(q);
       };
-      const statuts = STATUTS_COMPTES; // v2.17 : tous les statuts réels (en-route et arrivé compris)
-      const nombres = await Promise.all([...statuts.map((st) => compter(st)), compter(null)]); // en parallèle ; le dernier = toutes
-      if (nombres.some((n) => n === null)) return rep(502, { ok: false, erreur: 'comptage refusé par la base' });
-      const par_statut: Record<string, number> = {}; statuts.forEach((st, i) => { par_statut[st] = nombres[i] as number; });
-      const toutes = nombres[statuts.length] as number; const connus = statuts.reduce((a, st) => a + par_statut[st], 0);
-      if (toutes > connus) par_statut['autre (statut vide ou ancien)'] = toutes - connus; // aucune contrainte en base sur statut
-      const ouvertes = STATUTS_COMPTES_OUVERTS.reduce((a, st) => a + par_statut[st], 0);
-      // v2.4 : avec une origine ou une période de prise de commande, MONTANT des commandes non annulées (colonne prix seule,
-      // aucune donnée client) — par tranches de 1 000 (limite Supabase), 5 000 commandes au plus, sinon « montant_partiel ».
-      let montant: number | null = null; let montant_partiel = false;
-      if (origine || prise) {
-        montant = 0;
-        for (let de = 0; de < 5000; de += 1000) {
-          let q = sb.from('commandes').select('prix').not('id', 'like', '#TEST%').or('statut.is.null,statut.neq.annulé');
-          if (d.livreur) q = q.eq('transporteur', d.livreur);
-          if (d.date) q = q.eq('date_livraison', d.date);
-          if ((d as any).date_debut) q = q.gte('date_livraison', (d as any).date_debut);
-          if ((d as any).date_fin) q = q.lte('date_livraison', (d as any).date_fin);
-          if ((d as any).sans_date) q = q.or('date_livraison.is.null,date_livraison.eq.'); // v2.6 (relecture, majeur) : deux or() = ET
-          const { data, error } = await filtresPrise(q).order('id', { ascending: true }).range(de, de + 999);
-          if (error) return rep(502, { ok: false, erreur: 'lecture des montants refusée par la base' });
-          for (const r of (data as any[]) || []) montant += Number(r.prix) || 0;
-          if (!data || data.length < 1000) break;
-          if (de + 1000 >= 5000) montant_partiel = true;
-        }
-        montant = Math.round(montant * 100) / 100;
-      }
+      const liste = (st: string[]) => '(' + st.map((x) => '"' + x + '"').join(',') + ')';
+      const r = await comptageCommandes({
+        compter: async (f: FiltreComptage) => {
+          let q = sb.from('commandes').select('id', { count: 'exact', head: true });
+          q = f.test ? q.like('id', '#TEST%') : q.not('id', 'like', '#TEST%');
+          if (f.statut) q = q.eq('statut', f.statut);
+          if (f.sansStatut) q = q.or('statut.is.null,statut.eq.');
+          const { count, error } = await filtres(q); return error || typeof count !== 'number' ? null : count;
+        },
+        statutsHorsListe: async (st) => {
+          const { data, error } = await filtres(sb.from('commandes').select('statut').not('id', 'like', '#TEST%').not('statut', 'in', liste(st)).neq('statut', '')).limit(1000);
+          return error ? null : ((data as any[]) || []).map((x) => String(x.statut ?? ''));
+        },
+        page: async (de, a) => {
+          const { data, error } = await filtres(sb.from('commandes').select('id, statut, prix, origine, stpaie, produit').not('id', 'like', '#TEST%')).order('id', { ascending: true }).range(de, a);
+          return error ? null : ((data as any[]) || []);
+        },
+      });
+      if ('erreur' in r) return rep(502, { ok: false, erreur: r.erreur });
+      const { montant_hors_annulees, montant_partiel, ...comptage } = r;
       return rep(200, { ...base, exact: true, filtres: { livreur: d.livreur || null, date: d.date || null, date_debut: (d as any).date_debut || null, date_fin: (d as any).date_fin || null, sans_date: !!(d as any).sans_date,
         origine, cree_debut: (d as any).cree_debut || null, cree_fin: (d as any).cree_fin || null },
-        par_statut, ouvertes, total: toutes, ...(montant !== null ? { montant_hors_annulees: montant, montant_partiel } : {}) });
+        ...comptage, ...(origine || prise ? { montant_hors_annulees, montant_partiel } : {}) });
     }
     if (d.action === 'lire_stock') {
       const cat = await catalogue(); if (!cat) return catalogueIllisible(); const voulu = d.produit ? String(d.produit).toLowerCase() : '';

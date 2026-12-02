@@ -67,7 +67,9 @@ export const STATUTS_TERMINES = ['livré', 'annulé'];
 /** v2.17 : statuts RÉELS d'une commande de l'appli (en-attente, en-route, arrivé, reporté, livré, annulé ; « en-cours » = statut de tournée,
  *  gardé par prudence s'il existe en base). Sert au COMPTAGE et aux FILTRES DE LECTURE seulement. `changer_statut` reste sur STATUTS_OUVERTS
  *  (jamais en-route ni arrivé depuis JARVIS). */
-export const STATUTS_COMPTES_OUVERTS = ['en-attente', 'en-route', 'arrivé', 'reporté', 'en-cours'];
+// v2.24 (audit JARVIS R2, 02/12/2026) : + « absent » (posé par le livreur sur l'arrêt de sa tournée) — des commandes de la base le portent
+//   et tombaient dans « autre (statut vide ou ancien) » alors qu'aucune n'a un statut vide (anomalie A-04).
+export const STATUTS_COMPTES_OUVERTS = ['en-attente', 'en-route', 'arrivé', 'absent', 'reporté', 'en-cours'];
 export const STATUTS_COMPTES = [...STATUTS_COMPTES_OUVERTS, ...STATUTS_TERMINES];
 export const LIVREURS = ['RANOU', 'GLS', 'KUNHGE ET NAGEL'];
 export const ORIGINES = ['Téléphone', 'Leboncoin', 'Mail', 'Boutique', 'Site Maxiconfort', 'Autre'];
@@ -163,6 +165,10 @@ export function controlerDemande(d: Demande, maintenant = Date.now()): string | 
       if (d.client !== undefined && (typeof d.client !== 'string' || !critereClient(d.client))) return 'client : nom (2 lettres au moins), téléphone (6 chiffres au moins) ou e-mail';
       if ((d as any).sans_date !== undefined && (d as any).sans_date !== true) return 'sans_date : true seulement';
       if ((d as any).sans_date && d.date !== undefined) return 'sans_date OU date, pas les deux';
+      // v2.24 (audit JARVIS R1, partie liste) : date de PRISE de commande (date_commande, comme compter_commandes) et ordre « plus récentes d'abord »
+      for (const k of ['cree_debut', 'cree_fin']) if ((d as any)[k] !== undefined && !dateValide(String((d as any)[k]))) return k + ' invalide (AAAA-MM-JJ)';
+      if ((d as any).cree_debut && (d as any).cree_fin && String((d as any).cree_debut) > String((d as any).cree_fin)) return 'période de prise de commande inversée';
+      if ((d as any).tri !== undefined && !TRIS_LISTE.includes(String((d as any).tri))) return 'tri : recentes ou livraison';
       break;
     case 'compter_commandes': // v2.3 (06/11) : comptage EXACT par statut, fait par la base (jamais une liste coupée)
       for (const k of ['date', 'date_debut', 'date_fin']) if ((d as any)[k] !== undefined && !dateValide(String((d as any)[k]))) return k + ' invalide (AAAA-MM-JJ)';
@@ -850,4 +856,113 @@ export function resumeCredits(brut: { http?: number | null; data?: unknown; serv
   if (credits === 0) return { etat: 'zero', credits, ...compte, seuil: s, message: 'plus aucun crédit SMS : les SMS clients ne partent plus — ' + recharge };
   if (credits < s) return { etat: 'bas', credits, ...compte, seuil: s, message: 'crédits SMS bas (' + credits + ', seuil ' + s + ') — ' + recharge };
   return { etat: 'ok', credits, ...compte, seuil: s, message: credits + ' crédits SMS restants (seuil d’alerte ' + s + ')' };
+}
+
+// ════════════════════════════════════════════════════════════════════
+// v2.24 (audit JARVIS, lot R2, 02/12/2026) : compter_commandes par statut RÉEL, « ouvertes », montants (anomalies A-04, A-08, A-10)
+// ════════════════════════════════════════════════════════════════════
+// Mesure du 02/12 à 17h21 : JARVIS disait 121 commandes à livrer, la base en avait 154 ni livrées ni annulées ; « 30 au statut vide ou
+// ancien » était faux (en-route, arrivé, absent rangés dans une case fourre-tout) ; aucun montant par statut.
+// Règles :
+//  1. Chaque NOMBRE vient de la base (requête « head » : un nombre, aucune ligne). Un statut absent de la liste connue n'est plus rangé
+//     dans une case fourre-tout : on relit la SEULE colonne statut de ces commandes (normalement aucune) et on les compte sous leur nom.
+//     Les commandes sans statut (vide ou absent) ont leur propre case, comptée par la base.
+//  2. « ouvertes » = total − livré − annulé (tout ce qui n'est ni livré ni annulé, quel que soit le statut).
+//  3. MONTANTS : la base ne sait pas additionner sans nouvelle fonction SQL (pas de migration ici) ; on lit donc les colonnes
+//     id, statut, prix, origine, stpaie, produit (aucune donnée client) par PAGES de 1 000 lignes (jamais une requête par commande),
+//     5 000 au plus. Un montant n'est donné comme total que si les lignes lues pour ce statut sont exactement aussi nombreuses que le
+//     nombre compté par la base ; sinon il est rendu « incomplet », jamais présenté comme un total.
+//  4. Les SAV (origine « SAV… » ou numéro #SAV…) ne sont pas des ventes : comptés dans les nombres, exclus des sommes (comme l'appli).
+//  5. Les commandes de test (#TEST…) sont exclues de tout et leur nombre est rendu (explication possible de l'écart A-08).
+export const SANS_STATUT = 'sans statut (vide)';
+export const ECART_LECTURE = 'statut non relu (écart de lecture)';
+export type FiltreComptage = { statut?: string; sansStatut?: true; test?: true };
+export type LecteurComptage = {
+  /** Nombre exact (requête « head ») avec les filtres de la demande ; `test` = les #TEST seulement. null = refus de la base. */
+  compter: (f: FiltreComptage) => Promise<number | null>;
+  /** Colonne statut seule des commandes dont le statut n'est ni vide ni dans `liste` (1 000 au plus). null = refus. */
+  statutsHorsListe: (liste: string[]) => Promise<string[] | null>;
+  /** Lignes [de, a] (ordre id) : id, statut, prix, origine, stpaie, produit. null = refus. */
+  page: (de: number, a: number) => Promise<Record<string, unknown>[] | null>;
+};
+const arrondi = (x: number) => Math.round(x * 100) / 100;
+const estSav = (r: Record<string, unknown>) => /^SAV/i.test(String(r.origine ?? '').trim()) || /^#SAV/i.test(String(r.id ?? ''));
+const cleStatut = (s: unknown) => { const t = String(s ?? '').trim(); return t ? t : SANS_STATUT; };
+const prixLu = (v: unknown) => { if (v === null || v === undefined || String(v).trim() === '') return NaN; const n = Number(v); return Number.isFinite(n) ? n : NaN; };
+
+export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: number; lignesMax?: number } = {}) {
+  const taille = opt.pageTaille ?? 1000, max = opt.lignesMax ?? 5000;
+  const statuts = STATUTS_COMPTES;
+  const n = await Promise.all([...statuts.map((st) => l.compter({ statut: st })), l.compter({}), l.compter({ sansStatut: true }), l.compter({ test: true })]);
+  if (n.some((x) => typeof x !== 'number')) return { erreur: 'comptage refusé par la base' } as const;
+  const par_statut: Record<string, number> = {}; statuts.forEach((st, i) => { par_statut[st] = n[i] as number; });
+  const total = n[statuts.length] as number, sansStatut = n[statuts.length + 1] as number, test = n[statuts.length + 2] as number;
+  if (sansStatut > 0) par_statut[SANS_STATUT] = sansStatut;
+  let reste = total - statuts.reduce((a, st) => a + par_statut[st], 0) - sansStatut;
+  let ecart_lecture = reste < 0; // une commande a changé entre deux comptages : signalé, jamais caché
+  if (reste > 0) {
+    const noms = await l.statutsHorsListe(statuts);
+    for (const s of noms || []) { const k = texte(s, 40); if (!k || statuts.includes(k)) continue; par_statut[k] = (par_statut[k] || 0) + 1; reste--; }
+    if (reste > 0) { par_statut[ECART_LECTURE] = reste; ecart_lecture = true; }
+    if (reste < 0) ecart_lecture = true;
+  }
+  const ouvertes = total - par_statut['livré'] - par_statut['annulé'];
+
+  // Montants : lecture par pages de colonnes non nominatives (jamais une requête par commande)
+  const lignes: Record<string, unknown>[] = []; let lu = true, finVue = false;
+  for (let de = 0; de < max; de += taille) {
+    const p = await l.page(de, de + taille - 1);
+    if (!p) { lu = false; break; }
+    lignes.push(...p); if (p.length < taille) { finVue = true; break; }
+  }
+  const lectureComplete = lu && finVue;
+  const groupes: Record<string, Record<string, unknown>[]> = {};
+  for (const r of lignes) (groupes[cleStatut(r.statut)] ||= []).push(r);
+  const somme = (rs: Record<string, unknown>[]) => {
+    const ventes = rs.filter((r) => !estSav(r)); const prix = ventes.map((r) => prixLu(r.prix)); const connus = prix.filter(Number.isFinite);
+    return { montant: arrondi(connus.reduce((a, b) => a + b, 0)), dans_la_somme: connus.length, sans_prix: prix.length - connus.length, sav_exclus: rs.length - ventes.length };
+  };
+  const montant_par_statut: Record<string, Record<string, unknown>> = {}; const completStatut: Record<string, boolean> = {};
+  for (const st of Object.keys(par_statut)) {
+    if (st === ECART_LECTURE) continue;
+    const rs = groupes[st] || []; const s = somme(rs); const complet = lectureComplete && rs.length === par_statut[st]; completStatut[st] = complet;
+    if (!par_statut[st] && complet) continue; // aucune commande à ce statut : rien à dire
+    montant_par_statut[st] = { ...(complet ? { montant_eur: s.montant } : { incomplet: true, montant_partiel_eur_pas_un_total: s.montant }), commandes_dans_la_somme: s.dans_la_somme, sans_prix: s.sans_prix, sav_exclus: s.sav_exclus };
+  }
+  const ouvertesCles = Object.keys(par_statut).filter((st) => !STATUTS_TERMINES.includes(st) && par_statut[st] > 0);
+  const ouvertesCompletes = !ecart_lecture && ouvertesCles.every((st) => completStatut[st]);
+  const so = somme(ouvertesCles.flatMap((st) => groupes[st] || []));
+  const toutLu = lectureComplete && !ecart_lecture && lignes.length === total;
+  const ventes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
+  const regrouper = (cle: (r: Record<string, unknown>) => string) => {
+    const g: Record<string, { nombre: number; montant_eur: number }> = {};
+    for (const r of ventes) { const k = cle(r); const x = (g[k] ||= { nombre: 0, montant_eur: 0 }); x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant_eur = arrondi(x.montant_eur + p); }
+    return g;
+  };
+  const produits = Object.entries(regrouper((r) => texte(r.produit, 80) || '(sans produit)')).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant_eur - a[1].montant_eur || (a[0] < b[0] ? -1 : 1));
+  // montant hors annulées (v2.4, gardé) : lignes non annulées lues, SAV compris (le filtre de prise de commande les exclut déjà, comme avant)
+  const horsAnnulees = arrondi(lignes.filter((r) => cleStatut(r.statut) !== 'annulé').map((r) => prixLu(r.prix)).filter(Number.isFinite).reduce((a, b) => a + b, 0));
+  return {
+    statuts_reels: true, par_statut, ouvertes, total, commandes_test_exclues: test, ...(ecart_lecture ? { ecart_lecture: true } : {}),
+    montant_par_statut, montants_complets: toutLu,
+    ...(ouvertesCompletes ? { montant_ouvertes_eur: so.montant } : { montant_ouvertes_incomplet: true, montant_ouvertes_partiel_eur_pas_un_total: so.montant }),
+    ...(toutLu ? { par_paiement: regrouper((r) => texte(r.stpaie, 30) || 'non renseigné'), par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...x })), produits_non_affiches: Math.max(0, produits.length - 15) } : {}),
+    montant_hors_annulees: horsAnnulees, montant_partiel: !toutLu,
+    regle: 'nombres comptés par la base ; ouvertes = ni livrées ni annulées ; montants en euros (colonne prix), SAV exclus des sommes par statut, #TEST exclus de tout ; « incomplet » = jamais un total ; par_paiement et par_produit = commandes non annulées hors SAV, statut de paiement tel qu’enregistré (pas le reste dû exact)',
+  };
+}
+
+// v2.24 (audit JARVIS, lot R1 partie liste) : ordre de lister_commandes. « recentes » = date de PRISE (date_commande) la plus récente d'abord,
+// puis création ; par défaut, avec cree_debut / cree_fin, l'ordre est « recentes » ; sinon date de livraison (comportement d'avant).
+export const TRIS_LISTE = ['recentes', 'livraison'];
+export function triListe(d: { tri?: string; cree_debut?: string; cree_fin?: string; client?: string }): 'recentes' | 'livraison' {
+  if (d.tri === 'recentes' || d.tri === 'livraison') return d.tri;
+  return d.cree_debut || d.cree_fin || d.client !== undefined ? 'recentes' : 'livraison';
+}
+/** Marque d'une liste COUPÉE : ce qu'elle permet de dire, et ce qu'elle ne permet pas. */
+export function marqueListe(total: number, affichees: number, tri: 'recentes' | 'livraison') {
+  const coupee = total > affichees;
+  return { tri, liste_coupee: coupee, ...(coupee ? { avertissement: tri === 'recentes'
+    ? `liste coupée : ${affichees} sur ${total}, les plus récentes (date de prise) d'abord ; les ${total - affichees} autres ne sont pas affichées`
+    : `liste coupée : ${affichees} sur ${total}, triée par date de LIVRAISON ; elle ne dit RIEN des commandes les plus récentes ni des derniers numéros (demander tri « recentes »)` } : {}) };
 }
