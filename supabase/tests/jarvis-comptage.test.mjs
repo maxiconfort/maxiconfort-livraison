@@ -154,3 +154,28 @@ test('revue #572 (e7a680b, point 1, aligné) : lecture des montants coupée = ja
   const ok = await comptageCommandes(lecteur(seulementTerminees).l);
   assert.equal(ok.montant_ouvertes_eur, 0, 'lecture complète : 0 € est un vrai total');
 });
+
+test('revue #32 (42274989, point 1) : statut fait d’espaces = sans statut ; statut connu entouré d’espaces = compté sous sa forme réelle, jamais un écart', async () => {
+  const jeu = [c('#6001', '   ', 10), c('#6002', ' en-attente', 20), c('#6003', 'en-attente', 30), c('#6004', null, 40)];
+  const r = await comptageCommandes(lecteur(jeu).l);
+  assert.equal(r.ecart_lecture, undefined); assert.equal(ECART_LECTURE in r.par_statut, false);
+  assert.equal(r.par_statut[SANS_STATUT], 2, 'null et espaces'); assert.equal(r.par_statut[' en-attente'], 1); assert.equal(r.par_statut['en-attente'], 1);
+  assert.equal(Object.values(r.par_statut).reduce((a, b) => a + b, 0), r.total);
+  assert.equal(r.montant_par_statut[SANS_STATUT].montant_eur, 50); assert.equal(r.montant_par_statut[' en-attente'].montant_eur, 20); assert.equal(r.montant_par_statut['en-attente'].montant_eur, 30);
+  assert.equal(r.montants_complets, true);
+});
+test('revue #32 (42274989, point 2) : écart de lecture ailleurs = aucun montant présenté comme total, même pour un statut dont le nombre coïncide', async () => {
+  const l = lecteur(JEU.map((x) => (x.prix === null ? { ...x, prix: 25 } : x)), { refuser: 'horsListe' }).l;
+  const r = await comptageCommandes(l, { pageTaille: 4 });
+  assert.equal(r.ecart_lecture, true);
+  for (const [st, g] of Object.entries(r.montant_par_statut)) assert.equal(g.montant_eur, undefined, st);
+  assert.equal(r.montant_par_statut['livré'].incomplet, true);
+  assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montants_complets, false); assert.equal(r.montant_partiel, true);
+});
+test('revue #32 (42274989, point 3) : SAV reconnu par l’origine OU le numéro, la même règle dans les sommes et dans les filtres de la base', async () => {
+  const jeu = [c('#SAV0000009', 'en-attente', 50, { origine: 'LeBonCoin' }), c('#sav0000010', 'en-attente', 60, { origine: null }), c('#6010', 'en-attente', 70, { origine: 'sav - reprise' })];
+  const r = await comptageCommandes(lecteur(jeu).l);
+  assert.equal(r.montant_par_statut['en-attente'].sav_exclus, 3); assert.equal(r.montant_par_statut['en-attente'].montant_eur, 0);
+  const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
+  assert.equal(src.split(".not('id', 'ilike', '#SAV%')").length - 1, 2, 'liste et comptage par date de prise : numéro #SAV exclu aussi');
+});

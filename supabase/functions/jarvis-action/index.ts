@@ -147,7 +147,7 @@ Deno.serve(async (req: Request) => {
       q = q.not('id', 'like', '#TEST%'); // v2.3 : mêmes exclusions que compter_commandes (relecture : sinon 73 ici, 72 là)
       if (ddebut) q = q.gte('date_commande', ddebut);
       if (dfin) q = q.lte('date_commande', dfin);
-      if (prise) q = q.or('origine.is.null,origine.not.ilike.SAV%'); // revue #32 : origine vide gardée (NOT ILIKE seul l'écartait)
+      if (prise) q = q.or('origine.is.null,origine.not.ilike.SAV%').not('id', 'ilike', '#SAV%'); // revue #32 : origine vide gardée ; SAV par origine OU numéro
       if (d.date) q = q.eq('date_livraison', d.date);
       if ((d as any).sans_date) q = q.or('date_livraison.is.null,date_livraison.eq.'); // v2.6 : sans date (vide ou absente)
       if (d.statut) q = q.eq('statut', d.statut); else if (!d.date && !crit && !prise) q = q.not('statut', 'in', '(' + STATUTS_TERMINES.map((s) => '"' + s + '"').join(',') + ')');
@@ -194,7 +194,7 @@ Deno.serve(async (req: Request) => {
         if (origine) q = q.ilike('origine', origine.replace(/[%_\\]/g, '\\$&'));
         if ((d as any).cree_debut) q = q.gte('date_commande', String((d as any).cree_debut));
         if ((d as any).cree_fin) q = q.lte('date_commande', String((d as any).cree_fin));
-        if (prise) q = q.or('origine.is.null,origine.not.ilike.SAV%'); // revue #32 : origine vide gardée (NOT ILIKE seul l'écartait)
+        if (prise) q = q.or('origine.is.null,origine.not.ilike.SAV%').not('id', 'ilike', '#SAV%'); // revue #32 : origine vide gardée ; SAV par origine OU numéro
         return q;
       };
       // v2.24 (audit JARVIS R2, 02/12) : statuts RÉELS sous leur nom, « ouvertes » = ni livrées ni annulées, montant par statut, par paiement

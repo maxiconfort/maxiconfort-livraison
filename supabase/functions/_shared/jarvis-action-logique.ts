@@ -886,8 +886,11 @@ export type LecteurComptage = {
   page: (de: number, a: number) => Promise<Record<string, unknown>[] | null>;
 };
 const arrondi = (x: number) => Math.round(x * 100) / 100;
-const estSav = (r: Record<string, unknown>) => /^SAV/i.test(String(r.origine ?? '').trim()) || /^#SAV/i.test(String(r.id ?? ''));
-const cleStatut = (s: unknown) => { const t = String(s ?? '').trim(); return t ? t : SANS_STATUT; };
+// revue #32 (42274989) : même règle SAV que les filtres de la base (origine ILIKE 'SAV%' OU numéro ILIKE '#SAV%', sans retouche des espaces)
+const estSav = (r: Record<string, unknown>) => /^SAV/i.test(String(r.origine ?? '')) || /^#SAV/i.test(String(r.id ?? ''));
+// revue #32 (42274989) : un statut fait d'espaces = sans statut ; tout autre statut est gardé TEL QUEL (« en-attente » entouré d'espaces
+// n'est pas « en-attente » pour la base) — la même clé sert au comptage relu et au regroupement des lignes
+const cleStatut = (s: unknown) => { const brut = String(s ?? ''); return brut.trim() ? brut.replace(/[\u0000-\u001f]/g, ' ').slice(0, 40) : SANS_STATUT; };
 const prixLu = (v: unknown) => { if (v === null || v === undefined || String(v).trim() === '') return NaN; const n = Number(v); return Number.isFinite(n) ? n : NaN; };
 
 export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: number; lignesMax?: number } = {}) {
@@ -902,7 +905,7 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
   let ecart_lecture = reste < 0; // une commande a changé entre deux comptages : signalé, jamais caché
   if (reste > 0) {
     const noms = await l.statutsHorsListe(statuts);
-    for (const s of noms || []) { const k = texte(s, 40); if (!k || statuts.includes(k)) continue; par_statut[k] = (par_statut[k] || 0) + 1; reste--; }
+    for (const s of noms || []) { const k = cleStatut(s); if (statuts.includes(k)) continue; par_statut[k] = (par_statut[k] || 0) + 1; reste--; }
     if (reste > 0) { par_statut[ECART_LECTURE] = reste; ecart_lecture = true; }
     if (reste < 0) ecart_lecture = true;
   }
@@ -922,11 +925,13 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
     const ventes = rs.filter((r) => !estSav(r)); const prix = ventes.map((r) => prixLu(r.prix)); const connus = prix.filter(Number.isFinite);
     return { montant: arrondi(connus.reduce((a, b) => a + b, 0)), dans_la_somme: connus.length, sans_prix: prix.length - connus.length, sav_exclus: rs.length - ventes.length };
   };
+  const coherent = lectureComplete && !ecart_lecture && lignes.length === total;
   const montant_par_statut: Record<string, Record<string, unknown>> = {}; const completStatut: Record<string, boolean> = {};
   for (const st of Object.keys(par_statut)) {
     if (st === ECART_LECTURE) continue;
     // revue #32 : une commande sans prix exclue de la somme = la somme n'est PAS un total
-    const rs = groupes[st] || []; const s = somme(rs); const complet = lectureComplete && rs.length === par_statut[st] && s.sans_prix === 0; completStatut[st] = complet;
+    // revue #32 (42274989) : un montant n'est un total que si la lecture est cohérente PARTOUT (aucun écart, toutes les lignes lues)
+    const rs = groupes[st] || []; const s = somme(rs); const complet = coherent && rs.length === par_statut[st] && s.sans_prix === 0; completStatut[st] = complet;
     if (!par_statut[st] && complet) continue; // aucune commande à ce statut : rien à dire
     montant_par_statut[st] = { ...(complet ? { montant_eur: s.montant } : { incomplet: true, montant_partiel_eur_pas_un_total: s.montant }), commandes_dans_la_somme: s.dans_la_somme, sans_prix: s.sans_prix, sav_exclus: s.sav_exclus };
   }
@@ -934,7 +939,7 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
   const so = somme(ouvertesCles.flatMap((st) => groupes[st] || []));
   // revue #572 (e7a680b), aligné : une lecture coupée ne donne jamais un total des ouvertes, même sans statut ouvert (every([]) vaut vrai)
   const ouvertesCompletes = lectureComplete && !ecart_lecture && ouvertesCles.every((st) => completStatut[st]) && so.sans_prix === 0;
-  const toutLu = lectureComplete && !ecart_lecture && lignes.length === total;
+  const toutLu = coherent;
   const ventes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
   // revue #32 : chaque regroupement dit s'il lui manque des prix ; alors son montant n'est pas un total
   const regrouper = (cle: (r: Record<string, unknown>) => string) => {
