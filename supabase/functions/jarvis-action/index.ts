@@ -161,7 +161,7 @@ Deno.serve(async (req: Request) => {
       // livreur), réponse marquée « approchee » avec un score par ligne ; nom complet (client_nom, v2.11), jamais téléphone, e-mail ni adresse.
       if (crit && crit.genre === 'nom' && !(data || []).length) {
         // Relecture v2.2 (MAJEUR 1) : Supabase rend au plus 1 000 lignes par requête → 3 tranches de 1 000, comme klaviyo-exclusion.
-        const tous: any[] = [];
+        const tous: any[] = []; let parcoursCoupe = true; // vrai tant que la dernière tranche lue était pleine (d'autres commandes, non parcourues)
         for (let de = 0; de < 3000; de += 1000) {
           // revue native #32 (717dedaf) : mêmes filtres que la liste exacte — #TEST, date de prise, SAV par origine OU numéro
           let q2 = sb.from('commandes').select('id, produit, statut, transporteur, date_livraison, adresse, tracking_transporteur, livreur, created_at, client, date_commande').not('client', 'is', null).not('id', 'like', '#TEST%');
@@ -174,11 +174,15 @@ Deno.serve(async (req: Request) => {
           if (d.livreur) q2 = q2.eq('transporteur', d.livreur);
           const { data: t, error: e2 } = await q2.order('created_at', { ascending: false }).order('id', { ascending: true }).range(de, de + 999); // ordre stable entre tranches
           if (e2) return rep(502, { ok: false, erreur: 'lecture refusée par la base' });
-          tous.push(...(t || [])); if (!t || t.length < 1000) break;
+          tous.push(...(t || [])); if (!t || t.length < 1000) { parcoursCoupe = false; break; }
         }
         const vus = new Set<string>(); const uniques = tous.filter((x) => { const k = String(x.id); if (vus.has(k)) return false; vus.add(k); return true; }); // commande lue deux fois entre deux tranches
-        const proches = rechercheApprochee(String(d.client), uniques, Math.min(d.limite || 10, 10));
-        return rep(200, { ...base, recherche: 'nom', approchee: true, tri: 'score', ...((d as any).sans_date ? { sans_date: true } : {}), ...(prise ? { cree_debut: ddebut, cree_fin: dfin, sav_exclus: true } : {}), total: proches.length, ...(proches.plus ? { plus: true } : {}),
+        const max = Math.min(d.limite || 10, 10);
+        const proches = rechercheApprochee(String(d.client), uniques, max);
+        // revue #32 (d976bbb1, point 2) : jamais de « total » (ce n'est pas le nombre des correspondances) ; limites dites, coupure marquée
+        return rep(200, { ...base, recherche: 'nom', approchee: true, tri: 'score', ...((d as any).sans_date ? { sans_date: true } : {}), ...(prise ? { cree_debut: ddebut, cree_fin: dfin, sav_exclus: true } : {}),
+          affichees: proches.length, ...(proches.plus ? { plus: true } : {}), parcours_coupe: parcoursCoupe, liste_coupee: !!proches.plus || parcoursCoupe,
+          limites: `recherche approchée : au plus ${max} résultats, parmi les 3 000 commandes les plus récentes ; « affichees » n’est pas le total des correspondances`,
           commandes: proches.map((x: any) => ({ ...apercuCommande(x), date_commande: String(x.date_commande || ''), livreur: String(x.livreur || ''), client_initiales: initiales(String(x.client || '')), score: x.score })) });
       }
       // v2.3 (06/11, recette Borhen) : « total » était la longueur de la liste COUPÉE (30 par défaut, 100 au plus) → JARVIS comptait faux.
@@ -234,7 +238,8 @@ Deno.serve(async (req: Request) => {
       });
       if ('erreur' in r) return rep(502, { ok: false, erreur: r.erreur });
       const { montant_hors_annulees, montant_partiel, montant_hors_annulees_etat, ...comptage } = r;
-      return rep(200, { ...base, exact: true, filtres: { livreur: d.livreur || null, date: d.date || null, date_debut: (d as any).date_debut || null, date_fin: (d as any).date_fin || null, sans_date: !!(d as any).sans_date,
+      // revue #32 (d976bbb1, point 1) : plus d'« exact: true » — les nombres viennent de requêtes séparées, sans instantané commun
+      return rep(200, { ...base, limite_nombres: 'nombres comptés par la base en requêtes séparées, sans instantané commun : une commande modifiée pendant le comptage peut décaler un nombre (voir ecart_lecture)', filtres: { livreur: d.livreur || null, date: d.date || null, date_debut: (d as any).date_debut || null, date_fin: (d as any).date_fin || null, sans_date: !!(d as any).sans_date,
         origine, cree_debut: (d as any).cree_debut || null, cree_fin: (d as any).cree_fin || null },
         ...comptage, ...(origine || prise ? { montant_hors_annulees, montant_partiel, montant_hors_annulees_etat } : {}) });
     }

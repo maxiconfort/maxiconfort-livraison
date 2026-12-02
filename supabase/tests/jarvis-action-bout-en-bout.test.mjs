@@ -106,8 +106,36 @@ test('revue native #32 (717dedaf, P2) : la recherche APPROCHÉE applique les mê
     assert.equal(j.approchee, true); assert.deepEqual(j.commandes.map((x) => x.cmd), ['#8002'], 'hors période, SAV (origine ou numéro) et #TEST écartés');
     assert.equal(j.cree_debut, '2026-12-02'); assert.equal(j.cree_fin, '2026-12-02'); assert.equal(j.sav_exclus, true); assert.equal(j.tri, 'score');
     const vide = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny', cree_debut: '2026-12-03', cree_fin: '2026-12-03' })).j;
-    assert.equal(vide.total, 0, 'aucune commande ce jour-là : liste vide, jamais une commande d’un autre jour');
+    assert.equal(vide.commandes.length, 0, 'aucune commande ce jour-là : liste vide, jamais une commande d’un autre jour'); assert.equal(vide.total, undefined);
     const sansPrise = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny' })).j;
     assert.ok(!sansPrise.commandes.some((x) => x.cmd.startsWith('#TEST')), '#TEST écarté aussi sans période (cas voisin)');
+  } finally { globalThis.__FAUSSE_BASE = avant; }
+});
+
+test('revue #32 (d976bbb1, point 1) : compter_commandes n’affirme jamais « exact » ; les nombres disent qu’ils n’ont pas d’instantané commun', async () => {
+  const { http, j } = await appeler({ action: 'compter_commandes' });
+  assert.equal(http, 200); assert.equal(j.exact, undefined, 'aucune affirmation d’exactitude, écart ou pas');
+  assert.match(j.limite_nombres, /requêtes séparées, sans instantané commun/);
+  const avecPrise = (await appeler({ action: 'compter_commandes', cree_debut: '2026-12-02', cree_fin: '2026-12-02' })).j;
+  assert.equal(avecPrise.exact, undefined); assert.match(avecPrise.limite_nombres, /sans instantané commun/);
+});
+
+test('revue #32 (d976bbb1, point 2) : recherche approchée — jamais de « total », limites dites, liste coupée marquée', async () => {
+  const avant = globalThis.__FAUSSE_BASE;
+  try {
+    // 12 noms proches : 10 affichés au plus → coupée
+    globalThis.__FAUSSE_BASE = { commandes: Array.from({ length: 12 }, (_, i) => c('#81' + String(i).padStart(2, '0'), 'en-attente', 10, { client: 'Laurence Rubini' })) };
+    const j = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny' })).j;
+    assert.equal(j.approchee, true); assert.equal(j.total, undefined, 'le nombre affiché n’est pas le total des correspondances');
+    assert.equal(j.affichees, 10); assert.equal(j.liste_coupee, true); assert.equal(j.parcours_coupe, false);
+    assert.match(j.limites, /au plus 10 résultats.*3 000 commandes les plus récentes/);
+    // plus de 3 000 commandes : le parcours s'arrête → coupée même avec un seul résultat
+    globalThis.__FAUSSE_BASE = { commandes: Array.from({ length: 3001 }, (_, i) => c('#9' + String(i).padStart(5, '0'), 'en-attente', 10, { client: i === 0 ? 'Laurence Rubini' : 'Zzz Yyy ' + i })) };
+    const k = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny' })).j;
+    assert.equal(k.approchee, true); assert.equal(k.total, undefined); assert.equal(k.parcours_coupe, true); assert.equal(k.liste_coupee, true);
+    // peu de commandes, peu de résultats : ni coupée ni total
+    globalThis.__FAUSSE_BASE = { commandes: [c('#8201', 'en-attente', 10, { client: 'Laurence Rubini' })] };
+    const m = (await appeler({ action: 'lister_commandes', client: 'Laurence Rubigny' })).j;
+    assert.equal(m.total, undefined); assert.equal(m.affichees, 1); assert.equal(m.liste_coupee, false); assert.equal(m.parcours_coupe, false);
   } finally { globalThis.__FAUSSE_BASE = avant; }
 });
