@@ -945,14 +945,21 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
   for (const st of cles) { if (!(par_statut[st] || 0) && !(groupes[st] || []).length) continue; montant_par_statut[st] = montant(groupes[st] || []); }
   const lignesOuvertes = [...vides, ...[...cles].filter((st) => !STATUTS_TERMINES.includes(st)).flatMap((st) => groupes[st] || [])];
   const ventes = lignes.filter((r) => String(r.statut ?? '') !== 'annulé' && !estSav(r));
-  const regrouper = (cle: (r: Record<string, unknown>) => string) => {
-    const g = dico<{ nombre: number; montant: number; sans_prix: number }>();
-    for (const r of ventes) { const k = cle(r); const x = (g[k] ||= { nombre: 0, montant: 0, sans_prix: 0 }); x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant = arrondi(x.montant + p); else x.sans_prix++; }
-    return g;
+  // revue #32 (92f575a9) : une valeur ABSENTE (null, vide, espaces) est comptée à part (« vide »), jamais sous un nom qu'une valeur
+  // ENREGISTRÉE pourrait porter (« non renseigné », « (sans produit) »)
+  type Groupe = { nombre: number; montant: number; sans_prix: number };
+  const regrouper = (champ: string) => {
+    const g = dico<Groupe>(); let vide: Groupe | null = null;
+    for (const r of ventes) {
+      const v = r[champ]; const x = estVide(v) ? (vide ||= { nombre: 0, montant: 0, sans_prix: 0 }) : (g[String(v)] ||= { nombre: 0, montant: 0, sans_prix: 0 });
+      x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant = arrondi(x.montant + p); else x.sans_prix++;
+    }
+    return { g, vide };
   };
-  const presenter = (x: { nombre: number; montant: number; sans_prix: number }) => ({ nombre: x.nombre, montant_lu_eur: x.montant, etat: etat(x.sans_prix), ...(x.sans_prix ? { sans_prix: x.sans_prix } : {}) });
-  const paiements = dico<Record<string, unknown>>(); for (const [k, x] of Object.entries(regrouper((r) => (String(r.stpaie ?? '').trim() ? String(r.stpaie) : 'non renseigné')))) paiements[k] = presenter(x);
-  const produits = Object.entries(regrouper((r) => (String(r.produit ?? '').trim() ? String(r.produit) : '(sans produit)'))).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant - a[1].montant || (a[0] < b[0] ? -1 : 1));
+  const presenter = (x: Groupe) => ({ nombre: x.nombre, montant_lu_eur: x.montant, etat: etat(x.sans_prix), ...(x.sans_prix ? { sans_prix: x.sans_prix } : {}) });
+  const parPaiement = regrouper('stpaie'), parProduit = regrouper('produit');
+  const paiements = dico<Record<string, unknown>>(); for (const [k, x] of Object.entries(parPaiement.g)) paiements[k] = presenter(x);
+  const produits = Object.entries(parProduit.g).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant - a[1].montant || (a[0] < b[0] ? -1 : 1));
   // revue #32 (136ba303) : montant hors annulées SANS les SAV, quel que soit le filtre
   const horsAnnuleesLignes = lignes.filter((r) => String(r.statut ?? '') !== 'annulé' && !estSav(r));
   const sansPrixHorsAnnulees = horsAnnuleesLignes.filter((r) => !Number.isFinite(prixLu(r.prix))).length;
@@ -964,11 +971,12 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
     montants_etat: etat(sansPrixTout),
     montant_par_statut, ...(sans_statut || vides.length ? { montant_sans_statut: montant(vides) } : {}),
     montant_ouvertes: { montant_lu_eur: so.montant, etat: etat(so.sans_prix), ...(so.sans_prix ? { sans_prix: so.sans_prix } : {}) },
-    ...(coherent ? { par_paiement: paiements, par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...presenter(x) })), produits_non_affiches: Math.max(0, produits.length - 15) } : {}),
+    ...(coherent ? { par_paiement: paiements, par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...presenter(x) })), produits_non_affiches: Math.max(0, produits.length - 15),
+      ...(parPaiement.vide ? { paiement_vide: presenter(parPaiement.vide) } : {}), ...(parProduit.vide ? { produit_vide: presenter(parProduit.vide) } : {}) } : {}),
     // v2.4 (gardé pour les appelants existants) : montant hors annulées, « partiel » dès que la lecture n'est pas cohérente ; lui aussi indicatif
     montant_hors_annulees: horsAnnulees, montant_partiel: !coherent || sansPrixHorsAnnulees > 0, montant_hors_annulees_etat: etat(sansPrixHorsAnnulees),
     limite_instantane: LIMITE_INSTANTANE,
-    regle: 'nombres comptés par la base ; sans_statut = statut vide, à part des statuts nommés ; ouvertes = ni livrées ni annulées ; montants = colonne prix lue à l’instant, SAV exclus des sommes, #TEST exclus de tout ; etat « indicatif » (jamais exact) ou « incomplet » (écart vu : jamais un total) ; par_paiement et par_produit = commandes non annulées hors SAV, statut de paiement tel qu’enregistré (pas le reste dû exact)',
+    regle: 'nombres comptés par la base ; sans_statut = statut vide, à part des statuts nommés ; ouvertes = ni livrées ni annulées ; montants = colonne prix lue à l’instant, SAV exclus des sommes, #TEST exclus de tout ; etat « indicatif » (jamais exact) ou « incomplet » (écart vu : jamais un total) ; par_paiement et par_produit = commandes non annulées hors SAV, valeurs ENREGISTRÉES telles quelles (statut de paiement : pas le reste dû exact) ; paiement_vide et produit_vide = valeur absente, comptée à part',
   };
 }
 

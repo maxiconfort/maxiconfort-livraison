@@ -199,3 +199,15 @@ test('v2.24 lister_commandes : date de prise, tri « recentes », marque de list
   assert.match(bloc, /tri === 'recentes' \? q\.order\('date_commande', \{ ascending: false, nullsFirst: false \}\)\.order\('created_at', \{ ascending: false \}\)/);
   assert.match(bloc, /\.\.\.marqueListe\(totalExact, n, tri\)/, 'la marque annonce le tri réellement appliqué');
 });
+
+test('revue #32 (92f575a9) : paiement ou produit VIDE compté à part, jamais fusionné avec « non renseigné » ou « (sans produit) » enregistrés', async () => {
+  const jeu = [c('#7301', 'en-attente', 10, { stpaie: 'non renseigné', produit: '(sans produit)' }), c('#7302', 'en-attente', 20, { stpaie: null, produit: null }),
+    c('#7303', 'en-attente', 30, { stpaie: '   ', produit: '' }), c('#7304', 'en-attente', null, { stpaie: '', produit: '  ' })];
+  const r = await comptageCommandes(lecteur(jeu).l);
+  assert.deepEqual(plat(r.par_paiement), { 'non renseigné': { nombre: 1, montant_lu_eur: 10, etat: 'indicatif' } }, 'seulement les statuts de paiement ENREGISTRÉS');
+  assert.deepEqual(plat(r.paiement_vide), { nombre: 3, montant_lu_eur: 50, etat: 'incomplet', sans_prix: 1 });
+  assert.deepEqual(r.par_produit, [{ produit: '(sans produit)', nombre: 1, montant_lu_eur: 10, etat: 'indicatif' }]);
+  assert.deepEqual(plat(r.produit_vide), { nombre: 3, montant_lu_eur: 50, etat: 'incomplet', sans_prix: 1 });
+  const sansVide = await comptageCommandes(lecteur([c('#7401', 'en-attente', 10)]).l);
+  assert.equal(sansVide.paiement_vide, undefined); assert.equal(sansVide.produit_vide, undefined);
+});
