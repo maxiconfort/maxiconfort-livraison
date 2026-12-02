@@ -1,10 +1,11 @@
 // Tests de compter_commandes v2.24 et de la marque de liste (audit JARVIS, lots R1 partie liste et R2, 02/12/2026).
 // Jeu de données ENTIÈREMENT FABRIQUÉ (aucune base, aucun réseau) : une commande de chaque statut réel, plus les cas limites.
+// Montants (revues #32 sur c156db24 et #572 sur 82f44ab2) : jamais un total exact — { montant_lu_eur, etat: indicatif | incomplet }.
 // Lancer : node --test supabase/tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { comptageCommandes, controlerDemande, triListe, marqueListe, STATUTS_COMPTES, STATUTS_COMPTES_OUVERTS, SANS_STATUT, ECART_LECTURE } from '../functions/_shared/jarvis-action-logique.ts';
+import { comptageCommandes, controlerDemande, triListe, marqueListe, STATUTS_COMPTES, STATUTS_COMPTES_OUVERTS } from '../functions/_shared/jarvis-action-logique.ts';
 
 const T = Date.parse('2026-12-02T16:21:00Z');
 const c = (id, statut, prix, plus = {}) => ({ id, statut, prix, origine: 'LeBonCoin', stpaie: 'Non payé', produit: 'Matelas 140x190', ...plus });
@@ -15,6 +16,8 @@ const JEU = [
   c('#3009', null, 40), c('#3010', '', null, { produit: 'Sommier 140x190' }), c('#3011', 'litige-transport', 60, { stpaie: 'Partiel' }),
   c('#SAV0001', 'en-attente', 0, { origine: 'SAV - Échange', stpaie: 'Payé' }), c('#TEST01', 'en-attente', 9999),
 ];
+const PRIX_COMPLETS = JEU.map((x) => (x.prix === null ? { ...x, prix: 25 } : x));
+const plat = (o) => JSON.parse(JSON.stringify(o));
 
 /** Faux lecteur : applique les mêmes règles que les requêtes de index.ts, sur un tableau en mémoire. */
 function lecteur(lignes, { refuser = null, pagesMax = Infinity, pageCoupee = false } = {}) {
@@ -31,69 +34,131 @@ function lecteur(lignes, { refuser = null, pagesMax = Infinity, pageCoupee = fal
       const p = triees.slice(de, a + 1); return pageCoupee && p.length > 1 ? p.slice(0, p.length - 1) : p; },
   } };
 }
+/** Aucun champ ne prétend à un total exact. */
+const jamaisExact = (r) => { const t = JSON.stringify(r); assert.doesNotMatch(t, /"montant_eur"|montant_ouvertes_eur|montants_complets/); };
 
-test('v2.24 : chaque statut RÉEL compté sous son nom, plus de case « statut vide ou ancien » (A-04)', async () => {
+test('v2.24 : chaque statut RÉEL compté sous son nom ; statut vide compté à part (A-04)', async () => {
   const { l } = lecteur(JEU);
   const r = await comptageCommandes(l, { pageTaille: 4 });
   assert.equal(r.total, 12, '#TEST exclu');
   for (const st of ['en-attente', 'en-route', 'arrivé', 'absent', 'reporté', 'en-cours', 'livré', 'annulé']) assert.ok(st in r.par_statut, st);
   assert.equal(r.par_statut['en-attente'], 2, 'SAV compté dans le nombre'); assert.equal(r.par_statut.absent, 1); assert.equal(r.par_statut['en-route'], 1);
-  assert.equal(r.par_statut[SANS_STATUT], 2, 'null et vide : leur propre case');
+  assert.equal(r.sans_statut, 2, 'null et vide : à part, jamais sous un nom');
   assert.equal(r.par_statut['litige-transport'], 1, 'statut inconnu : compté sous SON nom');
-  assert.ok(!Object.keys(r.par_statut).some((k) => /vide ou ancien/.test(k)));
-  assert.equal(Object.values(r.par_statut).reduce((a, b) => a + b, 0), r.total, 'la somme des cases = total');
+  assert.ok(!Object.keys(r.par_statut).some((k) => /vide ou ancien|sans statut/.test(k)));
+  assert.equal(Object.values(r.par_statut).reduce((a, b) => a + b, 0) + r.sans_statut, r.total, 'statuts nommés + sans statut = total');
   assert.equal(r.ouvertes, 10, 'ouvertes = total − livré − annulé (12 − 1 − 1)');
-  assert.equal(r.commandes_test_exclues, 1);
-  assert.equal(r.ecart_lecture, undefined);
+  assert.equal(r.commandes_test_exclues, 1); assert.equal(r.ecart_lecture, undefined);
 });
 
-test('v2.24 : montant par statut, ouvertes, paiement, produit ; SAV exclus des sommes, prix absent signalé (A-10)', async () => {
+test('v2.24 : montants LUS, indicatifs (jamais exacts) ; prix absent = incomplet ; SAV exclus des sommes (A-10)', async () => {
   const { l, appels } = lecteur(JEU);
   const r = await comptageCommandes(l, { pageTaille: 4 });
-  assert.equal(r.montants_complets, false, '#3010 n’a pas de prix : aucun regroupement qui la contient n’est un total');
-  assert.deepEqual(r.montant_par_statut['en-attente'], { montant_eur: 300, commandes_dans_la_somme: 1, sans_prix: 0, sav_exclus: 1 });
-  assert.equal(r.montant_par_statut['en-route'].montant_eur, 450.5);
-  assert.deepEqual(r.montant_par_statut[SANS_STATUT], { incomplet: true, montant_partiel_eur_pas_un_total: 40, commandes_dans_la_somme: 1, sans_prix: 1, sav_exclus: 0 });
-  assert.equal(r.montant_par_statut['litige-transport'].montant_eur, 60);
-  assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montant_ouvertes_incomplet, true); assert.equal(r.montant_ouvertes_partiel_eur_pas_un_total, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 60); assert.equal(r.montant_ouvertes_sans_prix, 1);
-  assert.equal(r.montant_hors_annulees, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 500 + 40 + 60 + 0); assert.equal(r.montant_partiel, true, 'un prix manque : montant hors annulées partiel');
-  assert.deepEqual({ ...r.par_paiement }, { 'Non payé': { nombre: 8, incomplet: true, montant_partiel_eur_pas_un_total: 1360.4, sans_prix: 1 }, 'Payé': { nombre: 1, montant_eur: 500 }, 'Partiel': { nombre: 1, montant_eur: 60 } });
-  assert.deepEqual(r.par_produit, [{ produit: 'Matelas 140x190', nombre: 9, montant_eur: 1920.4 }, { produit: 'Sommier 140x190', nombre: 1, incomplet: true, montant_partiel_eur_pas_un_total: 0, sans_prix: 1 }]);
-  assert.match(r.limite_instantane, /sans instantané commun/);
-  assert.equal(r.produits_non_affiches, 0);
-  // charge : 11 nombres en parallèle + 1 relecture des statuts inconnus + 4 pages (12 lignes / 4, la dernière vide) — jamais une requête par commande
+  jamaisExact(r);
+  assert.equal(r.montants_etat, 'incomplet', '#3010 n’a pas de prix');
+  assert.deepEqual(r.montant_par_statut['en-attente'], { montant_lu_eur: 300, etat: 'indicatif', commandes_dans_la_somme: 1, sans_prix: 0, sav_exclus: 1 });
+  assert.equal(r.montant_par_statut['en-route'].montant_lu_eur, 450.5);
+  assert.deepEqual(r.montant_sans_statut, { montant_lu_eur: 40, etat: 'incomplet', commandes_dans_la_somme: 1, sans_prix: 1, sav_exclus: 0 });
+  assert.equal(r.montant_par_statut['litige-transport'].etat, 'indicatif');
+  assert.deepEqual(r.montant_ouvertes, { montant_lu_eur: 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 60, etat: 'incomplet', sans_prix: 1 });
+  assert.equal(r.montant_hors_annulees, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 500 + 40 + 60); assert.equal(r.montant_partiel, true); assert.equal(r.montant_hors_annulees_etat, 'incomplet');
+  assert.deepEqual(plat(r.par_paiement), { 'Non payé': { nombre: 8, montant_lu_eur: 1360.4, etat: 'incomplet', sans_prix: 1 }, 'Payé': { nombre: 1, montant_lu_eur: 500, etat: 'indicatif' }, 'Partiel': { nombre: 1, montant_lu_eur: 60, etat: 'indicatif' } });
+  assert.deepEqual(r.par_produit, [{ produit: 'Matelas 140x190', nombre: 9, montant_lu_eur: 1920.4, etat: 'indicatif' }, { produit: 'Sommier 140x190', nombre: 1, montant_lu_eur: 0, etat: 'incomplet', sans_prix: 1 }]);
+  assert.match(r.limite_instantane, /INDICATIFS, jamais un total exact/); assert.equal(r.produits_non_affiches, 0);
+  // charge : 11 nombres en parallèle + 1 relecture des statuts inconnus + 4 pages — jamais une requête par commande
   assert.equal(appels.compter, STATUTS_COMPTES.length + 3); assert.equal(appels.horsListe, 1); assert.equal(appels.page, 4);
 });
 
-test('v2.24 : chiffres du 02/12 17h21 rejoués (154 ouvertes, pas 121 ; aucun « statut vide »)', async () => {
+test('v2.24 : tous les prix présents et lecture cohérente → tout est « indicatif » (jamais « exact »)', async () => {
+  const r = await comptageCommandes(lecteur(PRIX_COMPLETS).l, { pageTaille: 4 });
+  jamaisExact(r); assert.equal(r.montants_etat, 'indicatif'); assert.equal(r.montant_partiel, false);
+  assert.deepEqual(r.montant_ouvertes, { montant_lu_eur: 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 25 + 60, etat: 'indicatif' });
+  assert.deepEqual(r.par_paiement['Non payé'], { nombre: 8, montant_lu_eur: 1385.4, etat: 'indicatif' });
+  for (const g of Object.values(r.montant_par_statut)) assert.equal(g.etat, 'indicatif');
+});
+
+test('v2.24 : chiffres du 02/12 17h21 rejoués (154 ouvertes, pas 121)', async () => {
   const lignes = []; let n = 1000;
   for (const [st, k] of Object.entries({ 'en-attente': 110, 'en-route': 27, 'reporté': 10, 'absent': 5, 'arrivé': 1, 'en-cours': 1, 'livré': 1022, 'annulé': 143 }))
     for (let i = 0; i < k; i++) lignes.push(c('#' + (n++), st, 100));
   const { l, appels } = lecteur(lignes);
   const r = await comptageCommandes(l);
-  assert.equal(r.total, 1319); assert.equal(r.ouvertes, 154); assert.equal(r.par_statut.absent, 5);
-  assert.equal(SANS_STATUT in r.par_statut, false); assert.equal(appels.horsListe, 0, 'aucun statut inconnu : pas de relecture');
-  assert.equal(r.montant_par_statut['en-attente'].montant_eur, 11000); assert.equal(r.montant_ouvertes_eur, 15400);
+  assert.equal(r.total, 1319); assert.equal(r.ouvertes, 154); assert.equal(r.par_statut.absent, 5); assert.equal(r.sans_statut, 0);
+  assert.equal(appels.horsListe, 0, 'aucun statut inconnu : pas de relecture');
+  assert.equal(r.montant_par_statut['en-attente'].montant_lu_eur, 11000); assert.deepEqual(r.montant_ouvertes, { montant_lu_eur: 15400, etat: 'indicatif' });
   assert.equal(appels.page, 2, '1 319 lignes = 2 pages de 1 000');
 });
 
-test('v2.24 : lecture coupée, page refusée ou écart de nombre = jamais un total', async () => {
-  const coupee = await comptageCommandes(lecteur(JEU, { pagesMax: 1 }).l, { pageTaille: 4 });
-  assert.equal(coupee.montants_complets, false); assert.equal(coupee.montant_partiel, true); assert.equal(coupee.par_paiement, undefined); assert.equal(coupee.par_produit, undefined);
-  assert.equal(coupee.montant_ouvertes_eur, undefined); assert.equal(coupee.montant_ouvertes_incomplet, true);
-  for (const g of Object.values(coupee.montant_par_statut)) { assert.equal(g.montant_eur, undefined); assert.equal(g.incomplet, true); }
-  assert.equal(coupee.total, 12, 'les NOMBRES restent exacts');
-  const limite = await comptageCommandes(lecteur(JEU).l, { pageTaille: 4, lignesMax: 8 });
-  assert.equal(limite.montants_complets, false, 'plafond atteint sans fin vue');
-  // service qui rend moins de lignes que demandé : le contrôle « lignes lues = nombre compté » l'attrape
-  const courte = await comptageCommandes(lecteur(JEU, { pageCoupee: true }).l, { pageTaille: 4 });
-  assert.equal(courte.montants_complets, false);
-  const refus = await comptageCommandes(lecteur(JEU, { refuser: 'page' }).l);
-  assert.equal(refus.montants_complets, false); assert.equal(refus.total, 12);
+test('v2.24 : lecture coupée, page refusée ou écart de nombre = « incomplet » partout', async () => {
+  const tousIncomplets = (r) => { for (const g of Object.values(r.montant_par_statut)) assert.equal(g.etat, 'incomplet'); assert.equal(r.montant_ouvertes.etat, 'incomplet'); assert.equal(r.montants_etat, 'incomplet'); assert.equal(r.montant_partiel, true); assert.equal(r.par_paiement, undefined); jamaisExact(r); };
+  const coupee = await comptageCommandes(lecteur(PRIX_COMPLETS, { pagesMax: 1 }).l, { pageTaille: 4 }); tousIncomplets(coupee); assert.equal(coupee.total, 12, 'les NOMBRES restent exacts');
+  tousIncomplets(await comptageCommandes(lecteur(PRIX_COMPLETS).l, { pageTaille: 4, lignesMax: 8 }));
+  tousIncomplets(await comptageCommandes(lecteur(PRIX_COMPLETS, { pageCoupee: true }).l, { pageTaille: 4 }));
+  const refus = await comptageCommandes(lecteur(PRIX_COMPLETS, { refuser: 'page' }).l); tousIncomplets(refus); assert.equal(refus.total, 12);
   assert.deepEqual(await comptageCommandes(lecteur(JEU, { refuser: 'compter' }).l), { erreur: 'comptage refusé par la base' });
-  // statut inconnu non relu : écart nommé et signalé, jamais un « statut vide »
-  const ecart = await comptageCommandes(lecteur(JEU, { refuser: 'horsListe' }).l, { pageTaille: 4 });
-  assert.equal(ecart.par_statut[ECART_LECTURE], 1); assert.equal(ecart.ecart_lecture, true); assert.equal(ecart.montants_complets, false);
+  // statut inconnu non relu : écart chiffré à part, jamais une case « statut vide »
+  const ecart = await comptageCommandes(lecteur(PRIX_COMPLETS, { refuser: 'horsListe' }).l, { pageTaille: 4 });
+  assert.equal(ecart.statuts_non_relus, 1); assert.equal(ecart.ecart_lecture, true); tousIncomplets(ecart);
+});
+
+test('revue native #32 (c156db24) : un statut changé entre comptage et lecture (même total) = incomplet, jamais 0 € « complet »', async () => {
+  const base = lecteur([c('#9001', 'livré', 100)]).l;
+  const l = { ...base, page: async (de, a) => (de === 0 ? [c('#9001', 'en-attente', 100)] : []) }; // rouverte entre les deux requêtes
+  const r = await comptageCommandes(l);
+  assert.equal(r.par_statut['livré'], 1); assert.equal(r.ouvertes, 0);
+  assert.equal(r.montant_ouvertes.etat, 'incomplet'); assert.equal(r.montants_etat, 'incomplet');
+  assert.equal(r.montant_par_statut['en-attente'].etat, 'incomplet'); assert.equal(r.montant_par_statut['livré'].etat, 'incomplet'); jamaisExact(r);
+});
+
+test('revue #572 (82f44ab2, point 1) : modification concurrente aux nombres inchangés — indétectable, donc toujours « indicatif » et la limite est dite', async () => {
+  const base = lecteur([c('#9101', 'en-attente', 100)]).l;
+  const l = { ...base, page: async (de, a) => (de === 0 ? [c('#9101', 'en-attente', 999)] : []) }; // prix changé pendant la lecture
+  const r = await comptageCommandes(l);
+  assert.equal(r.montant_par_statut['en-attente'].etat, 'indicatif'); assert.match(r.limite_instantane, /LUS À L’INSTANT/); jamaisExact(r);
+});
+
+test('revue #572 (82f44ab2, point 2) : statut écrit « sans statut » ≠ statut vide ; statut d’espaces = vide', async () => {
+  const jeu = [c('#9201', 'sans statut', 10), c('#9202', null, 20), c('#9203', '   ', 30), c('#9204', ' en-attente', 40), c('#9205', 'en-attente', 50)];
+  const r = await comptageCommandes(lecteur(jeu).l);
+  assert.equal(r.par_statut['sans statut'], 1, 'statut littéral, compté sous son nom'); assert.equal(r.sans_statut, 2, 'null et espaces');
+  assert.equal(r.par_statut[' en-attente'], 1); assert.equal(r.par_statut['en-attente'], 1); assert.equal(r.ecart_lecture, undefined);
+  assert.equal(r.montant_par_statut['sans statut'].montant_lu_eur, 10); assert.equal(r.montant_sans_statut.montant_lu_eur, 50);
+  assert.equal(r.montants_etat, 'indicatif');
+});
+
+test('revue #32 (136ba303, point 2) : statuts gardés entiers, « __proto__ » et « constructor » comptés comme les autres', async () => {
+  const long1 = 'x'.repeat(40) + '-un', long2 = 'x'.repeat(40) + '-deux';
+  const jeu = [c('#7101', long1, 1), c('#7102', long2, 2), c('#7103', 'a\nb', 3), c('#7104', 'a b', 4), c('#7105', '__proto__', 5), c('#7106', 'constructor', 6)];
+  const r = await comptageCommandes(lecteur(jeu).l);
+  assert.equal(r.ecart_lecture, undefined);
+  for (const k of [long1, long2, 'a\nb', 'a b', '__proto__', 'constructor']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(r.par_statut, k), JSON.stringify(k)); assert.equal(r.par_statut[k], 1, JSON.stringify(k));
+    assert.ok(Object.prototype.hasOwnProperty.call(r.montant_par_statut, k), 'montant ' + JSON.stringify(k));
+  }
+  assert.equal(r.montant_par_statut['__proto__'].montant_lu_eur, 5); assert.equal(plat(r).par_statut['__proto__'], 1);
+  const p = await comptageCommandes(lecteur([c('#7201', 'en-attente', 7, { produit: '__proto__', stpaie: '__proto__' }), c('#7202', 'en-attente', 8, { produit: 'P'.repeat(90) + '1' }), c('#7203', 'en-attente', 9, { produit: 'P'.repeat(90) + '2' })]).l);
+  assert.equal(p.par_paiement['__proto__'].montant_lu_eur, 7); assert.equal(p.par_produit.length, 3);
+});
+
+test('SAV : reconnu par l’origine OU le numéro, même règle dans les sommes, le montant hors annulées et les filtres de la base', async () => {
+  const r = await comptageCommandes(lecteur([c('#SAV0000009', 'en-attente', 50, { origine: 'LeBonCoin' }), c('#sav0000010', 'en-attente', 60, { origine: null }), c('#6010', 'en-attente', 70, { origine: 'sav - reprise' })]).l);
+  assert.equal(r.montant_par_statut['en-attente'].sav_exclus, 3); assert.equal(r.montant_par_statut['en-attente'].montant_lu_eur, 0);
+  const h = await comptageCommandes(lecteur([c('#7301', 'en-attente', 100), c('#SAV7302', 'livré', 50), c('#7303', 'en-attente', 30, { origine: 'SAV - Reprise' }), c('#7304', 'en-attente', null, { origine: 'SAV - Échange' })]).l);
+  assert.equal(h.montant_hors_annulees, 100); assert.equal(h.montant_partiel, false, 'un SAV sans prix ne rend pas le montant partiel');
+  const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
+  assert.equal(src.split(".not('id', 'ilike', '#SAV%')").length - 1, 3, 'liste, recherche approchée et comptage par date de prise');
+  assert.doesNotMatch(src, /not\('origine', 'ilike', 'SAV%'\)/, 'NOT (NULL ILIKE …) écarte aussi les origines vides');
+  assert.equal(src.split(".or('origine.is.null,origine.not.ilike.SAV%')").length - 1, 3);
+});
+
+test('lecture des montants coupée : le montant des ouvertes est « incomplet », même quand la base n’en compte aucune', async () => {
+  const seulementTerminees = [c('#5001', 'livré', 10), c('#5002', 'annulé', 20)];
+  const r = await comptageCommandes(lecteur(seulementTerminees, { refuser: 'page' }).l);
+  assert.equal(r.ouvertes, 0); assert.deepEqual(r.montant_ouvertes, { montant_lu_eur: 0, etat: 'incomplet' });
+  assert.deepEqual((await comptageCommandes(lecteur(seulementTerminees).l)).montant_ouvertes, { montant_lu_eur: 0, etat: 'indicatif' });
+  const base = lecteur([c('#7001', 'livré', 10)]).l; // une ouverte apparaît à la lecture
+  const v = await comptageCommandes({ ...base, page: async (de, a) => { const p = await base.page(de, a); return de === 0 ? [...p, c('#7002', 'en-attente', 99)] : p; } });
+  assert.equal(v.montant_ouvertes.etat, 'incomplet'); assert.equal(v.montant_partiel, true);
 });
 
 test('v2.24 : réponse sans donnée client (ni nom, téléphone, e-mail, adresse)', async () => {
@@ -132,77 +197,5 @@ test('v2.24 lister_commandes : date de prise, tri « recentes », marque de list
   assert.match(bloc, /if \(prise\) q = q\.or\('origine\.is\.null,origine\.not\.ilike\.SAV%'\)/, 'mêmes SAV exclus que le comptage, origine vide gardée');
   assert.match(bloc, /!d\.date && !crit && !prise\) q = q\.not\('statut', 'in'/, 'avec une date de prise : toutes les commandes du jour, livrées et annulées comprises');
   assert.match(bloc, /tri === 'recentes' \? q\.order\('date_commande', \{ ascending: false, nullsFirst: false \}\)\.order\('created_at', \{ ascending: false \}\)/);
-  assert.match(bloc, /\.\.\.marqueListe\(totalExact, n, tri\)/, 'revue #32 : la marque annonce le tri réellement appliqué');
-});
-
-test('v2.24 (revue #32, points 2 et 4) : tous les prix présents → totaux ; la limite d’instantané est toujours écrite', async () => {
-  const r = await comptageCommandes(lecteur(JEU.map((x) => (x.prix === null ? { ...x, prix: 25 } : x))).l, { pageTaille: 4 });
-  assert.equal(r.montants_complets, true); assert.equal(r.montant_ouvertes_eur, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 25 + 60); assert.equal(r.montant_partiel, false);
-  assert.deepEqual(r.par_paiement['Non payé'], { nombre: 8, montant_eur: 1385.4 });
-  assert.match(r.limite_instantane, /plusieurs requêtes/);
-});
-test('revue #32, point 1 : origine vide gardée avec une date de prise (liste et comptage), SAV seuls exclus', () => {
-  const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /not\('origine', 'ilike', 'SAV%'\)/, 'NOT (NULL ILIKE …) écarte aussi les origines vides');
-  assert.equal(src.split(".or('origine.is.null,origine.not.ilike.SAV%')").length - 1, 3, 'liste, recherche approchée et comptage');
-});
-
-test('revue #572 (e7a680b, point 1, aligné) : lecture des montants coupée = jamais un total des ouvertes, même quand la base n’en compte aucune', async () => {
-  const seulementTerminees = [c('#5001', 'livré', 10), c('#5002', 'annulé', 20)];
-  const r = await comptageCommandes(lecteur(seulementTerminees, { refuser: 'page' }).l);
-  assert.equal(r.ouvertes, 0); assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montant_ouvertes_incomplet, true);
-  const ok = await comptageCommandes(lecteur(seulementTerminees).l);
-  assert.equal(ok.montant_ouvertes_eur, 0, 'lecture complète : 0 € est un vrai total');
-});
-
-test('revue #32 (42274989, point 1) : statut fait d’espaces = sans statut ; statut connu entouré d’espaces = compté sous sa forme réelle, jamais un écart', async () => {
-  const jeu = [c('#6001', '   ', 10), c('#6002', ' en-attente', 20), c('#6003', 'en-attente', 30), c('#6004', null, 40)];
-  const r = await comptageCommandes(lecteur(jeu).l);
-  assert.equal(r.ecart_lecture, undefined); assert.equal(ECART_LECTURE in r.par_statut, false);
-  assert.equal(r.par_statut[SANS_STATUT], 2, 'null et espaces'); assert.equal(r.par_statut[' en-attente'], 1); assert.equal(r.par_statut['en-attente'], 1);
-  assert.equal(Object.values(r.par_statut).reduce((a, b) => a + b, 0), r.total);
-  assert.equal(r.montant_par_statut[SANS_STATUT].montant_eur, 50); assert.equal(r.montant_par_statut[' en-attente'].montant_eur, 20); assert.equal(r.montant_par_statut['en-attente'].montant_eur, 30);
-  assert.equal(r.montants_complets, true);
-});
-test('revue #32 (42274989, point 2) : écart de lecture ailleurs = aucun montant présenté comme total, même pour un statut dont le nombre coïncide', async () => {
-  const l = lecteur(JEU.map((x) => (x.prix === null ? { ...x, prix: 25 } : x)), { refuser: 'horsListe' }).l;
-  const r = await comptageCommandes(l, { pageTaille: 4 });
-  assert.equal(r.ecart_lecture, true);
-  for (const [st, g] of Object.entries(r.montant_par_statut)) assert.equal(g.montant_eur, undefined, st);
-  assert.equal(r.montant_par_statut['livré'].incomplet, true);
-  assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montants_complets, false); assert.equal(r.montant_partiel, true);
-});
-test('revue #32 (42274989, point 3) : SAV reconnu par l’origine OU le numéro, la même règle dans les sommes et dans les filtres de la base', async () => {
-  const jeu = [c('#SAV0000009', 'en-attente', 50, { origine: 'LeBonCoin' }), c('#sav0000010', 'en-attente', 60, { origine: null }), c('#6010', 'en-attente', 70, { origine: 'sav - reprise' })];
-  const r = await comptageCommandes(lecteur(jeu).l);
-  assert.equal(r.montant_par_statut['en-attente'].sav_exclus, 3); assert.equal(r.montant_par_statut['en-attente'].montant_eur, 0);
-  const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
-  assert.equal(src.split(".not('id', 'ilike', '#SAV%')").length - 1, 3, 'liste, recherche approchée et comptage par date de prise : numéro #SAV exclu aussi');
-});
-
-test('revue #32 (136ba303, point 1) : 0 ouverte comptée mais une ligne ouverte apparaît à la lecture → jamais 0 € présenté comme total', async () => {
-  const jeu = [c('#7001', 'livré', 10)]; const base = lecteur(jeu).l;
-  const l = { ...base, page: async (de, a) => { const p = await base.page(de, a); return de === 0 ? [...p, c('#7002', 'en-attente', 99)] : p; } };
-  const r = await comptageCommandes(l);
-  assert.equal(r.ouvertes, 0); assert.equal(r.montant_ouvertes_eur, undefined); assert.equal(r.montant_ouvertes_incomplet, true);
-  assert.equal(r.montants_complets, false); assert.equal(r.montant_partiel, true); assert.equal(r.montant_par_statut['livré'].montant_eur, undefined);
-});
-test('revue #32 (136ba303, point 2) : statuts gardés entiers (aucune coupe, aucun caractère remplacé), « __proto__ » compté comme les autres', async () => {
-  const long1 = 'x'.repeat(40) + '-un', long2 = 'x'.repeat(40) + '-deux';
-  const jeu = [c('#7101', long1, 1), c('#7102', long2, 2), c('#7103', 'a\nb', 3), c('#7104', 'a b', 4), c('#7105', '__proto__', 5), c('#7106', 'constructor', 6)];
-  const r = await comptageCommandes(lecteur(jeu).l);
-  assert.equal(r.ecart_lecture, undefined);
-  for (const [k, v] of [[long1, 1], [long2, 1], ['a\nb', 1], ['a b', 1], ['__proto__', 1], ['constructor', 1]]) {
-    assert.ok(Object.prototype.hasOwnProperty.call(r.par_statut, k), JSON.stringify(k)); assert.equal(r.par_statut[k], v, JSON.stringify(k));
-    assert.ok(Object.prototype.hasOwnProperty.call(r.montant_par_statut, k), 'montant ' + JSON.stringify(k));
-  }
-  assert.equal(r.montant_par_statut['__proto__'].montant_eur, 5); assert.equal(r.montants_complets, true);
-  assert.equal(JSON.parse(JSON.stringify(r)).par_statut['__proto__'], 1, 'sérialisé comme une clé ordinaire');
-  // cas voisins : produit et statut de paiement « __proto__ » ou longs, gardés entiers
-  const p = await comptageCommandes(lecteur([c('#7201', 'en-attente', 7, { produit: '__proto__', stpaie: '__proto__' }), c('#7202', 'en-attente', 8, { produit: 'P'.repeat(90) + '1' }), c('#7203', 'en-attente', 9, { produit: 'P'.repeat(90) + '2' })]).l);
-  assert.equal(p.par_paiement['__proto__'].montant_eur, 7); assert.equal(p.par_produit.length, 3);
-});
-test('revue #32 (136ba303, point 4) : montant hors annulées sans SAV, même avec une origine seule', async () => {
-  const r = await comptageCommandes(lecteur([c('#7301', 'en-attente', 100), c('#SAV7302', 'livré', 50), c('#7303', 'en-attente', 30, { origine: 'SAV - Reprise' }), c('#7304', 'en-attente', null, { origine: 'SAV - Échange' })]).l);
-  assert.equal(r.montant_hors_annulees, 100); assert.equal(r.montant_partiel, false, 'le SAV sans prix ne rend pas le montant partiel');
+  assert.match(bloc, /\.\.\.marqueListe\(totalExact, n, tri\)/, 'la marque annonce le tri réellement appliqué');
 });

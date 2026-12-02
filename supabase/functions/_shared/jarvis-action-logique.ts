@@ -874,8 +874,8 @@ export function resumeCredits(brut: { http?: number | null; data?: unknown; serv
 //     nombre compté par la base ; sinon il est rendu « incomplet », jamais présenté comme un total.
 //  4. Les SAV (origine « SAV… » ou numéro #SAV…) ne sont pas des ventes : comptés dans les nombres, exclus des sommes (comme l'appli).
 //  5. Les commandes de test (#TEST…) sont exclues de tout et leur nombre est rendu (explication possible de l'écart A-08).
-export const SANS_STATUT = 'sans statut (vide)';
-export const ECART_LECTURE = 'statut non relu (écart de lecture)';
+export const SANS_STATUT = 'sans_statut';
+export const ECART_LECTURE = 'statuts_non_relus';
 export type FiltreComptage = { statut?: string; sansStatut?: true; test?: true };
 export type LecteurComptage = {
   /** Nombre exact (requête « head ») avec les filtres de la demande ; `test` = les #TEST seulement. null = refus de la base. */
@@ -888,28 +888,36 @@ export type LecteurComptage = {
 const arrondi = (x: number) => Math.round(x * 100) / 100;
 // revue #32 (42274989) : même règle SAV que les filtres de la base (origine ILIKE 'SAV%' OU numéro ILIKE '#SAV%', sans retouche des espaces)
 const estSav = (r: Record<string, unknown>) => /^SAV/i.test(String(r.origine ?? '')) || /^#SAV/i.test(String(r.id ?? ''));
-// revue #32 (42274989) : un statut fait d'espaces = sans statut ; tout autre statut est gardé TEL QUEL (« en-attente » entouré d'espaces
-// n'est pas « en-attente » pour la base) — la même clé sert au comptage relu et au regroupement des lignes
-// revue #32 (136ba303) : statut gardé ENTIER (ni coupé, ni caractère remplacé) : deux statuts distincts ne sont jamais fusionnés
-const cleStatut = (s: unknown) => { const brut = String(s ?? ''); return brut.trim() ? brut : SANS_STATUT; };
+// Statut VIDE (null, '' ou espaces) : compté À PART (champ sans_statut), jamais sous un nom — un statut écrit « sans statut » est un statut
+// comme un autre (revue #572 sur 82f44ab2). Tout autre statut est gardé ENTIER et tel quel (espaces compris : revues #32 42274989, 136ba303).
+const estVide = (s: unknown) => !String(s ?? '').trim();
 // revue #32 (136ba303) : dictionnaires SANS prototype (« __proto__ », « constructor » sont des clés ordinaires)
 const dico = <T>(): Record<string, T> => Object.create(null);
 const prixLu = (v: unknown) => { if (v === null || v === undefined || String(v).trim() === '') return NaN; const n = Number(v); return Number.isFinite(n) ? n : NaN; };
+export const LIMITE_INSTANTANE = 'montants LUS À L’INSTANT en plusieurs requêtes, sans instantané commun : toujours INDICATIFS, jamais un total exact ; « incomplet » dès qu’un écart est vu (nombre d’un statut, lignes lues, prix absent)';
 
+/** Montants (audit R2, revue #32 sur c156db24 et #572 sur 82f44ab2) : aucun montant calculé en plusieurs lectures n'est annoncé comme
+ *  total exact. Chaque montant est { montant_lu_eur, etat } : « indicatif » si la lecture est cohérente PARTOUT (lecture allée au bout,
+ *  aucun écart de comptage, chaque statut lu = son nombre compté, statuts vides compris, aucun prix absent dans ce montant), sinon
+ *  « incomplet ». Une modification qui garde les mêmes nombres reste indétectable sans instantané : d'où « indicatif », jamais « exact ». */
 export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: number; lignesMax?: number } = {}) {
   const taille = opt.pageTaille ?? 1000, max = opt.lignesMax ?? 5000;
   const statuts = STATUTS_COMPTES;
   const n = await Promise.all([...statuts.map((st) => l.compter({ statut: st })), l.compter({}), l.compter({ sansStatut: true }), l.compter({ test: true })]);
   if (n.some((x) => typeof x !== 'number')) return { erreur: 'comptage refusé par la base' } as const;
   const par_statut = dico<number>(); statuts.forEach((st, i) => { par_statut[st] = n[i] as number; });
-  const total = n[statuts.length] as number, sansStatut = n[statuts.length + 1] as number, test = n[statuts.length + 2] as number;
-  if (sansStatut > 0) par_statut[SANS_STATUT] = sansStatut;
-  let reste = total - statuts.reduce((a, st) => a + par_statut[st], 0) - sansStatut;
+  const total = n[statuts.length] as number, test = n[statuts.length + 2] as number;
+  let sans_statut = n[statuts.length + 1] as number; // null ou '' (compté par la base)
+  let reste = total - statuts.reduce((a, st) => a + par_statut[st], 0) - sans_statut;
   let ecart_lecture = reste < 0; // une commande a changé entre deux comptages : signalé, jamais caché
+  let non_relus = 0;
   if (reste > 0) {
     const noms = await l.statutsHorsListe(statuts);
-    for (const s of noms || []) { const k = cleStatut(s); if (statuts.includes(k)) continue; par_statut[k] = (par_statut[k] || 0) + 1; reste--; }
-    if (reste > 0) { par_statut[ECART_LECTURE] = reste; ecart_lecture = true; }
+    for (const s of noms || []) {
+      if (estVide(s)) { sans_statut++; reste--; continue; } // statut fait d'espaces
+      const k = String(s); if (statuts.includes(k)) continue; par_statut[k] = (par_statut[k] || 0) + 1; reste--;
+    }
+    if (reste > 0) { non_relus = reste; ecart_lecture = true; }
     if (reste < 0) ecart_lecture = true;
   }
   const ouvertes = total - par_statut['livré'] - par_statut['annulé'];
@@ -922,52 +930,45 @@ export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: 
     lignes.push(...p); if (p.length < taille) { finVue = true; break; }
   }
   const lectureComplete = lu && finVue;
-  const groupes = dico<Record<string, unknown>[]>();
-  for (const r of lignes) (groupes[cleStatut(r.statut)] ||= []).push(r);
+  const groupes = dico<Record<string, unknown>[]>(); const vides: Record<string, unknown>[] = [];
+  for (const r of lignes) { if (estVide(r.statut)) vides.push(r); else (groupes[String(r.statut)] ||= []).push(r); }
+  // Cohérence PARTOUT (revue native #32 sur c156db24) : chaque statut compté OU lu doit avoir autant de lignes lues que de commandes comptées
+  const cles = new Set([...Object.keys(par_statut), ...Object.keys(groupes)]);
+  const coherent = lectureComplete && !ecart_lecture && lignes.length === total && vides.length === sans_statut && [...cles].every((st) => (groupes[st] || []).length === (par_statut[st] || 0));
   const somme = (rs: Record<string, unknown>[]) => {
     const ventes = rs.filter((r) => !estSav(r)); const prix = ventes.map((r) => prixLu(r.prix)); const connus = prix.filter(Number.isFinite);
     return { montant: arrondi(connus.reduce((a, b) => a + b, 0)), dans_la_somme: connus.length, sans_prix: prix.length - connus.length, sav_exclus: rs.length - ventes.length };
   };
-  const coherent = lectureComplete && !ecart_lecture && lignes.length === total;
-  const montant_par_statut = dico<Record<string, unknown>>(); const completStatut = dico<boolean>();
-  for (const st of Object.keys(par_statut)) {
-    if (st === ECART_LECTURE) continue;
-    // revue #32 : une commande sans prix exclue de la somme = la somme n'est PAS un total
-    // revue #32 (42274989) : un montant n'est un total que si la lecture est cohérente PARTOUT (aucun écart, toutes les lignes lues)
-    const rs = groupes[st] || []; const s = somme(rs); const complet = coherent && rs.length === par_statut[st] && s.sans_prix === 0; completStatut[st] = complet;
-    if (!par_statut[st] && complet) continue; // aucune commande à ce statut : rien à dire
-    montant_par_statut[st] = { ...(complet ? { montant_eur: s.montant } : { incomplet: true, montant_partiel_eur_pas_un_total: s.montant }), commandes_dans_la_somme: s.dans_la_somme, sans_prix: s.sans_prix, sav_exclus: s.sav_exclus };
-  }
-  const ouvertesCles = Object.keys(par_statut).filter((st) => !STATUTS_TERMINES.includes(st) && par_statut[st] > 0);
-  const so = somme(ouvertesCles.flatMap((st) => groupes[st] || []));
-  // revue #572 (e7a680b), aligné : une lecture coupée ne donne jamais un total des ouvertes, même sans statut ouvert (every([]) vaut vrai)
-  // revue #32 (136ba303) : lecture cohérente PARTOUT exigée (une ligne apparue entre comptage et lecture ne laisse jamais passer 0 €)
-  const ouvertesCompletes = coherent && ouvertesCles.every((st) => completStatut[st]) && so.sans_prix === 0;
-  const toutLu = coherent;
-  const ventes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
-  // revue #32 : chaque regroupement dit s'il lui manque des prix ; alors son montant n'est pas un total
+  const etat = (sansPrix: number) => (coherent && sansPrix === 0 ? 'indicatif' : 'incomplet');
+  const montant = (rs: Record<string, unknown>[]) => { const s = somme(rs); return { montant_lu_eur: s.montant, etat: etat(s.sans_prix), commandes_dans_la_somme: s.dans_la_somme, sans_prix: s.sans_prix, sav_exclus: s.sav_exclus }; };
+  const montant_par_statut = dico<Record<string, unknown>>();
+  for (const st of cles) { if (!(par_statut[st] || 0) && !(groupes[st] || []).length) continue; montant_par_statut[st] = montant(groupes[st] || []); }
+  const lignesOuvertes = [...vides, ...[...cles].filter((st) => !STATUTS_TERMINES.includes(st)).flatMap((st) => groupes[st] || [])];
+  const ventes = lignes.filter((r) => String(r.statut ?? '') !== 'annulé' && !estSav(r));
   const regrouper = (cle: (r: Record<string, unknown>) => string) => {
     const g = dico<{ nombre: number; montant: number; sans_prix: number }>();
     for (const r of ventes) { const k = cle(r); const x = (g[k] ||= { nombre: 0, montant: 0, sans_prix: 0 }); x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant = arrondi(x.montant + p); else x.sans_prix++; }
     return g;
   };
-  const presenter = (x: { nombre: number; montant: number; sans_prix: number }) => (x.sans_prix ? { nombre: x.nombre, incomplet: true, montant_partiel_eur_pas_un_total: x.montant, sans_prix: x.sans_prix } : { nombre: x.nombre, montant_eur: x.montant });
+  const presenter = (x: { nombre: number; montant: number; sans_prix: number }) => ({ nombre: x.nombre, montant_lu_eur: x.montant, etat: etat(x.sans_prix), ...(x.sans_prix ? { sans_prix: x.sans_prix } : {}) });
   const paiements = dico<Record<string, unknown>>(); for (const [k, x] of Object.entries(regrouper((r) => (String(r.stpaie ?? '').trim() ? String(r.stpaie) : 'non renseigné')))) paiements[k] = presenter(x);
   const produits = Object.entries(regrouper((r) => (String(r.produit ?? '').trim() ? String(r.produit) : '(sans produit)'))).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant - a[1].montant || (a[0] < b[0] ? -1 : 1));
-  // revue #32 (136ba303) : montant hors annulées SANS les SAV, quel que soit le filtre (avant : seulement exclus par le filtre de date de prise)
-  const horsAnnuleesLignes = lignes.filter((r) => cleStatut(r.statut) !== 'annulé' && !estSav(r));
+  // revue #32 (136ba303) : montant hors annulées SANS les SAV, quel que soit le filtre
+  const horsAnnuleesLignes = lignes.filter((r) => String(r.statut ?? '') !== 'annulé' && !estSav(r));
   const sansPrixHorsAnnulees = horsAnnuleesLignes.filter((r) => !Number.isFinite(prixLu(r.prix))).length;
   const sansPrixTout = lignes.filter((r) => !estSav(r) && !Number.isFinite(prixLu(r.prix))).length;
   const horsAnnulees = arrondi(horsAnnuleesLignes.map((r) => prixLu(r.prix)).filter(Number.isFinite).reduce((a, b) => a + b, 0));
+  const so = somme(lignesOuvertes);
   return {
-    statuts_reels: true, par_statut, ouvertes, total, commandes_test_exclues: test, ...(ecart_lecture ? { ecart_lecture: true } : {}),
-    montant_par_statut, montants_complets: toutLu && sansPrixTout === 0,
-    ...(ouvertesCompletes ? { montant_ouvertes_eur: so.montant } : { montant_ouvertes_incomplet: true, montant_ouvertes_partiel_eur_pas_un_total: so.montant, ...(so.sans_prix ? { montant_ouvertes_sans_prix: so.sans_prix } : {}) }),
-    ...(toutLu ? { par_paiement: paiements, par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...presenter(x) })), produits_non_affiches: Math.max(0, produits.length - 15) } : {}),
-    montant_hors_annulees: horsAnnulees, montant_partiel: !toutLu || sansPrixHorsAnnulees > 0,
-    // revue #32, point 4 : pas d'instantané commun sans fonction SQL (aucune migration ici) — la limite est dite à chaque réponse
-    limite_instantane: 'nombres et montants lus en plusieurs requêtes sans instantané commun : une commande créée ou modifiée pendant la lecture peut fausser un montant sans être détectée (les écarts de nombre, eux, sont signalés)',
-    regle: 'nombres comptés par la base ; ouvertes = ni livrées ni annulées ; montants en euros (colonne prix), SAV exclus des sommes par statut, #TEST exclus de tout ; « incomplet » = jamais un total ; par_paiement et par_produit = commandes non annulées hors SAV, statut de paiement tel qu’enregistré (pas le reste dû exact)',
+    statuts_reels: true, par_statut, sans_statut, ...(non_relus ? { statuts_non_relus: non_relus } : {}), ouvertes, total, commandes_test_exclues: test, ...(ecart_lecture ? { ecart_lecture: true } : {}),
+    montants_etat: etat(sansPrixTout),
+    montant_par_statut, ...(sans_statut || vides.length ? { montant_sans_statut: montant(vides) } : {}),
+    montant_ouvertes: { montant_lu_eur: so.montant, etat: etat(so.sans_prix), ...(so.sans_prix ? { sans_prix: so.sans_prix } : {}) },
+    ...(coherent ? { par_paiement: paiements, par_produit: produits.slice(0, 15).map(([produit, x]) => ({ produit, ...presenter(x) })), produits_non_affiches: Math.max(0, produits.length - 15) } : {}),
+    // v2.4 (gardé pour les appelants existants) : montant hors annulées, « partiel » dès que la lecture n'est pas cohérente ; lui aussi indicatif
+    montant_hors_annulees: horsAnnulees, montant_partiel: !coherent || sansPrixHorsAnnulees > 0, montant_hors_annulees_etat: etat(sansPrixHorsAnnulees),
+    limite_instantane: LIMITE_INSTANTANE,
+    regle: 'nombres comptés par la base ; sans_statut = statut vide, à part des statuts nommés ; ouvertes = ni livrées ni annulées ; montants = colonne prix lue à l’instant, SAV exclus des sommes, #TEST exclus de tout ; etat « indicatif » (jamais exact) ou « incomplet » (écart vu : jamais un total) ; par_paiement et par_produit = commandes non annulées hors SAV, statut de paiement tel qu’enregistré (pas le reste dû exact)',
   };
 }
 

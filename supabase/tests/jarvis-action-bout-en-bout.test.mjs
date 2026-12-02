@@ -34,12 +34,11 @@ test('bout en bout compter_commandes : statuts réels, ouvertes, montants, #TEST
   const { http, j, requetes } = await appeler({ action: 'compter_commandes' });
   assert.equal(http, 200, JSON.stringify(j));
   assert.equal(j.total, 14); assert.equal(j.ouvertes, 12); assert.equal(j.commandes_test_exclues, 1); assert.equal(j.statuts_reels, true);
-  assert.deepEqual(j.par_statut, { 'en-attente': 5, 'en-route': 1, 'arrivé': 1, 'absent': 1, 'reporté': 1, 'en-cours': 1, 'livré': 1, 'annulé': 1, 'sans statut (vide)': 2 });
-  assert.equal(j.montant_par_statut['en-attente'].montant_eur, 985); assert.equal(j.montant_par_statut['en-attente'].sav_exclus, 2);
-  assert.equal(j.montant_ouvertes_eur, undefined, 'une commande sans prix parmi les ouvertes : pas un total');
-  assert.equal(j.montant_ouvertes_incomplet, true); assert.equal(j.montant_ouvertes_partiel_eur_pas_un_total, 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 610 + 75);
-  assert.equal(j.montants_complets, false, '#2289 n’a pas de prix');
-  assert.match(j.limite_instantane, /sans instantané commun/); assert.equal(j.montant_hors_annulees, undefined, 'seulement avec origine ou date de prise (comme avant)');
+  assert.deepEqual(j.par_statut, { 'en-attente': 5, 'en-route': 1, 'arrivé': 1, 'absent': 1, 'reporté': 1, 'en-cours': 1, 'livré': 1, 'annulé': 1 }); assert.equal(j.sans_statut, 2, 'statut vide : à part');
+  assert.equal(j.montant_par_statut['en-attente'].montant_lu_eur, 985); assert.equal(j.montant_par_statut['en-attente'].etat, 'indicatif', 'lecture cohérente, tous les prix de ce statut présents : indicatif (jamais exact)'); assert.equal(j.montant_par_statut['en-attente'].sav_exclus, 2);
+  assert.deepEqual(j.montant_ouvertes, { montant_lu_eur: 300 + 450.5 + 200 + 150 + 99.9 + 120 + 40 + 610 + 75, etat: 'incomplet', sans_prix: 1 }, '#2289 sans prix');
+  assert.equal(j.montants_etat, 'incomplet'); assert.doesNotMatch(JSON.stringify(j), /"montant_eur"|montant_ouvertes_eur|montants_complets/, 'jamais un total exact');
+  assert.match(j.limite_instantane, /INDICATIFS, jamais un total exact/); assert.equal(j.montant_hors_annulees, undefined, 'seulement avec origine ou date de prise (comme avant)');
   const t = JSON.stringify(j); for (const x of ['Client Fictif', '0600000000', 'fictif@', 'rue Fictive']) assert.ok(!t.includes(x), x);
   // charge : 11 requêtes « head » + 1 page (14 lignes), aucune lecture par commande, aucune colonne client
   assert.equal(requetes.filter((q) => q.head).length, 11); assert.equal(requetes.filter((q) => !q.head).length, 1);
@@ -50,7 +49,7 @@ test('bout en bout compter_commandes par date de PRISE : SAV et #TEST exclus, mo
   const { j } = await appeler({ action: 'compter_commandes', cree_debut: '2026-12-02', cree_fin: '2026-12-02' });
   assert.equal(j.total, 4, '#2286, #2287, #2290 et #2291 (origine vide : gardée) ; le SAV et le #TEST ne sont pas des ventes');
   assert.equal(j.par_statut['livré'], 1); assert.equal(j.par_statut['annulé'], 1); assert.equal(j.par_statut['en-attente'], 2);
-  assert.equal(j.montant_hors_annulees, 1185); assert.equal(j.montant_partiel, false); assert.equal(j.ouvertes, 2);
+  assert.equal(j.montant_hors_annulees, 1185); assert.equal(j.montant_partiel, false); assert.equal(j.montant_hors_annulees_etat, 'indicatif'); assert.equal(j.ouvertes, 2);
 });
 
 test('bout en bout lister_commandes : commandes prises aujourd’hui, plus récentes d’abord, toutes statuts, numéros exacts', async () => {

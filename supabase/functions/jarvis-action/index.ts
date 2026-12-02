@@ -233,10 +233,10 @@ Deno.serve(async (req: Request) => {
         },
       });
       if ('erreur' in r) return rep(502, { ok: false, erreur: r.erreur });
-      const { montant_hors_annulees, montant_partiel, ...comptage } = r;
+      const { montant_hors_annulees, montant_partiel, montant_hors_annulees_etat, ...comptage } = r;
       return rep(200, { ...base, exact: true, filtres: { livreur: d.livreur || null, date: d.date || null, date_debut: (d as any).date_debut || null, date_fin: (d as any).date_fin || null, sans_date: !!(d as any).sans_date,
         origine, cree_debut: (d as any).cree_debut || null, cree_fin: (d as any).cree_fin || null },
-        ...comptage, ...(origine || prise ? { montant_hors_annulees, montant_partiel } : {}) });
+        ...comptage, ...(origine || prise ? { montant_hors_annulees, montant_partiel, montant_hors_annulees_etat } : {}) });
     }
     if (d.action === 'lire_stock') {
       const cat = await catalogue(); if (!cat) return catalogueIllisible(); const voulu = d.produit ? String(d.produit).toLowerCase() : '';
