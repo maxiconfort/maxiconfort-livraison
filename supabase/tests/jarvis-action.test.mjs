@@ -37,7 +37,7 @@ test('contrôles sur la commande : déjà étiquetée, livrée, adresse sans cod
 
 test('v2.11 : la liste d’un jour lit aussi la colonne client (sinon client_nom vide, recette 10/11 22:01)', () => {
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
-  assert.match(src, /select\('id, produit, statut, transporteur, date_livraison, adresse, tracking_transporteur, livreur, created_at, client', \{ count: 'exact' \}\)\.limit/);
+  assert.match(src, /select\('id, produit, statut, transporteur, date_livraison, adresse, tracking_transporteur, livreur, created_at, client, date_commande', \{ count: 'exact' \}\)\.limit/); // v2.24 : + date_commande
   assert.doesNotMatch(src, /crit \? ', client' : ''/);
 });
 test('aperçu sans coordonnées : nom du client (v2.11), code postal et ville seulement', () => {
@@ -313,7 +313,7 @@ test('v2.3 : « total » = nombre exact de la base, plus la longueur de la liste
   assert.match(bloc, /select\('id', \{ count: 'exact', head: true \}\)/, 'requêtes « head » : aucune ligne, aucune donnée client');
   assert.match(bloc, /not\('id', 'like', '#TEST%'\)/, 'lignes de test exclues');
   assert.match(src, /\{ count: 'exact' \}\)\.limit\(d\.limite \|\| 30\);\r?\n\s*q = q\.not\('id', 'like', '#TEST%'\)/, 'mêmes exclusions dans lister_commandes');
-  assert.match(bloc, /Promise\.all/); assert.match(bloc, /autre \(statut vide ou ancien\)/); assert.match(bloc, /total: toutes/);
+  assert.match(bloc, /comptageCommandes\(/); assert.doesNotMatch(bloc, /autre \(statut vide ou ancien\)/, 'v2.24 : plus de case fourre-tout (A-04)');
   assert.doesNotMatch(bloc.replace(/\/\/.*/g, ''), /'(client|tel|email|adresse)'|select\('\*'/);
 });
 
@@ -329,8 +329,8 @@ test('v2.4 compter_commandes : par origine (valeurs de l’appli) et date de pri
   const fs = await import('node:fs'); const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
   const bloc = src.slice(src.indexOf("d.action === 'compter_commandes'"), src.indexOf("d.action === 'lire_stock'"));
   assert.match(bloc, /q\.ilike\('origine', origine/); assert.match(bloc, /gte\('date_commande'/); assert.match(bloc, /lte\('date_commande'/);
-  assert.doesNotMatch(bloc.replace(/\/\/.*/g, ''), /created_at/, 'date de prise = date_commande, comme l’appli'); assert.match(bloc, /not\('origine', 'ilike', 'SAV%'\)/);
-  assert.match(bloc, /select\('prix'\)/, 'montant : colonne prix seule'); assert.match(bloc, /statut\.is\.null,statut\.neq\.annulé/);
+  assert.doesNotMatch(bloc.replace(/\/\/.*/g, ''), /created_at/, 'date de prise = date_commande, comme l’appli'); assert.match(bloc, /or\('origine\.is\.null,origine\.not\.ilike\.SAV%'\)/, 'revue #32 : origine vide gardée');
+  assert.match(bloc, /select\('id, statut, prix, origine, stpaie, produit'\)/, 'v2.24 : montants = colonnes non nominatives seulement'); assert.match(bloc, /\.range\(de, a\)/, 'par pages');
   assert.doesNotMatch(bloc.replace(/\/\/.*/g, ''), /'(client|tel|email|adresse)'|select\('\*'/, 'aucune donnée client');
 });
 
@@ -356,7 +356,7 @@ test('v2.6 sans_date : commandes sans date de livraison (liste et comptage)', ()
   assert.match(controlerDemande({ action: 'lister_commandes', sans_date: true, date: '2026-11-12' }, T), /pas les deux/);
   assert.match(controlerDemande({ action: 'compter_commandes', sans_date: true, date_debut: '2026-11-01' }, T), /pas les deux/);
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
-  assert.equal(src.split("or('date_livraison.is.null,date_livraison.eq.')").length - 1, 4, 'liste, recherche approchée, comptage et montant');
+  assert.equal(src.split("or('date_livraison.is.null,date_livraison.eq.')").length - 1, 3, 'liste, recherche approchée, et filtres communs du comptage (nombres et montants, v2.24)');
   assert.match(src, /sans_date: !!\(d as any\)\.sans_date,/, 'comptage : filtre renvoyé (garde de version côté JARVIS)');
   assert.equal(src.split("...((d as any).sans_date ? { sans_date: true } : {})").length - 1, 2, 'liste : filtre renvoyé');
 });
@@ -849,7 +849,9 @@ test('v2.17 comptage : TOUS les statuts réels comptés (en-route et arrivé com
   // le comptage de la fonction utilise bien les constantes de comptage, plus STATUTS_OUVERTS
   const fs = await import('node:fs'); const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
   const bloc = src.slice(src.indexOf("d.action === 'compter_commandes'"), src.indexOf("d.action === 'lire_stock'"));
-  assert.match(bloc, /const statuts = STATUTS_COMPTES;/); assert.match(bloc, /STATUTS_COMPTES_OUVERTS\.reduce/);
+  assert.match(bloc, /comptageCommandes\(/); // v2.24 : statuts et « ouvertes » calculés dans _shared (comptageCommandes, testé à part)
+  const lo = fs.readFileSync(new URL('../functions/_shared/jarvis-action-logique.ts', import.meta.url), 'utf8');
+  assert.match(lo.slice(lo.indexOf('export async function comptageCommandes')), /const statuts = STATUTS_COMPTES;/);
   assert.doesNotMatch(src, /STATUTS_OUVERTS/, 'index.ts n’utilise plus la liste de changer_statut');
 });
 

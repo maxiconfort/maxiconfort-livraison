@@ -67,7 +67,9 @@ export const STATUTS_TERMINES = ['livré', 'annulé'];
 /** v2.17 : statuts RÉELS d'une commande de l'appli (en-attente, en-route, arrivé, reporté, livré, annulé ; « en-cours » = statut de tournée,
  *  gardé par prudence s'il existe en base). Sert au COMPTAGE et aux FILTRES DE LECTURE seulement. `changer_statut` reste sur STATUTS_OUVERTS
  *  (jamais en-route ni arrivé depuis JARVIS). */
-export const STATUTS_COMPTES_OUVERTS = ['en-attente', 'en-route', 'arrivé', 'reporté', 'en-cours'];
+// v2.24 (audit JARVIS R2, 02/12/2026) : + « absent » (posé par le livreur sur l'arrêt de sa tournée) — des commandes de la base le portent
+//   et tombaient dans « autre (statut vide ou ancien) » alors qu'aucune n'a un statut vide (anomalie A-04).
+export const STATUTS_COMPTES_OUVERTS = ['en-attente', 'en-route', 'arrivé', 'absent', 'reporté', 'en-cours'];
 export const STATUTS_COMPTES = [...STATUTS_COMPTES_OUVERTS, ...STATUTS_TERMINES];
 export const LIVREURS = ['RANOU', 'GLS', 'KUNHGE ET NAGEL'];
 export const ORIGINES = ['Téléphone', 'Leboncoin', 'Mail', 'Boutique', 'Site Maxiconfort', 'Autre'];
@@ -163,6 +165,10 @@ export function controlerDemande(d: Demande, maintenant = Date.now()): string | 
       if (d.client !== undefined && (typeof d.client !== 'string' || !critereClient(d.client))) return 'client : nom (2 lettres au moins), téléphone (6 chiffres au moins) ou e-mail';
       if ((d as any).sans_date !== undefined && (d as any).sans_date !== true) return 'sans_date : true seulement';
       if ((d as any).sans_date && d.date !== undefined) return 'sans_date OU date, pas les deux';
+      // v2.24 (audit JARVIS R1, partie liste) : date de PRISE de commande (date_commande, comme compter_commandes) et ordre « plus récentes d'abord »
+      for (const k of ['cree_debut', 'cree_fin']) if ((d as any)[k] !== undefined && !dateValide(String((d as any)[k]))) return k + ' invalide (AAAA-MM-JJ)';
+      if ((d as any).cree_debut && (d as any).cree_fin && String((d as any).cree_debut) > String((d as any).cree_fin)) return 'période de prise de commande inversée';
+      if ((d as any).tri !== undefined && !TRIS_LISTE.includes(String((d as any).tri))) return 'tri : recentes ou livraison';
       break;
     case 'compter_commandes': // v2.3 (06/11) : comptage EXACT par statut, fait par la base (jamais une liste coupée)
       for (const k of ['date', 'date_debut', 'date_fin']) if ((d as any)[k] !== undefined && !dateValide(String((d as any)[k]))) return k + ' invalide (AAAA-MM-JJ)';
@@ -850,4 +856,141 @@ export function resumeCredits(brut: { http?: number | null; data?: unknown; serv
   if (credits === 0) return { etat: 'zero', credits, ...compte, seuil: s, message: 'plus aucun crédit SMS : les SMS clients ne partent plus — ' + recharge };
   if (credits < s) return { etat: 'bas', credits, ...compte, seuil: s, message: 'crédits SMS bas (' + credits + ', seuil ' + s + ') — ' + recharge };
   return { etat: 'ok', credits, ...compte, seuil: s, message: credits + ' crédits SMS restants (seuil d’alerte ' + s + ')' };
+}
+
+// ════════════════════════════════════════════════════════════════════
+// v2.24 (audit JARVIS, lot R2, 02/12/2026) : compter_commandes par statut RÉEL, « ouvertes », montants (anomalies A-04, A-08, A-10)
+// ════════════════════════════════════════════════════════════════════
+// Mesure du 02/12 à 17h21 : JARVIS disait 121 commandes à livrer, la base en avait 154 ni livrées ni annulées ; « 30 au statut vide ou
+// ancien » était faux (en-route, arrivé, absent rangés dans une case fourre-tout) ; aucun montant par statut.
+// Règles :
+//  1. Chaque NOMBRE vient de la base (requête « head » : un nombre, aucune ligne). Un statut absent de la liste connue n'est plus rangé
+//     dans une case fourre-tout : on relit la SEULE colonne statut de ces commandes (normalement aucune) et on les compte sous leur nom.
+//     Les commandes sans statut (vide ou absent) ont leur propre case, comptée par la base.
+//  2. « ouvertes » = total − livré − annulé (tout ce qui n'est ni livré ni annulé, quel que soit le statut).
+//  3. MONTANTS : la base ne sait pas additionner sans nouvelle fonction SQL (pas de migration ici) ; on lit donc les colonnes
+//     id, statut, prix, origine, stpaie, produit (aucune donnée client) par PAGES de 1 000 lignes (jamais une requête par commande),
+//     5 000 au plus. Un montant n'est donné comme total que si les lignes lues pour ce statut sont exactement aussi nombreuses que le
+//     nombre compté par la base ; sinon il est rendu « incomplet », jamais présenté comme un total.
+//  4. Les SAV (origine « SAV… » ou numéro #SAV…) ne sont pas des ventes : comptés dans les nombres, exclus des sommes (comme l'appli).
+//  5. Les commandes de test (#TEST…) sont exclues de tout et leur nombre est rendu (explication possible de l'écart A-08).
+export const SANS_STATUT = 'sans_statut';
+export const ECART_LECTURE = 'statuts_non_relus';
+export type FiltreComptage = { statut?: string; sansStatut?: true; test?: true };
+export type LecteurComptage = {
+  /** Nombre exact (requête « head ») avec les filtres de la demande ; `test` = les #TEST seulement. null = refus de la base. */
+  compter: (f: FiltreComptage) => Promise<number | null>;
+  /** Colonne statut seule des commandes dont le statut n'est ni vide ni dans `liste` (1 000 au plus). null = refus. */
+  statutsHorsListe: (liste: string[]) => Promise<string[] | null>;
+  /** Lignes [de, a] (ordre id) : id, statut, prix, origine, stpaie, produit. null = refus. */
+  page: (de: number, a: number) => Promise<Record<string, unknown>[] | null>;
+};
+const arrondi = (x: number) => Math.round(x * 100) / 100;
+// revue #32 (42274989) : même règle SAV que les filtres de la base (origine ILIKE 'SAV%' OU numéro ILIKE '#SAV%', sans retouche des espaces)
+const estSav = (r: Record<string, unknown>) => /^SAV/i.test(String(r.origine ?? '')) || /^#SAV/i.test(String(r.id ?? ''));
+// Statut VIDE (null, '' ou espaces) : compté À PART (champ sans_statut), jamais sous un nom — un statut écrit « sans statut » est un statut
+// comme un autre (revue #572 sur 82f44ab2). Tout autre statut est gardé ENTIER et tel quel (espaces compris : revues #32 42274989, 136ba303).
+const estVide = (s: unknown) => !String(s ?? '').trim();
+// revue #32 (136ba303) : dictionnaires SANS prototype (« __proto__ », « constructor » sont des clés ordinaires)
+const dico = <T>(): Record<string, T> => Object.create(null);
+const prixLu = (v: unknown) => { if (v === null || v === undefined || String(v).trim() === '') return NaN; const n = Number(v); return Number.isFinite(n) ? n : NaN; };
+export const LIMITE_INSTANTANE = 'montants LUS À L’INSTANT en plusieurs requêtes, sans instantané commun : toujours INDICATIFS, jamais un total exact ; « incomplet » dès qu’un écart est vu (nombre d’un statut, lignes lues, prix absent)';
+
+/** Montants (audit R2, revue #32 sur c156db24 et #572 sur 82f44ab2) : aucun montant calculé en plusieurs lectures n'est annoncé comme
+ *  total exact. Chaque montant est { montant_lu_eur, etat } : « indicatif » si la lecture est cohérente PARTOUT (lecture allée au bout,
+ *  aucun écart de comptage, chaque statut lu = son nombre compté, statuts vides compris, aucun prix absent dans ce montant), sinon
+ *  « incomplet ». Une modification qui garde les mêmes nombres reste indétectable sans instantané : d'où « indicatif », jamais « exact ». */
+export async function comptageCommandes(l: LecteurComptage, opt: { pageTaille?: number; lignesMax?: number } = {}) {
+  const taille = opt.pageTaille ?? 1000, max = opt.lignesMax ?? 5000;
+  const statuts = STATUTS_COMPTES;
+  const n = await Promise.all([...statuts.map((st) => l.compter({ statut: st })), l.compter({}), l.compter({ sansStatut: true }), l.compter({ test: true })]);
+  if (n.some((x) => typeof x !== 'number')) return { erreur: 'comptage refusé par la base' } as const;
+  const par_statut = dico<number>(); statuts.forEach((st, i) => { par_statut[st] = n[i] as number; });
+  const total = n[statuts.length] as number, test = n[statuts.length + 2] as number;
+  let sans_statut = n[statuts.length + 1] as number; // null ou '' (compté par la base)
+  let reste = total - statuts.reduce((a, st) => a + par_statut[st], 0) - sans_statut;
+  let ecart_lecture = reste < 0; // une commande a changé entre deux comptages : signalé, jamais caché
+  let non_relus = 0;
+  if (reste > 0) {
+    const noms = await l.statutsHorsListe(statuts);
+    for (const s of noms || []) {
+      if (estVide(s)) { sans_statut++; reste--; continue; } // statut fait d'espaces
+      const k = String(s); if (statuts.includes(k)) continue; par_statut[k] = (par_statut[k] || 0) + 1; reste--;
+    }
+    if (reste > 0) { non_relus = reste; ecart_lecture = true; }
+    if (reste < 0) ecart_lecture = true;
+  }
+  const ouvertes = total - par_statut['livré'] - par_statut['annulé'];
+
+  // Montants : lecture par pages de colonnes non nominatives (jamais une requête par commande)
+  const lignes: Record<string, unknown>[] = []; let lu = true, finVue = false;
+  for (let de = 0; de < max; de += taille) {
+    const p = await l.page(de, de + taille - 1);
+    if (!p) { lu = false; break; }
+    lignes.push(...p); if (p.length < taille) { finVue = true; break; }
+  }
+  const lectureComplete = lu && finVue;
+  const groupes = dico<Record<string, unknown>[]>(); const vides: Record<string, unknown>[] = [];
+  for (const r of lignes) { if (estVide(r.statut)) vides.push(r); else (groupes[String(r.statut)] ||= []).push(r); }
+  // Cohérence PARTOUT (revue native #32 sur c156db24) : chaque statut compté OU lu doit avoir autant de lignes lues que de commandes comptées
+  const cles = new Set([...Object.keys(par_statut), ...Object.keys(groupes)]);
+  const coherent = lectureComplete && !ecart_lecture && lignes.length === total && vides.length === sans_statut && [...cles].every((st) => (groupes[st] || []).length === (par_statut[st] || 0));
+  const somme = (rs: Record<string, unknown>[]) => {
+    const ventes = rs.filter((r) => !estSav(r)); const prix = ventes.map((r) => prixLu(r.prix)); const connus = prix.filter(Number.isFinite);
+    return { montant: arrondi(connus.reduce((a, b) => a + b, 0)), dans_la_somme: connus.length, sans_prix: prix.length - connus.length, sav_exclus: rs.length - ventes.length };
+  };
+  const etat = (sansPrix: number) => (coherent && sansPrix === 0 ? 'indicatif' : 'incomplet');
+  const montant = (rs: Record<string, unknown>[]) => { const s = somme(rs); return { montant_lu_eur: s.montant, etat: etat(s.sans_prix), commandes_dans_la_somme: s.dans_la_somme, sans_prix: s.sans_prix, sav_exclus: s.sav_exclus }; };
+  const montant_par_statut = dico<Record<string, unknown>>();
+  for (const st of cles) { if (!(par_statut[st] || 0) && !(groupes[st] || []).length) continue; montant_par_statut[st] = montant(groupes[st] || []); }
+  const lignesOuvertes = [...vides, ...[...cles].filter((st) => !STATUTS_TERMINES.includes(st)).flatMap((st) => groupes[st] || [])];
+  const ventes = lignes.filter((r) => String(r.statut ?? '') !== 'annulé' && !estSav(r));
+  // revue #32 (92f575a9) : une valeur ABSENTE (null, vide, espaces) est comptée à part (« vide »), jamais sous un nom qu'une valeur
+  // ENREGISTRÉE pourrait porter (« non renseigné », « (sans produit) »)
+  type Groupe = { nombre: number; montant: number; sans_prix: number };
+  const regrouper = (champ: string) => {
+    const g = dico<Groupe>(); let vide: Groupe | null = null;
+    for (const r of ventes) {
+      const v = r[champ]; const x = estVide(v) ? (vide ||= { nombre: 0, montant: 0, sans_prix: 0 }) : (g[String(v)] ||= { nombre: 0, montant: 0, sans_prix: 0 });
+      x.nombre++; const p = prixLu(r.prix); if (Number.isFinite(p)) x.montant = arrondi(x.montant + p); else x.sans_prix++;
+    }
+    return { g, vide };
+  };
+  const presenter = (x: Groupe) => ({ nombre: x.nombre, montant_lu_eur: x.montant, etat: etat(x.sans_prix), ...(x.sans_prix ? { sans_prix: x.sans_prix } : {}) });
+  const parPaiement = regrouper('stpaie'), parProduit = regrouper('produit');
+  const paiements = dico<Record<string, unknown>>(); for (const [k, x] of Object.entries(parPaiement.g)) paiements[k] = presenter(x);
+  const produits = Object.entries(parProduit.g).sort((a, b) => b[1].nombre - a[1].nombre || b[1].montant - a[1].montant || (a[0] < b[0] ? -1 : 1));
+  // revue #32 (136ba303) : montant hors annulées SANS les SAV, quel que soit le filtre
+  const horsAnnuleesLignes = lignes.filter((r) => String(r.statut ?? '') !== 'annulé' && !estSav(r));
+  const sansPrixHorsAnnulees = horsAnnuleesLignes.filter((r) => !Number.isFinite(prixLu(r.prix))).length;
+  const sansPrixTout = lignes.filter((r) => !estSav(r) && !Number.isFinite(prixLu(r.prix))).length;
+  const horsAnnulees = arrondi(horsAnnuleesLignes.map((r) => prixLu(r.prix)).filter(Number.isFinite).reduce((a, b) => a + b, 0));
+  const so = somme(lignesOuvertes);
+  return {
+    statuts_reels: true, par_statut, sans_statut, ...(non_relus ? { statuts_non_relus: non_relus } : {}), ouvertes, total, commandes_test_exclues: test, ...(ecart_lecture ? { ecart_lecture: true } : {}),
+    montants_etat: etat(sansPrixTout),
+    montant_par_statut, ...(sans_statut || vides.length ? { montant_sans_statut: montant(vides) } : {}),
+    montant_ouvertes: { montant_lu_eur: so.montant, etat: etat(so.sans_prix), ...(so.sans_prix ? { sans_prix: so.sans_prix } : {}) },
+    ...(coherent ? { par_paiement: paiements, par_produit: produits.map(([produit, x]) => ({ produit, ...presenter(x) })), // revue #32 (0ea2eb56) : tous les produits, aucun caché
+      ...(parPaiement.vide ? { paiement_vide: presenter(parPaiement.vide) } : {}), ...(parProduit.vide ? { produit_vide: presenter(parProduit.vide) } : {}) } : {}),
+    // v2.4 (gardé pour les appelants existants) : montant hors annulées, « partiel » dès que la lecture n'est pas cohérente ; lui aussi indicatif
+    montant_hors_annulees: horsAnnulees, montant_partiel: !coherent || sansPrixHorsAnnulees > 0, montant_hors_annulees_etat: etat(sansPrixHorsAnnulees),
+    limite_instantane: LIMITE_INSTANTANE,
+    regle: 'nombres comptés par la base ; sans_statut = statut vide, à part des statuts nommés ; ouvertes = ni livrées ni annulées ; montants = colonne prix lue à l’instant, SAV exclus des sommes, #TEST exclus de tout ; etat « indicatif » (jamais exact) ou « incomplet » (écart vu : jamais un total) ; par_paiement et par_produit = commandes non annulées hors SAV, valeurs ENREGISTRÉES telles quelles (statut de paiement : pas le reste dû exact) ; paiement_vide et produit_vide = valeur absente, comptée à part',
+  };
+}
+
+// v2.24 (audit JARVIS, lot R1 partie liste) : ordre de lister_commandes. « recentes » = date de PRISE (date_commande) la plus récente d'abord,
+// puis création ; par défaut, avec cree_debut / cree_fin, l'ordre est « recentes » ; sinon date de livraison (comportement d'avant).
+export const TRIS_LISTE = ['recentes', 'livraison'];
+export function triListe(d: { tri?: string; cree_debut?: string; cree_fin?: string; client?: string }): 'recentes' | 'livraison' {
+  if (d.tri === 'recentes' || d.tri === 'livraison') return d.tri;
+  return d.cree_debut || d.cree_fin || d.client !== undefined ? 'recentes' : 'livraison';
+}
+/** Marque d'une liste COUPÉE : ce qu'elle permet de dire, et ce qu'elle ne permet pas. */
+export function marqueListe(total: number, affichees: number, tri: 'recentes' | 'livraison') {
+  const coupee = total > affichees;
+  return { tri, liste_coupee: coupee, ...(coupee ? { avertissement: tri === 'recentes'
+    ? `liste coupée : ${affichees} sur ${total}, les plus récentes (date de prise) d'abord ; les ${total - affichees} autres ne sont pas affichées`
+    : `liste coupée : ${affichees} sur ${total}, triée par date de LIVRAISON ; elle ne dit RIEN des commandes les plus récentes ni des derniers numéros (demander tri « recentes »)` } : {}) };
 }
