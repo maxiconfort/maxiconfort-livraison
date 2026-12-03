@@ -78,7 +78,7 @@
 --     interne.l044_camion_libres(text, text, text);
 --   drop function if exists public.liv_auto_actif(), public.liv_benefice_jour(text), public.liv_liste_matin(text),
 --     public.liv_achats_auto(text), public.liv_achat_auto_corriger(bigint, numeric, text), public.liv_achat_auto_annuler(bigint, text),
---     public.liv_fournisseur_par_defaut(bigint), interne.l044_caisse_validee(bigint);
+--     public.liv_fournisseur_par_defaut(bigint), interne.l044_caisse_validee(bigint), public.liv_cloture_non_confirmee(text, numeric);
 --   -- types d'alerte : les alertes « a_regulariser » / « auto_manuel » déjà créées restent ; la contrainte d'avant est remise
 --   -- sans revérifier les lignes existantes :
 --   alter table public.drop_alertes drop constraint if exists drop_alertes_type_check;
@@ -196,7 +196,10 @@ returns setof public.stock_camion language sql stable security definer set searc
   select s.* from public.stock_camion s
    where s.status = 'en_camion' and coalesce(s.quantite, 1) >= 1 and s.utilise_par_piece is null
      and upper(coalesce(s.livreur, '')) = upper(coalesce(p_livreur, ''))
-     and (s.produit_id = p_produit or (s.produit_id is null and btrim(coalesce(s.produit_libelle, '')) = btrim(coalesce(p_libelle, ''))))
+     and (s.produit_id = p_produit or (s.produit_id is null and btrim(coalesce(s.produit_libelle, '')) = btrim(coalesce(p_libelle, ''))
+          -- (relecture sur bf1368b, d) libellé AMBIGU (plusieurs fiches au même nom) : jamais repris, signalé par l044_declarer
+          and (select count(*) from public.produits x where btrim(coalesce(x.nom, '')) = btrim(coalesce(s.produit_libelle, ''))) = 1
+          and exists (select 1 from public.produits x where x.id = p_produit and btrim(coalesce(x.nom, '')) = btrim(coalesce(s.produit_libelle, '')))))
      and (s.achat_id is not null or s.charge_at::timestamptz < date_trunc('day', now()))
    order by (s.achat_id is null), s.charge_at, s.id $$;
 revoke all on function interne.l044_camion_libres(text, text, text) from public, anon, authenticated;
@@ -319,7 +322,7 @@ revoke all on function interne.l044_payer(bigint, text) from public, anon, authe
 
 create or replace function interne.l044_declarer(p_piece bigint, p_livreur text) returns text
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare p record; v_f bigint; fr record; v_tournee text; v_achat bigint; sc record; v_unite uuid; ch record; v_essai integer := 0;
+declare p record; v_f bigint; fr record; v_tournee text; v_achat bigint; sc record; v_unite uuid; ch record; v_essai integer := 0; amb record;
 begin
   select * into p from public.commande_pieces where id = p_piece for update;
   -- choix par la logique PARTAGÉE avec la liste du matin (interne.l044_choix) ; l'unité du camion choisie est verrouillée puis
@@ -332,6 +335,16 @@ begin
     exit when found and sc.status = 'en_camion' and sc.utilise_par_piece is null and coalesce(sc.quantite, 1) >= 1;
     if v_essai >= 3 then ch.source := 'depot_ou_achat'; exit; end if;
   end loop;
+  -- (relecture sur bf1368b, d) ligne du camion sans produit dont le libellé est COMMUN à plusieurs fiches : non reprise, signalée
+  if ch.source <> 'camion' then
+    for amb in select s.id, s.produit_libelle from public.stock_camion s
+                where s.status = 'en_camion' and s.produit_id is null and s.utilise_par_piece is null
+                  and upper(coalesce(s.livreur, '')) = upper(coalesce(p_livreur, '')) and btrim(coalesce(s.produit_libelle, '')) = btrim(coalesce(p.libelle, ''))
+                  and (select count(*) from public.produits x where btrim(coalesce(x.nom, '')) = btrim(coalesce(s.produit_libelle, ''))) > 1 loop
+      perform interne.l041_alerte('a_regulariser', 'camion_ambigu:' || amb.id, p.cmd_id, p.id, null,
+        'Ligne du camion « ' || amb.produit_libelle || ' » sans produit : libellé commun à plusieurs fiches, NON reprise (' || p.cmd_id || ') — à rattacher à sa fiche', null);
+    end loop;
+  end if;
   if ch.source = 'a_regulariser' and ch.raison = 'hors_catalogue' then
     perform interne.l044_regulariser(p.id, 'hors_catalogue', 'article non relié au catalogue : provenance et coût inconnus', false);
     return 'a_regulariser';
@@ -480,10 +493,14 @@ begin
   -- lignes effectivement écrites) ; pour que la garde du « livré » laisse passer cette écriture, une dérogation du cycle en
   -- cours est posée, motivée et journalisée (pas d'alerte : ce n'est pas une anomalie). Les pièces sont ensuite toutes
   -- préparées et confirmées comme d'habitude.
-  if v_role <> 'livreur' and (new.lignes is distinct from old.lignes or new.produit is distinct from old.produit or new.qte is distinct from old.qte) then
+  -- (relecture sur bf1368b, a) TOUTE la classe des colonnes lues par la préparation : lignes, produit, quantité, livreur,
+  -- transporteur (remis à l'ancienne valeur pour un livreur par la garde de la 019) et date de livraison (tous rôles)
+  if (v_role <> 'livreur' and (new.lignes is distinct from old.lignes or new.produit is distinct from old.produit or new.qte is distinct from old.qte
+                               or new.livreur is distinct from old.livreur or new.transporteur is distinct from old.transporteur))
+     or new.date_livraison is distinct from old.date_livraison then
     insert into public.drop_derogations (cmd_id, cycle, motif, acteur)
     values (old.id, coalesce((select max(cycle) from public.commande_pieces where cmd_id = old.id), 1),
-            'Automatique (044) : lignes modifiées et « livré » dans la même écriture — pièces préparées après l''enregistrement',
+            'Automatique (044) : commande modifiée et « livré » dans la même écriture — pièces préparées après l''enregistrement',
             'auto:' || interne.l041_acteur())
     on conflict (cmd_id, cycle) do nothing;
     perform interne.l041_journal('auto_preparation_differee', old.id, null, null, null, jsonb_build_object('raison', 'lignes_modifiees'));
@@ -627,6 +644,26 @@ begin
 end $$;
 revoke all on function public.liv_fournisseur_par_defaut(bigint) from public, anon, authenticated;
 grant execute on function public.liv_fournisseur_par_defaut(bigint) to anon;   -- rôle administrateur vérifié DANS la fonction
+
+-- (relecture sur bf1368b, c) tournée CLÔTURÉE HORS LIGNE par le livreur avec un montant d'espèces NON CONFIRMÉ (dépenses non relues) :
+-- l'appli l'envoie dès le retour du réseau ; alerte « à régulariser » pour le bureau (une par tournée). Livreur de la tournée ou
+-- administrateur.
+create or replace function public.liv_cloture_non_confirmee(p_tournee_id text, p_montant numeric) returns json
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare t record;
+begin
+  if public.session_role() is null or public.session_role() not in ('admin', 'livreur') then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
+  select id, livreur into t from public.tournees where id = p_tournee_id;
+  if not found or (public.session_role() = 'livreur' and upper(coalesce(t.livreur, '')) is distinct from public.session_livreur()) then
+    return json_build_object('ok', false, 'erreur', 'tournee_introuvable'); end if;
+  perform interne.l041_alerte('a_regulariser', 'cloture_nc:' || t.id, null, null, null,
+    'Tournée ' || t.id || ' (' || coalesce(t.livreur, '?') || ') clôturée HORS LIGNE : espèces à remettre annoncées ' || coalesce(round(p_montant, 2)::text, '?')
+    || ' € NON CONFIRMÉES (dépenses automatiques non relues) — vérifier au point de caisse', p_montant);
+  perform interne.l041_journal('cloture_non_confirmee', null, null, null, p_montant, jsonb_build_object('tournee_id', t.id));
+  return json_build_object('ok', true);
+end $$;
+revoke all on function public.liv_cloture_non_confirmee(text, numeric) from public, anon, authenticated;
+grant execute on function public.liv_cloture_non_confirmee(text, numeric) to anon;   -- session vérifiée DANS la fonction
 
 create or replace function public.liv_achats_auto(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
@@ -812,6 +849,15 @@ begin
                                         where z ->> 'source' = 'acheter' and z ->> 'fournisseur' = g.f group by 1) y)) order by g.f)
                 from (select x ->> 'fournisseur' as f, min(x ->> 'adresse') as a
                         from jsonb_array_elements(v_lignes) x where x ->> 'source' = 'acheter' group by 1) g), '[]'::json),
+    -- (relecture sur bf1368b, b) l'attribution suit l'ORDRE DES ARRÊTS ; la base attribue au « livré » réel. Un article demandé plus
+    -- de fois qu'il n'en reste (camion + dépôt) est signalé « partagé » : si l'ordre change, l'unité va à un autre client et le
+    -- manque est à acheter (rien n'est réservé en base)
+    'partages', coalesce((select json_agg(json_build_object('libelle', g.libelle, 'demande', g.dem, 'disponible', g.dispo, 'manque', g.dem - g.dispo,
+                    'commandes', g.cmds) order by g.libelle)
+                from (select x ->> 'produit_id' as pid, min(x ->> 'libelle') as libelle, count(*) as dem,
+                             count(*) filter (where x ->> 'source' in ('camion', 'depot')) as dispo, jsonb_agg(distinct x ->> 'cmd_id') as cmds
+                        from jsonb_array_elements(v_lignes) x where coalesce(x ->> 'produit_id', '') <> '' group by 1) g
+               where g.dispo >= 1 and g.dem > g.dispo), '[]'::json),
     'a_regulariser', coalesce((select json_agg(json_build_object('libelle', x ->> 'libelle', 'cmd_id', x ->> 'cmd_id'))
                 from jsonb_array_elements(v_lignes) x where x ->> 'source' = 'a_regulariser'), '[]'::json),
     'lignes', v_lignes::json);

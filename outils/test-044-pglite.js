@@ -443,6 +443,38 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && (await nb("public.drop_journal where action = 'auto_achat_corrige' and (details ->> 'depense_creee')::boolean")) === 1
     && (await nb("public.drop_alertes where cle = $1 and vue_at is not null", ['depense:' + aC1b.id])) === 1, { r, dC1 });
 
+  console.log('\n13 octies. RELECTURE SUR bf1368b : livreur attribué avec « livré », articles partagés, clôture non confirmée, libellé ambigu');
+  // a) livreur attribué DANS la même écriture que « livré » : préparation sur les valeurs ÉCRITES (son camion)
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pk', 'Article fictif K', 'Accessoire', 30, 0)");
+  await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, charge_at, status, produit_id) values ('Livreur-A', 'Article fictif K', 1, '#K0', now() - interval '1 day', 'en_camion', 'pk')");
+  await cmd('#LK', [{ produitId: 'pk', qte: 1 }], 36, { livreur: '' });
+  e = await echec('admin', "update public.commandes set livreur = 'Livreur-A', statut = 'livré' where id = '#LK'");
+  const pLK = await pieces('#LK');
+  test('livreur attribué et « livré » dans la même écriture : unité reprise dans le camion de CE livreur (valeurs écrites)', e === null && pLK.length === 1 && pLK[0].provenance === 'camion', { e, pLK });
+  // b) articles partagés dans la liste du matin
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pp', 'Article fictif P', 'Accessoire', 30, 1)");
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 10)', ['pp', F1]);
+  await cmd('#P8', [{ produitId: 'pp', qte: 1 }], 36); await cmd('#P9', [{ produitId: 'pp', qte: 1 }], 36);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T8', 'Livreur-A', $1, 'en cours', $2::jsonb)",
+    [AUJ, JSON.stringify([{ cmdId: '#P8', client: 'Client fictif' }, { cmdId: '#P9', client: 'Client fictif' }])]);
+  L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T8']);
+  const sh = (L.partages || []).find((x) => x.libelle === 'Article fictif P');
+  test('liste : dernière unité demandée deux fois → « article partagé » (2 demandés, 1 disponible, 1 manque)', sh && sh.demande === 2 && sh.disponible === 1 && sh.manque === 1, L.partages);
+  // c) clôture hors ligne au montant non confirmé : signalée au bureau
+  r = await rpc('livreur', 'public.liv_cloture_non_confirmee($1, $2)', ['T1', 123.4]);
+  const rB = await rpc('livreurB', 'public.liv_cloture_non_confirmee($1, $2)', ['T1', 1]);
+  A = await rpc('admin', 'public.liv_achats_auto($1)', [AUJ]);
+  test('clôture hors ligne « non confirmée » : alerte visible du bureau ; refusée pour la tournée d\'un autre livreur', r.ok && rB.erreur === 'tournee_introuvable'
+    && (A.alertes || []).some((x) => x.cle === 'cloture_nc:T1' && /NON CONFIRMÉES/.test(x.message)), { r, rB });
+  // d) ligne du camion sans produit au libellé ambigu (deux fiches au même nom) : jamais reprise, signalée
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pd1', 'Article double', 'Accessoire', 30, 0), ('pd2', 'Article double', 'Accessoire', 30, 0)");
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 10)', ['pd1', F1]);
+  await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, charge_at, status) values ('Livreur-A', 'Article double', 1, '#D0', now() - interval '1 day', 'en_camion')");
+  await cmd('#DB', [{ produitId: 'pd1', qte: 1 }], 36);
+  e = await livrer('livreur', '#DB');
+  test('libellé ambigu : la ligne du camion n\'est PAS reprise (achat), alerte « à rattacher »', e === null && (await pieces('#DB'))[0].provenance === 'fournisseur'
+    && (await nb("public.drop_alertes where type = 'a_regulariser' and cle like 'camion_ambigu:%'")) === 1, e);
+
   // =========================================================================================================================
   console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
   await interrupteur('0');

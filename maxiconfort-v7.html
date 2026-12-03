@@ -6330,7 +6330,7 @@ function dropAutoPour(cmdId) {
 function dropListeMatinHtmlDe(L) {
   if (!L || !L.ok) return '';
   var dep = L.depot || [], ach = L.acheter || [], reg = L.a_regulariser || [], cam = L.camion || [];
-  if (!dep.length && !ach.length && !reg.length && !cam.length) return '';
+  if (!dep.length && !ach.length && !reg.length && !cam.length && !(L.partages || []).length) return '';
   var art = function(a) { return '<div style="padding:2px 0">• <strong>' + dropEchap(a.qte) + ' ×</strong> ' + dropEchap(a.libelle) + '</div>'; };
   var h = '<div class="lv-card" id="lv-liste-matin" style="border:2px solid var(--blue)"><div style="font-size:13px;font-weight:900;color:var(--blue);text-transform:uppercase;margin-bottom:6px">📋 Liste du matin</div>';
   if (cam.length) h += '<div style="font-size:14px;font-weight:800;margin-top:4px">🚚 Déjà dans le camion :</div><div style="font-size:14px;padding-left:6px">' + cam.map(art).join('') + '</div>';
@@ -6339,6 +6339,12 @@ function dropListeMatinHtmlDe(L) {
     h += '<div style="font-size:14px;font-weight:800;margin-top:8px">🏭 À acheter chez ' + dropEchap(f.fournisseur || 'fournisseur') + ' :</div>' +
       (f.adresse ? '<div style="font-size:12px;color:var(--t2);padding-left:6px">' + dropEchap(f.adresse) + '</div>' : '') +
       '<div style="font-size:14px;padding-left:6px">' + (f.articles || []).map(art).join('') + '</div>';
+  });
+  // (relecture sur bf1368b, b) dernière(s) unité(s) demandée(s) par plusieurs clients : si l'ordre des livraisons change, l'unité va
+  // à un autre client et le manque est à acheter
+  (L.partages || []).forEach(function(x) {
+    h += '<div style="font-size:13px;font-weight:800;margin-top:8px;color:var(--orange)">⚠️ Article partagé : ' + dropEchap(x.libelle) + ' — ' + dropEchap(x.demande) + ' demandés, ' +
+      dropEchap(x.disponible) + ' disponible(s) : si l\'ordre des livraisons change, ' + dropEchap(x.manque) + ' à acheter</div>';
   });
   if (reg.length) h += '<div style="font-size:13px;font-weight:800;margin-top:8px;color:var(--orange)">⚠️ À voir avec le bureau : ' + reg.map(function(x) { return dropEchap(x.libelle); }).join(', ') + '</div>';
   return h + '</div>';
@@ -6463,8 +6469,34 @@ async function dropAchatAutoAnnuler(id) {
   else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
 }
 async function dropAnomalieVue(id) { var r = await dropRpc('drop_alerte_vue', { p_id: id }); if (r.httpOk) dropBeneficeRelire(); }
+// (relecture sur bf1368b, c) tournée clôturée HORS LIGNE avec un montant NON CONFIRMÉ : signalée au bureau dès le retour du réseau
+// (base : liv_cloture_non_confirmee → alerte « à régulariser ») ; gardée sur l'appareil jusqu'à l'accusé de la base
+function dropCloturesNcLire() { try { var v = JSON.parse(localStorage.getItem('mx_clotures_nc') || '[]'); return Array.isArray(v) ? v : []; } catch(e) { return []; } }
+function dropCloturesNcEcrire(l) { try { if (l.length) localStorage.setItem('mx_clotures_nc', JSON.stringify(l)); else localStorage.removeItem('mx_clotures_nc'); } catch(e) {} }
+function dropCloturesNcAjouter(tid, montant) {
+  var l = dropCloturesNcLire().filter(function(x) { return x && x.tid !== tid; });
+  l.push({ tid: tid, montant: Math.round((parseFloat(montant) || 0) * 100) / 100 });
+  dropCloturesNcEcrire(l);
+  return dropCloturesNcEnvoyer();
+}
+var _dropNcEnCours = false;
+async function dropCloturesNcEnvoyer() {
+  if (_dropNcEnCours) return false;
+  var l = dropCloturesNcLire(); if (!l.length) return true;
+  _dropNcEnCours = true;
+  try {
+    for (var i = 0; i < l.length; i++) {
+      var r = await dropRpc('liv_cloture_non_confirmee', { p_tournee_id: l[i].tid, p_montant: l[i].montant });
+      // accusé de la base (ou refus définitif : fonction absente, tournée d'un autre) : retirée ; sinon gardée pour plus tard
+      if (r.absente || (r.httpOk && r.corps && (r.corps.ok || r.corps.erreur === 'tournee_introuvable'))) l[i] = null;
+    }
+    dropCloturesNcEcrire(l.filter(Boolean));
+    return !dropCloturesNcLire().length;
+  } finally { _dropNcEnCours = false; }
+}
 async function dropVerifier() {
-  try { dropAutoVerifier(); } catch(e) {}   // v7.5.212 : au plus une lecture de l'interrupteur toutes les 5 min
+  try { dropAutoVerifier(); } catch(e) {}
+  try { if (dropCloturesNcLire().length) dropCloturesNcEnvoyer(); } catch(e) {}   // v7.5.212 : au plus une lecture de l'interrupteur toutes les 5 min
   if (dropActif === true) return true;
   // v7.5.211 (incident du 27/11, base saturée) : après une vérification sans réponse, pas de nouvelle avant 15 s (avant : une à chaque
   // affichage) ; l'état reste celui d'avant (inconnu = « Livré » bloqué pour nos livreurs, comme après un échec)
@@ -14762,6 +14794,7 @@ function lvCloturerTournee(tid, _relu) {
   if (!confirm('Clôturer la tournée ' + t.id + ' ?\n\n' + p.livres + ' livré(s), ' + p.reportes.length + ' reporté(s), ' + p.absents.length + ' absent(s).\nEspèces à remettre : ' + paiEur(p.aRemettre) + _avert + '\nCarte bleue : ' + paiEur(p.cb))) return;
   t.statut = 'terminée';
   if (_nonConf) t._especesNonConfirmees = true; else delete t._especesNonConfirmees; // mémoire de l'appareil seulement (jamais envoyée)
+  if (_nonConf) { try { if (typeof dropCloturesNcAjouter === 'function') dropCloturesNcAjouter(t.id, p.aRemettre); } catch(e) {} } // signalée au bureau (alerte) au retour du réseau
   try { mxEcrire('mx_lv_tournee_cloturee', JSON.stringify({ id: t.id, date: t.date })); } catch(e) {} // v7.5.132 : reste affichée
   sbSaveTournee(t);
   try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch(e) {}

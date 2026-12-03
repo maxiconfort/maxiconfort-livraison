@@ -159,6 +159,18 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   const avant = relus;
   finir('ok'); await attendre();
   test('enregistrement « livré » / déduction encore en cours : pas de relecture ; relecture juste après sa confirmation', avant === 0 && relus === 1, { avant, relus });
+  // (relecture sur bf1368b, b) article partagé affiché ; (c) clôture non confirmée envoyée au bureau au retour du réseau
+  const hP = p.dropListeMatinHtmlDe({ ok: true, depot: [{ libelle: 'Article fictif P', qte: 1 }], partages: [{ libelle: 'Article fictif P', demande: 2, disponible: 1, manque: 1 }] });
+  test('liste du matin : « Article partagé » avec le manque à acheter si l\'ordre change', /Article partagé : Article fictif P — 2 demandés, 1 disponible\(s\)/.test(hP) && /1 à acheter/.test(hP), hP);
+  let reseau = false;
+  const st2 = {};
+  ({ bac } = nouveauBac({ stock: st2, reponse: (url) => (!reseau ? 'reseau' : { status: 200, json: { ok: true } }) }));
+  await bac.dropCloturesNcAjouter('T-NC', 130);
+  const garde = JSON.parse(bac.localStorage.getItem('mx_clotures_nc') || '[]');
+  reseau = true; await bac.dropCloturesNcEnvoyer();
+  const envoi = bac._envois.filter((x) => rpcVers(x) === 'liv_cloture_non_confirmee').pop();
+  test('clôture non confirmée : gardée sans réseau, envoyée au bureau au retour du réseau puis effacée', garde.length === 1 && envoi && envoi.body.p_tournee_id === 'T-NC'
+    && envoi.body.p_montant === 130 && bac.localStorage.getItem('mx_clotures_nc') === null, { garde, envoi });
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
   bac.dropPageInit = async () => {};
   await bac.dropParDefaut('p-m', 5);
