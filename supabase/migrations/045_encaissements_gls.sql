@@ -32,7 +32,8 @@
 --   -- rejouer, tels quels, les blocs « create or replace function interne.l041_decomposer » de la 041, « create or replace function
 --   -- interne.l044_dispo » et « create or replace function public.liv_benefice_jour » de la 044 (et leurs « revoke » / « grant ») ;
 --   -- ensuite seulement :
---   drop function if exists interne.l045_produit_ligne(text, text), interne.l045_colis(jsonb, text, integer), interne.l045_benefice_cmd(text, numeric, numeric);
+--   drop function if exists interne.l045_produit_ligne(text, text), interne.l045_colis(jsonb, text, integer), interne.l045_benefice_cmd(text, numeric, numeric),
+--     interne.l045_gls_completer(bigint);
 --   drop function if exists public.liv_alias_enregistrer(text, text, text), public.liv_libelles_a_relier(), interne.l045_produit_sur(text, text);
 --   drop trigger if exists produits_alias_norm on public.produits_alias;
 --   drop trigger if exists produits_alias_journal on public.produits_alias;
@@ -359,8 +360,49 @@ revoke all on function interne.l045_benefice_cmd(text, numeric, numeric) from pu
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- 4. Bénéfice du jour (ADMINISTRATEUR SEULEMENT) : nos livreurs (date de livraison) + GLS (jour du suivi), retours GLS retirés
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- (PR 34, 2e avis, point 2) LIVRAISON GLS À VALEURS MANQUANTES (coût inconnu, réglage absent ce jour-là) : les valeurs CONNUES restent
+-- figées (vente, colis) ; les manquantes sont complétées UNE SEULE FOIS, dès qu'elles sont connues (coût actuel des articles, taux et
+-- coût par colis actuels), puis figées à leur tour ; les retours de la même livraison reçoivent les MÊMES valeurs. Jamais refait ensuite.
+create or replace function interne.l045_gls_completer(p_livre bigint) returns void
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare e record; b jsonb; v_tx numeric; v_ch numeric; v_cout numeric; v_inc integer; v_vht numeric; v_vttc numeric; v_colis integer; v_etat text;
+begin
+  select * into e from public.gls_benefice_evenements where id = p_livre and nature = 'livre' for update;
+  if not found or e.benefice is not null then return; end if;
+  v_tx := coalesce(e.taux_pct, interne.l041_reglage('benefice_taux_charges_gls_pct'));
+  if v_tx is not null and (v_tx < 0 or v_tx >= 100) then v_tx := null; end if;
+  v_ch := coalesce(e.colis_ht, interne.l041_reglage('gls_cout_colis_ht'));
+  if v_ch is not null and v_ch < 0 then v_ch := null; end if;
+  v_vht := e.vente_ht; v_vttc := e.vente_ttc; v_colis := e.colis; v_cout := e.cout_ht; v_inc := coalesce(e.cout_inconnu, 0); v_etat := e.etat;
+  if v_vht is null or v_colis is null or v_etat is null or v_inc > 0 then
+    b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);            -- coût ACTUEL des articles (taux et colis neutres : seul le coût est lu)
+    v_vht := coalesce(v_vht, (b ->> 'vente_ht')::numeric); v_vttc := coalesce(v_vttc, (b ->> 'vente_ttc')::numeric);
+    v_colis := coalesce(v_colis, (b ->> 'colis')::integer);
+    if v_inc > 0 or v_cout is null then v_cout := (b ->> 'cout_ht')::numeric; v_inc := (b ->> 'cout_inconnu')::integer; end if;
+    v_etat := case when b ->> 'etat' = 'estime' then 'estime' else 'complet' end;
+  end if;
+  if v_inc > 0 then v_etat := 'incomplet';
+  elsif v_tx is null then v_etat := 'reglage_manquant';
+  elsif v_ch is null then v_etat := 'reglage_gls_manquant';
+  end if;
+  -- valeurs connues ENREGISTRÉES (même si le bénéfice reste à compléter) ; bénéfice figé seulement s'il ne manque plus rien
+  update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis, cout_ht = v_cout, cout_inconnu = v_inc,
+         taux_pct = case when v_inc = 0 then v_tx end, colis_ht = case when v_inc = 0 then v_ch end,
+         gls_ht = case when v_inc = 0 and v_ch is not null then round(v_colis * v_ch, 2) end,
+         benefice = case when v_inc = 0 and v_tx is not null and v_ch is not null then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
+         etat = case when v_inc = 0 and v_tx is not null and v_ch is not null and v_etat in ('reglage_manquant', 'reglage_gls_manquant') then 'complet' else v_etat end
+   where id = e.id;
+  -- les retours de CETTE livraison reprennent exactement les mêmes valeurs
+  update public.gls_benefice_evenements x set vente_ttc = l.vente_ttc, vente_ht = l.vente_ht, colis = l.colis, cout_ht = l.cout_ht, cout_inconnu = l.cout_inconnu,
+         taux_pct = l.taux_pct, colis_ht = l.colis_ht, gls_ht = l.gls_ht, benefice = l.benefice, etat = l.etat
+    from public.gls_benefice_evenements l
+   where l.id = e.id and x.cmd_id = e.cmd_id and x.nature = 'retour' and x.id > e.id and x.benefice is null
+     and not exists (select 1 from public.gls_benefice_evenements y where y.cmd_id = e.cmd_id and y.nature = 'livre' and y.id > e.id and y.id < x.id);
+end $$;
+revoke all on function interne.l045_gls_completer(bigint) from public, anon, authenticated;
+
 create or replace function public.liv_benefice_jour(p_date text) returns json
-language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare v_tva numeric := interne.l041_tva(); v_taux numeric := interne.l041_reglage('benefice_taux_charges_pct');
   v_colis_ht numeric := interne.l041_reglage('gls_cout_colis_ht');
   v_taux_gls numeric := interne.l041_reglage('benefice_taux_charges_gls_pct');   -- taux DISTINCT des ventes GLS (jamais celui de nos livreurs)
@@ -386,28 +428,18 @@ begin
     if b ->> 'etat' = 'incomplet' then v_inc := v_inc + 1; end if;
     v_cmds := v_cmds || jsonb_build_array(b);
   end loop;
-  -- GLS : livraison confirmée par le suivi ce jour-là (+), retour / litige appris ce jour-là (−)
+  -- GLS : livraison confirmée par le suivi ce jour-là (+), retour / litige appris ce jour-là (−) ; livraisons à compléter d'abord
+  perform interne.l045_gls_completer(l.id) from public.gls_benefice_evenements l
+   where l.nature = 'livre' and l.benefice is null
+     and l.cmd_id in (select e.cmd_id from public.gls_benefice_evenements e where e.jour = p_date::date);
   for r in select e.* from public.gls_benefice_evenements e
             where e.jour = p_date::date and e.cmd_id not like '#TEST%' order by e.id loop
     v_signe := case when r.nature = 'retour' then -1 else 1 end;
-    -- (PR 34, e) valeurs FIGÉES à la livraison ; réglage absent à ce moment-là : taux et coût par colis ACTUELS sur les montants
-    -- figés (« taux_courant ») ; coût inconnu à ce moment-là : recalculé maintenant ; événement antérieur sans valeurs : calcul actuel
-    if r.etat is null or r.etat = 'incomplet' then
-      b := interne.l045_benefice_cmd(r.cmd_id, v_taux_gls, v_colis_ht) || jsonb_build_object('fige', false);
-      v_tx := v_taux_gls;
-    elsif r.benefice is null then
-      v_tx := v_taux_gls;
-      b := jsonb_build_object('cmd_id', r.cmd_id, 'client', (select client from public.commandes where id = r.cmd_id), 'vente_ttc', r.vente_ttc, 'vente_ht', r.vente_ht,
-             'cout_ht', r.cout_ht, 'cout_inconnu', r.cout_inconnu, 'colis', r.colis, 'gls_ht', case when v_colis_ht is not null then round(r.colis * v_colis_ht, 2) end,
-             'fige', true, 'taux_courant', true, 'transporteur', 'GLS');
-      if v_tx is null then b := b || jsonb_build_object('benefice', null, 'etat', 'reglage_manquant');
-      elsif v_colis_ht is null then b := b || jsonb_build_object('benefice', null, 'etat', 'reglage_gls_manquant');
-      else b := b || jsonb_build_object('benefice', round(r.vente_ht * (1 - v_tx / 100) - r.cout_ht - r.colis * v_colis_ht, 2), 'etat', 'complet'); end if;
-    else
-      v_tx := r.taux_pct;
-      b := jsonb_build_object('cmd_id', r.cmd_id, 'client', (select client from public.commandes where id = r.cmd_id), 'vente_ttc', r.vente_ttc, 'vente_ht', r.vente_ht,
-             'cout_ht', r.cout_ht, 'cout_inconnu', r.cout_inconnu, 'colis', r.colis, 'gls_ht', r.gls_ht, 'benefice', r.benefice, 'etat', r.etat, 'fige', true, 'transporteur', 'GLS');
-    end if;
+    -- (PR 34) valeurs FIGÉES à la livraison (complétées une seule fois ci-dessus) ; encore manquantes : état affiché, non compté
+    v_tx := r.taux_pct;
+    b := jsonb_build_object('cmd_id', r.cmd_id, 'client', (select client from public.commandes where id = r.cmd_id), 'vente_ttc', r.vente_ttc, 'vente_ht', r.vente_ht,
+           'cout_ht', r.cout_ht, 'cout_inconnu', r.cout_inconnu, 'colis', r.colis, 'gls_ht', r.gls_ht, 'benefice', r.benefice,
+           'etat', coalesce(r.etat, 'incomplet'), 'fige', true, 'transporteur', 'GLS');
     b := b || jsonb_build_object('gls', r.nature);
     if r.nature = 'livre' then v_livraisons := v_livraisons + 1; end if;
     if b ->> 'benefice' is not null then
@@ -421,7 +453,11 @@ begin
   end loop;
   return json_build_object('ok', true, 'date', p_date, 'tva_pct', v_tva, 'taux_charges_pct', v_taux, 'gls_cout_colis_ht', v_colis_ht, 'taux_charges_gls_pct', v_taux_gls,
     'reglage_manquant', v_taux is null, 'reglage_gls_manquant', v_colis_ht is null or v_taux_gls is null,
-    'benefice', case when v_taux is not null then round(v_total, 2) end, 'charges_ht', case when v_taux is not null then round(v_charges, 2) end,
+    -- (PR 34, 2e avis, point 1) bénéfice des parties CALCULÉES (une part non calculée n'empêche jamais d'afficher l'autre) ;
+    -- « partiel » = une part manque (taux de nos livreurs ou réglages GLS) : avertissement à l'écran
+    'benefice', case when v_n > 0 or v_taux is not null then round(v_total, 2) end, 'charges_ht', case when v_n > 0 or v_taux is not null then round(v_charges, 2) end,
+    'benefice_partiel', (v_taux is null and exists (select 1 from jsonb_array_elements(v_cmds) x))
+                        or exists (select 1 from jsonb_array_elements(v_gls) x where x ->> 'benefice' is null),
     'livraisons', v_livraisons, 'commandes_comptees', v_n, 'commandes_incompletes', v_inc,
     'ventes_ht_comptees', round(v_ventes, 2), 'couts_ht_comptes', round(v_couts, 2),
     'commandes', v_cmds::json, 'gls', v_gls::json,

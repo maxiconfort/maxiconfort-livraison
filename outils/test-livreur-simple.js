@@ -234,6 +234,8 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
     && /'benefice_taux_charges_gls_pct', 'gls_cout_colis_ht'\], tout = true;/.test(html) && /benefice_taux_charges_gls_pct,gls_cout_colis_ht\)\)/.test(html));
   const hG = p.dropBeneficeHtmlDe({ ok: true, benefice: 10, commandes_comptees: 1, commandes: [], gls: [{ cmd_id: '#G1', gls: 'retour', vente_ht: 1, cout_ht: 1, benefice: -5, etat: 'complet' }], province_non_calculee: [] });
   test('détail du bénéfice : ouvrirCmd reçoit l\'identifiant EXACT (« (GLS, retour) » affiché à part)', /ouvrirCmd\('#G1'\)/.test(hG) && /\(GLS, retour\)/.test(hG), hG);
+  const hP2 = p.encSimpleHtmlDe({ ok: true, benefice: 63, benefice_partiel: true, reglage_manquant: true, livraisons: 2 }, [], '2026-12-03');
+  test('taux de nos livreurs vide : la part GLS calculée s\'affiche (63 €) avec l\'avertissement « Bénéfice PARTIEL »', /63/.test(hP2) && /Bénéfice PARTIEL/.test(hP2), hP2);
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
   bac.dropPageInit = async () => {};
   await bac.dropParDefaut('p-m', 5);

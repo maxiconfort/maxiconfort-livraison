@@ -163,3 +163,9 @@ test('après livraison : seul un RETOUR est écrit (état du suivi), jamais le s
   assert.equal(majApresLivraison('livre', { etat: 'livre' }, 'x'), null);
   assert.equal(majApresLivraison('livre', { etat: 'transit' }, 'x'), null);
 });
+test('après livraison : fenêtre comptée depuis la CONFIRMATION par le suivi, pas la date de livraison prévue', () => {
+  // livraison prévue il y a longtemps, confirmée par le suivi hier : surveillée
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-09-01', gls_livraison_verif_at: '2026-12-02T09:00:00Z' }, '2026-12-03'), true);
+  // date prévue récente mais confirmation ancienne : plus surveillée
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-12-01', gls_livraison_verif_at: '2026-10-01T09:00:00Z' }, '2026-12-03'), false);
+});

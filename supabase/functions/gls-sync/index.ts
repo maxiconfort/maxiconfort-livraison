@@ -521,11 +521,12 @@ Deno.serve(async (req: Request) => {
   // ── 03/12/2026 (045) : commandes GLS DÉJÀ livrées depuis moins de JOURS_SURVEILLANCE_RETOUR jours : un RETOUR après livraison est
   // constaté (gls_livraison_etat = 'retour' seulement : le statut « livré » reste, aucun SMS, aucune alerte au client)
   try {
-    const depuis = new Date(Date.now() - JOURS_SURVEILLANCE_RETOUR * 86400000).toISOString().slice(0, 10);
+    // fenêtre : CONFIRMATION de la livraison par le suivi (gls_livraison_verif_at), pas la date de livraison prévue
+    const depuis = new Date(Date.now() - (JOURS_SURVEILLANCE_RETOUR + 1) * 86400000).toISOString();
     const { data: livrees } = await sb.from('commandes')
-      .select('id, statut, tracking_transporteur, date_livraison, gls_livraison_etat')
+      .select('id, statut, tracking_transporteur, date_livraison, gls_livraison_etat, gls_livraison_verif_at')
       .eq('transporteur', 'GLS').eq('statut', 'livré').eq('gls_livraison_etat', 'livre')
-      .gte('date_livraison', depuis).not('tracking_transporteur', 'is', null);
+      .gte('gls_livraison_verif_at', depuis).not('tracking_transporteur', 'is', null);
     const aujourdHui = jourParis();
     for (const cmd of (livrees || [])) {
       if (!doitSurveillerApresLivraison(cmd, aujourdHui) || !numerosColis(cmd.tracking_transporteur).length) continue;

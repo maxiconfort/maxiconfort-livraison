@@ -6519,6 +6519,7 @@ function encSimpleHtmlDe(b, blocs, jour) {
       (b.benefice == null ? 'non calculé' : eur(b.benefice)) + '</div>' +
       '<div style="font-size:14px;color:var(--t2);margin-top:4px">' + (b.charges_ht != null ? 'charges déduites : ' + eur(b.charges_ht) + ' · ' : '') +
       (b.livraisons || 0) + ' livraison' + ((b.livraisons || 0) > 1 ? 's' : '') + '</div>';
+    if (b.benefice_partiel && b.benefice != null) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">⚠️ Bénéfice PARTIEL : une part n\'est pas calculée (réglage manquant ou coût inconnu)</div>';
     if (b.reglage_manquant) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Taux de charges non renseigné (page Dropshipping, Réglages)</div>';
     if (b.reglage_gls_manquant && (b.gls || []).length) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Réglages GLS (taux de charges GLS, coût par colis) non renseignés (page Dropshipping, Réglages)</div>';
     if (b.commandes_incompletes) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">' + b.commandes_incompletes + ' commande(s) au coût inconnu ou au réglage manquant, non comptée(s) — voir le détail</div>';

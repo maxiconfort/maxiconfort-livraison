@@ -62,6 +62,9 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await db.exec(m019.slice(iG, fG) + 'for each row execute function public._garde_livreur_commandes();');
   // colonnes du suivi GLS et des litiges (migration 021 et antérieures, en service dans la vraie base)
   await db.exec('alter table public.commandes add column if not exists gls_livraison_etat text; alter table public.commandes add column if not exists gls_livraison_detail text; alter table public.commandes add column if not exists litige_statut text;');
+  // commande GLS DÉJÀ livrée (suivi confirmé) AVANT la mise en ligne de la 045 : jamais comptée
+  await db.exec(`insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, gls_livraison_etat) values
+    ('#OLDGLS', 'Client fictif', '[{"produit":"Article fictif ancien","qte":1}]'::jsonb, 100, null, 'GLS', 'livré', to_char(current_date, 'YYYY-MM-DD'), 'livre')`);
   let arret = false;
   for (const m of ['004_add_composants_to_produits.sql', '020_depenses_livreur_restreint.sql', '024_stock_correspondance.sql', '025_stock_comptage_fiabilite.sql',
                    '031_ancienne_offre.sql', '038b_depenses_verrou_caisse_validee.sql', '039_arrivages_prix_revient.sql', '040_deduction_stock_serveur.sql',
@@ -179,7 +182,10 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('litige ouvert APRÈS la livraison : retiré le jour où on l\'apprend (ligne −321)', (B.gls || []).some((x) => x.cmd_id === '#G1' && x.gls === 'retour' && x.benefice === -321)
     && Math.abs(B.benefice - (total1 - 321)) < 0.005, B.gls);
   test('bénéfice refusé hors administrateur', (await rpc('livreur', 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis');
-  test('commande GLS déjà livrée AVANT la 045 (aucun événement) : jamais comptée', !(B.gls || []).some((x) => x.cmd_id === '#OLDGLS'));
+  await q(P, "update public.commandes set gls_livraison_detail = 'relu après la 045' where id = '#OLDGLS'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('commande GLS déjà livrée AVANT la 045 (créée avant, relue après) : aucun événement, jamais comptée',
+    (await nb("public.commandes where id = '#OLDGLS'")) === 1 && (await nb("public.gls_benefice_evenements where cmd_id = '#OLDGLS'")) === 0 && !(B.gls || []).some((x) => x.cmd_id === '#OLDGLS'));
 
   console.log('\n5. PR 34 : valeurs FIGÉES à la livraison GLS, litige ROUVERT après clôture');
   await cmd('#G3', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
@@ -203,6 +209,56 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q(P, "update public.commandes set litige_statut = 'ouvert' where id = '#G5'");
   test('litige ROUVERT après clôture, après la livraison : retiré du bénéfice (événement « retour »)',
     (await nb("public.gls_benefice_evenements where cmd_id = '#G5' and nature = 'retour'")) === 1, await q(P, "select nature from public.gls_benefice_evenements where cmd_id = '#G5'"));
+
+  console.log('\n6. PR 34 (2e avis) : taux de nos livreurs vide ; livraison GLS à coût inconnu complétée UNE fois ; retour arrière');
+  await q(P, "update public.parametres set valeur = '' where cle = 'benefice_taux_charges_pct'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const sommeGls = (B.gls || []).filter((x) => x.benefice !== null).reduce((s2, x) => s2 + x.benefice, 0);
+  test('taux de NOS livreurs vide : la part GLS calculée s\'affiche quand même (bénéfice partiel, avertissement)',
+    B.benefice !== null && Math.abs(B.benefice - sommeGls) < 0.005 && B.benefice_partiel === true && B.reglage_manquant === true, { b: B.benefice, sommeGls });
+  await q(P, "update public.parametres set valeur = '10' where cle = 'benefice_taux_charges_pct'");
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz6', 'Article fictif sans coût', 'Accessoire', 60, 0)");
+  await q(P, "update public.parametres set valeur = '12' where cle = 'gls_cout_colis_ht'");
+  await cmd('#G6', [{ produitId: 'pz6', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G6'");
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#G6'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const g6 = (B.gls || []).filter((x) => x.cmd_id === '#G6');
+  test('livraison puis retour à coût INCONNU : « incomplet » des deux côtés, rien compté, vente et colis figés',
+    g6.length === 2 && g6.every((x) => x.benefice === null && x.etat === 'incomplet' && x.vente_ht === 100 && x.colis === 1), g6);
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz6', 20, 'CUMP')");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  let g6b = (B.gls || []).filter((x) => x.cmd_id === '#G6');
+  test('coût connu ensuite : complété UNE fois — livraison +63 (100 × 0,95 − 20 − 12), retour −63, mêmes valeurs',
+    g6b.length === 2 && g6b.some((x) => x.gls === 'livre' && x.benefice === 63) && g6b.some((x) => x.gls === 'retour' && x.benefice === -63), g6b);
+  await q(P, "update public.produits_revient set prix_revient_ht = 90 where produit_id = 'pz6'");
+  await q(P, "update public.parametres set valeur = '40' where cle = 'gls_cout_colis_ht'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  g6b = (B.gls || []).filter((x) => x.cmd_id === '#G6');
+  test('valeurs complétées FIGÉES : coût et coût par colis changés ensuite → inchangé (+63 / −63)',
+    g6b.some((x) => x.gls === 'livre' && x.benefice === 63) && g6b.some((x) => x.gls === 'retour' && x.benefice === -63), g6b);
+
+  // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
+  const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');
+  const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);
+    let fin = k; if (src.slice(k + 1).startsWith('grant execute')) fin = src.indexOf('\n', k + 1); return src.slice(i, fin + 1); };
+  const m41 = lireMigration('041_dropshipping_provenance.sql').split('\r').join(''), m44 = lireMigration('044_livreur_automatique.sql').split('\r').join('');
+  const rejeu = bloc(m41, 'create or replace function interne.l041_decomposer') + bloc(m44, 'create or replace function interne.l044_dispo')
+    + bloc(m44, 'create or replace function public.liv_benefice_jour');
+  const ra = src45.indexOf('--   begin;'), rb = src45.indexOf('--   commit;', ra);
+  const retour = src45.slice(ra, rb + '--   commit;'.length).split('\n').map((l) => l.replace(/^--   /, ''))
+    .map((l) => (/^-- ensuite seulement/.test(l) ? rejeu + l : l)).join('\n');
+  let eRa = null; await contexte(P); try { await db.exec(retour); } catch (err) { eRa = err.message; } finally { await db.exec('reset role'); }
+  const restes = Number((await un(P, "select count(*)::int as n from pg_proc p join pg_namespace s on s.oid = p.pronamespace where (s.nspname = 'interne' and p.proname like 'l045\\_%') or (s.nspname = 'public' and p.proname in ('liv_alias_enregistrer', 'liv_libelles_a_relier'))")).n);
+  const srcDec = (await un(P, "select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'interne' and p.proname = 'l041_decomposer'")).prosrc;
+  const srcBen = (await un(P, "select prosrc from pg_proc where proname = 'liv_benefice_jour'")).prosrc;
+  test('retour arrière COMPLET joué sans erreur : plus aucune fonction ni déclencheur de la 045 ; découpage de la 041 et bénéfice de la 044 rétablis',
+    eRa === null && restes === 0 && !/l045/.test(srcDec) && !/gls_en_route/.test(srcBen)
+    && (await nb("pg_trigger where tgname in ('commandes_gls_045', 'produits_alias_norm', 'produits_alias_journal')")) === 0, { eRa, restes });
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('après le retour arrière : bénéfice de la 044 (GLS « non calculée » à part), comportement d\'avant', B.ok && Array.isArray(B.province_non_calculee) && B.gls === undefined, Object.keys(B));
+  let eRe = null; try { await db.exec(lireMigration('045_encaissements_gls.sql')); } catch (err) { eRe = err.message; }
+  test('045 RÉAPPLIQUÉE après le retour arrière (auto-contrôle passé)', eRe === null, eRe);
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);

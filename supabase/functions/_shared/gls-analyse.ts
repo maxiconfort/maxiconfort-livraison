@@ -316,9 +316,11 @@ export function exclusionSansScan(note: string | null | undefined): null | 'tout
 // l'état du suivi change (gls_livraison_etat = 'retour', le déclencheur de la 045 retire alors la vente du bénéfice du jour) —
 // jamais le statut de la commande, jamais de message au client.
 export const JOURS_SURVEILLANCE_RETOUR = 30;
+// (PR 34, 2e avis) la fenêtre part de la CONFIRMATION de livraison par le suivi (gls_livraison_verif_at, posé par cette fonction
+// au passage à « livré »), jamais de la date de livraison prévue ; à défaut seulement, la date de livraison
 export function doitSurveillerApresLivraison(cmd: any, aujourdHui: string, jours = JOURS_SURVEILLANCE_RETOUR): boolean {
   if (!cmd || cmd.statut !== 'livré' || cmd.gls_livraison_etat !== 'livre') return false;
-  const d = String(cmd.date_livraison || '');
+  const d = cmd.gls_livraison_verif_at ? (dateParis(String(cmd.gls_livraison_verif_at)) || '') : String(cmd.date_livraison || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !/^\d{4}-\d{2}-\d{2}$/.test(aujourdHui)) return false;
   const ecart = (Date.parse(aujourdHui + 'T12:00:00Z') - Date.parse(d + 'T12:00:00Z')) / 86400000;
   return ecart >= 0 && ecart <= jours;
