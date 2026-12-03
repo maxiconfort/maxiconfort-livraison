@@ -6,6 +6,9 @@
 --    identifiant de produit existant, sinon nom EXACTEMENT égal à celui d'UNE seule fiche active. Sinon la pièce n'a pas de
 --    produit : « à régulariser » au « livré » (ni achat, ni sortie de stock, coût inconnu), « À voir avec le bureau » dans la liste
 --    du matin. Interrupteur éteint : découpage de la 041 inchangé (interne.l041_decomposer, qui appelle interne.l045_produit_ligne).
+-- 1 bis. LIBELLÉS DE VENTE → FICHE (table public.produits_alias : libelle, libelle_norm, produit_id, source, cree_par, cree_at,
+--    maj_at) : consultés EN PREMIER (identifiant de produit, sinon libellé de vente connu, sinon nom exact d'une seule fiche, sinon
+--    « à régulariser ») ; écriture administrateur seulement, depuis l'écran (aucune correspondance réelle dans ce fichier).
 -- 2. UNITÉ DU CAMION AU LIBELLÉ AMBIGU (ligne sans produit, nom commun à plusieurs fiches) : jamais reprise (044) ET désormais
 --    DÉCOMPTÉE du dépôt pour CHACUNE des fiches homonymes (prudence : l'article est peut-être l'une d'elles, il ne peut plus servir
 --    deux fois). Elle reste signalée « à rattacher ».
@@ -30,6 +33,10 @@
 --   -- interne.l044_dispo » et « create or replace function public.liv_benefice_jour » de la 044 (et leurs « revoke » / « grant ») ;
 --   -- ensuite seulement :
 --   drop function if exists interne.l045_produit_ligne(text, text), interne.l045_colis(jsonb, text, integer), interne.l045_benefice_cmd(text, numeric, numeric);
+--   drop function if exists public.liv_alias_enregistrer(text, text, text), public.liv_libelles_a_relier(), interne.l045_produit_sur(text, text);
+--   drop trigger if exists produits_alias_norm on public.produits_alias;
+--   drop function if exists interne.l045_alias_norm(), interne.l045_norm(text);
+--   -- la table produits_alias (correspondances saisies) peut rester
 --   -- la table gls_benefice_evenements et le réglage gls_cout_colis_ht peuvent rester (lus par rien d'autre)
 --   commit;
 
@@ -51,20 +58,117 @@ on conflict (cle) do nothing;
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- 1. Correspondance SÛRE d'une ligne de commande avec une fiche (automatisme allumé)
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-create or replace function interne.l045_produit_ligne(p_id text, p_nom text) returns text
-language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare r text; n integer;
+-- LIBELLÉS DE VENTE → FICHE PRODUIT (demande de Borhen du 03/12 : commandes du site, TikTok et LBC reconnues avec certitude dès le
+-- premier coup). Table public.produits_alias : un libellé de vente (tel qu'il arrive dans la commande) relié à UNE fiche ; comparé
+-- après normalisation (casse, accents, espaces, tirets, « × » / « x »). Écriture : ADMINISTRATEUR seulement (écran Dropshipping,
+-- « Libellés de vente », ou fonction liv_alias_enregistrer) ; lecture : administrateur ; les fonctions de la base la consultent.
+-- AUCUNE correspondance réelle dans ce fichier (dépôt public) : elles sont saisies dans l'appli ou chargées à part.
+create or replace function interne.l045_norm(p text) returns text
+language sql immutable set search_path = pg_catalog as $$
+  select nullif(btrim(regexp_replace(regexp_replace(
+           translate(lower(coalesce(p, '')), 'àâäáãåçéèêëíìîïñóòôöõúùûüýÿœ×–—_', 'aaaaaaceeeeiiiinooooouuuuyyox-- '),
+           '[-/,;:.()]+', ' ', 'g'), '\s+', ' ', 'g')), '') $$;
+
+create table if not exists public.produits_alias (
+  id bigint generated always as identity primary key,
+  libelle text not null check (btrim(libelle) <> ''),
+  libelle_norm text not null,
+  produit_id text not null references public.produits(id) on update cascade on delete cascade,
+  source text check (source is null or source in ('site', 'tiktok', 'lbc', 'autre')),
+  cree_par text,
+  cree_at timestamptz not null default now(),
+  maj_at timestamptz not null default now()
+);
+create unique index if not exists produits_alias_norm_idx on public.produits_alias (libelle_norm);
+alter table public.produits_alias enable row level security;
+revoke all on public.produits_alias from public, anon, authenticated;
+grant select, insert, update, delete on public.produits_alias to anon;
+grant usage on sequence public.produits_alias_id_seq to anon;
+drop policy if exists sess_admin on public.produits_alias;
+create policy sess_admin on public.produits_alias for all to anon
+  using ((select public.session_role()) = 'admin') with check ((select public.session_role()) = 'admin');
+
+create or replace function interne.l045_alias_norm() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
 begin
-  if not interne.l044_auto() then return interne.l040_trouver_produit(p_id, p_nom); end if;   -- éteint : règle de la 040 / 041
+  new.libelle := btrim(new.libelle);
+  new.libelle_norm := interne.l045_norm(new.libelle);
+  if new.libelle_norm is null then raise exception using errcode = 'P0001', message = 'ALIAS_VIDE : libellé de vente vide'; end if;
+  new.maj_at := now();
+  if tg_op = 'INSERT' then new.cree_par := coalesce(new.cree_par, interne.l041_acteur()); end if;
+  return new;
+end $$;
+revoke all on function interne.l045_alias_norm() from public, anon, authenticated;
+drop trigger if exists produits_alias_norm on public.produits_alias;
+create trigger produits_alias_norm before insert or update on public.produits_alias for each row execute function interne.l045_alias_norm();
+
+-- correspondance SÛRE (sans approximation) : identifiant, sinon libellé de vente connu, sinon nom (normalisé) d'UNE seule fiche active
+create or replace function interne.l045_produit_sur(p_id text, p_nom text) returns text
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare r text; n integer; v_norm text := interne.l045_norm(p_nom);
+begin
   if coalesce(p_id, '') <> '' then
     select id into r from public.produits where id = p_id;
     if found then return r; end if;
   end if;
-  if coalesce(btrim(p_nom), '') = '' then return null; end if;
-  select count(*), min(id) into n, r from public.produits where coalesce(actif, true) and btrim(coalesce(nom, '')) = btrim(p_nom);
+  if v_norm is null then return null; end if;
+  select produit_id into r from public.produits_alias where libelle_norm = v_norm;
+  if found then return r; end if;
+  select count(*), min(id) into n, r from public.produits where coalesce(actif, true) and interne.l045_norm(nom) = v_norm;
   return case when n = 1 then r end;   -- aucune ou plusieurs fiches de ce nom : pas de correspondance sûre
 end $$;
+revoke all on function interne.l045_produit_sur(text, text) from public, anon, authenticated;
+
+-- rapprochement d'une ligne : libellé de vente connu D'ABORD (même interrupteur éteint) ; automatisme allumé : correspondance sûre
+-- seulement ; éteint : sinon la règle de la 040 / 041 (approchée)
+create or replace function interne.l045_produit_ligne(p_id text, p_nom text) returns text
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare r text;
+begin
+  if interne.l044_auto() then return interne.l045_produit_sur(p_id, p_nom); end if;
+  if coalesce(p_id, '') <> '' and exists (select 1 from public.produits where id = p_id) then return p_id; end if;
+  select produit_id into r from public.produits_alias where libelle_norm = interne.l045_norm(p_nom);
+  if found then return r; end if;
+  return interne.l040_trouver_produit(p_id, p_nom);
+end $$;
 revoke all on function interne.l045_produit_ligne(text, text) from public, anon, authenticated;
+
+-- écran administrateur : enregistrer (ou corriger) un libellé de vente ; une régularisation mémorise le libellé pour la suite
+create or replace function public.liv_alias_enregistrer(p_libelle text, p_produit_id text, p_source text default null) returns json
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare v_id bigint;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  if interne.l045_norm(p_libelle) is null then return json_build_object('ok', false, 'erreur', 'libelle_vide'); end if;
+  if not exists (select 1 from public.produits where id = p_produit_id) then return json_build_object('ok', false, 'erreur', 'produit_introuvable'); end if;
+  insert into public.produits_alias (libelle, libelle_norm, produit_id, source)
+  values (p_libelle, interne.l045_norm(p_libelle), p_produit_id, case when p_source in ('site', 'tiktok', 'lbc', 'autre') then p_source end)
+  on conflict (libelle_norm) do update set produit_id = excluded.produit_id, libelle = excluded.libelle, source = coalesce(excluded.source, produits_alias.source)
+  returning id into v_id;
+  perform interne.l041_journal('alias_enregistre', null, null, null, null, jsonb_build_object('alias_id', v_id, 'libelle', p_libelle, 'produit_id', p_produit_id));
+  return json_build_object('ok', true, 'id', v_id);
+end $$;
+revoke all on function public.liv_alias_enregistrer(text, text, text) from public, anon, authenticated;
+grant execute on function public.liv_alias_enregistrer(text, text, text) to anon;   -- rôle administrateur vérifié DANS la fonction
+
+-- écran administrateur : libellés de vente SANS correspondance sûre dans les commandes des 60 derniers jours (non annulées)
+create or replace function public.liv_libelles_a_relier() returns json
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  return json_build_object('ok', true, 'libelles', coalesce((select json_agg(json_build_object('libelle', z.lib, 'commandes', z.n, 'exemple', z.ex) order by z.n desc, z.lib)
+    from (select min(coalesce(nullif(l.value ->> 'nom', ''), l.value ->> 'produit')) as lib, count(distinct c.id) as n, min(c.id) as ex
+            from public.commandes c
+            cross join lateral jsonb_array_elements(case when jsonb_typeof(c.lignes) = 'array' and jsonb_array_length(c.lignes) > 0 then c.lignes
+                                                         else jsonb_build_array(jsonb_build_object('produit', c.produit)) end) l
+           where coalesce(c.statut, '') not in ('annulé', 'annule') and coalesce(c.created_at, now()) > now() - interval '60 days'
+             and jsonb_typeof(l.value) = 'object'
+             and interne.l045_norm(coalesce(nullif(l.value ->> 'nom', ''), l.value ->> 'produit')) is not null
+             and interne.l045_produit_sur(l.value ->> 'produitId', coalesce(nullif(l.value ->> 'nom', ''), l.value ->> 'produit')) is null
+           group by interne.l045_norm(coalesce(nullif(l.value ->> 'nom', ''), l.value ->> 'produit'))) z), '[]'::json));
+end $$;
+revoke all on function public.liv_libelles_a_relier() from public, anon, authenticated;
+grant execute on function public.liv_libelles_a_relier() to anon;   -- rôle administrateur vérifié DANS la fonction
 
 create or replace function interne.l041_decomposer(p_lignes jsonb, p_produit text, p_qte jsonb)
 returns table (ligne_idx integer, piece_idx integer, produit_id text, libelle text, composant_de text)

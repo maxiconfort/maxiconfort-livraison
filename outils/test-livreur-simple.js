@@ -204,6 +204,20 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   test('page simple : bénéfice net en grand, charges déduites, livraisons, bloc « Ranou : il me doit 260 € », lignes Espèces / CB / Virement / Achats, bouton « J\'ai reçu l\'argent »',
     /Bénéfice net/.test(hE) && /812,50/.test(hE) && /charges déduites : 95/.test(hE) && /7 livraisons/.test(hE) && /Ranou : il me doit 260/.test(hE)
     && /Espèces/.test(hE) && /CB/.test(hE) && /Virement à vérifier/.test(hE) && /Achats fournisseurs/.test(hE) && /validerRemiseCaisse\('t_T1'\)/.test(hE) && /En route GLS : 2 colis/.test(hE), hE);
+
+  console.log('\n9. LIBELLÉS DE VENTE → FICHE (écran administrateur, 045)');
+  ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: { ok: true, id: 1 } }) }));
+  bac.produits = [{ id: 'p-m', nom: 'Matelas fictif' }];
+  test('045 absente : section non affichée', bac.dropAliasHtml({ aRelier: null, alias: [] }) === '');
+  const hAl = bac.dropAliasHtml({ aRelier: [{ libelle: 'Matelas fictif TikTok', commandes: 2 }], alias: [{ id: 4, libelle: 'Matelas fictif LBC', produit_id: 'p-m', source: 'lbc' }] });
+  test('libellé à relier avec choix de la fiche et « Relier » ; libellés déjà reliés avec « Retirer »', /Matelas fictif TikTok/.test(hAl) && /dropAliasRelier\(0\)/.test(hAl)
+    && /Matelas fictif LBC → Matelas fictif/.test(hAl) && /dropAliasRetirer\(4\)/.test(hAl), hAl);
+  bac.dropAdm.aRelier = [{ libelle: 'Matelas fictif TikTok', commandes: 2 }];
+  bac.dropPageInit = async () => {};
+  bac.document.getElementById('drop-al-0').value = 'p-m';
+  await bac.dropAliasRelier(0);
+  const envA = bac._envois.find((x) => rpcVers(x) === 'liv_alias_enregistrer');
+  test('« Relier » : une seule demande à la base (liv_alias_enregistrer : libellé, fiche)', envA && envA.body.p_libelle === 'Matelas fictif TikTok' && envA.body.p_produit_id === 'p-m', bac._envois);
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
   bac.dropPageInit = async () => {};
   await bac.dropParDefaut('p-m', 5);

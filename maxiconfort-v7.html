@@ -7159,11 +7159,13 @@ async function dropPageInit() {
   if (!dropAdm.date) { var d = new Date(); dropAdm.date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   var res = await Promise.all([dropLire('fournisseurs', 'select=*&order=nom'), dropLire('fournisseur_prix', 'select=*'), dropLire('drop_produits', 'select=*'),
     dropRpc('drop_controler', {}), dropRpc('drop_bilan_jour', { p_date: dropAdm.date }), dropLire('parametres', 'select=cle,valeur&or=(cle.like.drop_*,cle.in.(livreur_auto_actif,benefice_taux_charges_pct))'),
-    dropRpc('drop_tampon_etat', {})]);
+    dropRpc('drop_tampon_etat', {}), dropRpc('liv_libelles_a_relier', {}), dropLire('produits_alias', 'select=id,libelle,produit_id,source&order=libelle')]);
   dropAdm.fournisseurs = res[0] || []; dropAdm.prix = res[1] || []; dropAdm.actifs = res[2] || [];
   dropAdm.alertes = (res[3].corps && res[3].corps.alertes) || []; dropAdm.bilan = res[4].corps && res[4].corps.ok ? res[4].corps : null;
   dropAdm.reglages = {}; (res[5] || []).forEach(function(r) { dropAdm.reglages[r.cle] = r.valeur; });
   dropAdm.tampon = (res[6].corps && res[6].corps.ok) ? res[6].corps : null;
+  dropAdm.aRelier = (res[7] && res[7].corps && res[7].corps.ok) ? res[7].corps.libelles : null;   // v7.5.213 (045) : null = 045 absente
+  dropAdm.alias = Array.isArray(res[8]) ? res[8] : [];
   dropPageRendre();
 }
 function dropBilanHtml(b) {
@@ -7199,6 +7201,7 @@ function dropPageRendre() {
     '<input id="drop-f-adresse" placeholder="Adresse" style="flex:2 1 220px;padding:8px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)">' +
     '<input id="drop-f-tel" placeholder="Téléphone (facultatif)" style="flex:1 1 140px;padding:8px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)">' +
     '<button class="btn btn-p" onclick="dropAjouterFournisseur()">+ Ajouter</button></div></div>';
+  h += dropAliasHtml(A);
   h += dropTamponHtml(A);
   // références : activation + prix par fournisseur (2 ou 3), recherche
   var rech = String(A.recherche || '').toLowerCase();
@@ -7271,6 +7274,41 @@ async function dropBasculerAuto(on) {
     try { dropAutoVerifier(true); } catch(e) {}
     dropPageInit();
   }
+}
+// v7.5.213 (045) : LIBELLÉS DE VENTE → FICHE (table produits_alias, administrateur) : libellés des commandes du site, TikTok, LBC
+// sans correspondance sûre (« Relier » mémorise le libellé pour toutes les commandes suivantes), libellés déjà reliés (retirer).
+function dropAliasHtml(A) {
+  if (A.aRelier == null) return '';
+  var prods = (typeof produits !== 'undefined' ? produits : []).filter(function(p) { return p && p.id; })
+    .slice().sort(function(a, b) { return String(a.nom || '').localeCompare(String(b.nom || '')); });
+  var choix = function(id) { return '<select id="' + id + '" style="flex:1 1 200px;padding:6px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"><option value="">Fiche produit…</option>' +
+    prods.map(function(p) { return '<option value="' + dropEchap(p.id) + '">' + dropEchap(p.nom) + '</option>'; }).join('') + '</select>'; };
+  var nomP = function(id) { var p = prods.find(function(x) { return x.id === id; }); return p ? p.nom : id; };
+  var h = '<div class="card" style="margin-bottom:14px"><div class="card-t">🏷️ Libellés de vente → fiche produit</div>' +
+    '<div style="font-size:12px;color:var(--t3);margin-bottom:6px">Une commande dont le libellé n\'est relié à aucune fiche est « à régulariser » (ni achat, ni sortie de stock). Relier une fois suffit pour toutes les suivantes.</div>';
+  h += (A.aRelier.length ? A.aRelier.map(function(x, i) {
+    return '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0;border-top:1px solid var(--brd);font-size:13px"><span style="flex:2 1 220px"><strong>' + dropEchap(x.libelle) + '</strong> <small style="color:var(--t3)">' + x.commandes + ' commande(s)</small></span>' +
+      choix('drop-al-' + i) + '<button class="btn btn-sm btn-p" onclick="dropAliasRelier(' + i + ')">Relier</button></div>';
+  }).join('') : '<div style="font-size:13px;color:var(--t3)">Aucun libellé à relier.</div>');
+  if ((A.alias || []).length) h += '<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;font-weight:700">Libellés déjà reliés (' + A.alias.length + ')</summary>' +
+    A.alias.map(function(a) { return '<div style="display:flex;gap:6px;align-items:center;padding:4px 0;font-size:12px;border-top:1px solid var(--brd)"><span style="flex:1">' + dropEchap(a.libelle) + ' → ' + dropEchap(nomP(a.produit_id)) + (a.source ? ' <small>(' + dropEchap(a.source) + ')</small>' : '') + '</span>' +
+      '<button class="btn btn-sm" onclick="dropAliasRetirer(' + a.id + ')">Retirer</button></div>'; }).join('') + '</details>';
+  return h + '</div>';
+}
+async function dropAliasRelier(i) {
+  var x = (dropAdm.aRelier || [])[i], sel = document.getElementById('drop-al-' + i);
+  if (!x || !sel || !sel.value) { toast('Choisissez la fiche produit', 'err'); return; }
+  var r = await dropRpc('liv_alias_enregistrer', { p_libelle: x.libelle, p_produit_id: sel.value, p_source: null });
+  if (r.httpOk && r.corps && r.corps.ok) { toast('✅ Libellé relié : les prochaines commandes seront reconnues', 'ok'); dropPageInit(); }
+  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+}
+async function dropAliasRetirer(id) {
+  if (!confirm('Retirer ce libellé ? Les prochaines commandes portant ce libellé seront « à régulariser ».')) return;
+  try {
+    var r = await fetch(SUPABASE_URL + '/rest/v1/produits_alias?id=eq.' + encodeURIComponent(id), { method: 'DELETE', headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } });
+    if (!r.ok) { toast('⛔ Non retiré (HTTP ' + r.status + ')', 'err'); return; }
+    toast('Libellé retiré', 'ok'); dropPageInit();
+  } catch(e) { toast('📵 Pas de réseau : non retiré', 'err'); }
 }
 async function dropSauverReglages() {
   var cles = ['drop_camion_alerte_jours', 'drop_tampon_alerte_jours', 'drop_gls_cout_commande_ht', 'drop_charges_fixes_jour_ht', 'drop_tva_pct', 'benefice_taux_charges_pct'], tout = true;

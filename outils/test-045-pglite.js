@@ -109,6 +109,31 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && (await nb("public.drop_alertes where type = 'a_regulariser' and cmd_id = '#S1'")) === 1, { e, pS1 });
 
   // =========================================================================================================================
+  console.log('\n2 bis. LIBELLÉS DE VENTE → FICHE (public.produits_alias) : reconnus avec certitude dès le premier coup');
+  test('normalisation : casse, accents, espaces, tirets, « × »', (await un(P, "select interne.l045_norm('  MATELAS  Mémoire-de-forme 160×200 ') as n")).n === 'matelas memoire de forme 160x200');
+  let rA = await rpc('livreur', 'public.liv_alias_enregistrer($1, $2, $3)', ['Matelas fictif LBC 160x200', 'pm2', 'lbc']);
+  test('enregistrement d\'un libellé refusé au livreur ; table illisible et non modifiable hors administrateur', rA.erreur === 'admin_requis'
+    && (await q('livreur', 'select * from public.produits_alias')).length === 0
+    && /row-level security|violates/.test((await echec('collab', "insert into public.produits_alias (libelle, libelle_norm, produit_id) values ('x', 'x', 'pm2')")) || ''));
+  rA = await rpc('admin', 'public.liv_alias_enregistrer($1, $2, $3)', ['Matelas fictif LBC 160x200', 'pm2', 'lbc']);
+  test('administrateur : libellé enregistré (sans SQL, par la fonction de l\'écran), journalisé', rA.ok && (await nb("public.drop_journal where action = 'alias_enregistre'")) === 1);
+  test('rapprochement : libellé connu (autre casse, tirets, ×) → la fiche, dès le premier coup', (await un(P,
+    `select produit_id from interne.l041_decomposer('[{"produit":"MATELAS fictif - lbc 160×200","qte":1}]'::jsonb, null, '1'::jsonb)`)).produit_id === 'pm2');
+  await cmd('#S3', [{ produit: 'Matelas fictif TikTok', qte: 1 }], 480);
+  let LR = await rpc('admin', 'public.liv_libelles_a_relier()');
+  test('écran : libellés sans correspondance sûre listés (dont « Matelas fictif TikTok »), refusé hors administrateur',
+    LR.ok && LR.libelles.some((x) => x.libelle === 'Matelas fictif TikTok') && (await rpc('livreur', 'public.liv_libelles_a_relier()')).erreur === 'admin_requis', LR);
+  await rpc('admin', 'public.liv_alias_enregistrer($1, $2, $3)', ['Matelas fictif TikTok', 'pm2', 'tiktok']);
+  LR = await rpc('admin', 'public.liv_libelles_a_relier()');
+  test('régularisation mémorisée : le libellé n\'est plus « à relier », et la commande se découpe sur la fiche',
+    !LR.libelles.some((x) => x.libelle === 'Matelas fictif TikTok')
+    && (await un(P, "select produit_id from interne.l041_decomposer((select lignes from public.commandes where id = '#S3'), null, '1'::jsonb)")).produit_id === 'pm2', LR);
+  await interrupteur('0');
+  test('interrupteur éteint : le libellé connu est aussi consulté en premier', (await un(P,
+    `select produit_id from interne.l041_decomposer('[{"produit":"matelas fictif tiktok","qte":1}]'::jsonb, null, '1'::jsonb)`)).produit_id === 'pm2');
+  await interrupteur('1');
+
+  // =========================================================================================================================
   console.log('\n3. UNITÉ DU CAMION AU LIBELLÉ AMBIGU : jamais reprise, et décomptée (jamais servie deux fois)');
   await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, charge_at, status) values ('Livreur-A', 'Article double', 1, '#X0', now() - interval '1 day', 'en_camion')");
   await cmd('#D5', [{ produitId: 'pd5', qte: 1 }], 36);
