@@ -6443,7 +6443,7 @@ function dropAchatsAutoHtmlDe(A) {
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Aucun achat automatique ce jour.</div>';
   if (al.length) h += '<div class="card-t" style="margin:10px 0 6px;color:var(--orange)">⚠️ Anomalies à régulariser (' + al.length + ')</div>' + al.map(function(x) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--brd);font-size:12px"><span style="flex:1">' + dropEchap(x.message) + '</span>' +
-      (x.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(x.cmd_id) + '\')">Voir</button>' : '') + '<button class="btn btn-sm" onclick="dropAnomalieVue(' + x.id + ')">Vu</button></div>';
+      (x.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(x.cmd_id) + '\')">Voir</button>' : '') + (/^gls_suivi:/.test(x.cle || '') && x.cmd_id ? '<button class="btn btn-sm" onclick="dropGlsReprendre(\'' + dropEchap(x.cmd_id) + '\')">↻ Reprendre</button>' : '') + '<button class="btn btn-sm" onclick="dropAnomalieVue(' + x.id + ')">Vu</button></div>';
   }).join('');
   return h;
 }
@@ -6591,6 +6591,15 @@ async function dropGlsRegulariser() {
   var r = await dropRpc('liv_gls_regulariser', { p_date: dropBenef.date });
   if (r.httpOk && r.corps && r.corps.ok) { toast(r.corps.restantes ? '⚠️ ' + r.corps.restantes + ' livraison(s) GLS encore incomplète(s) (coût, colis ou réglage manquant)' : '✅ Livraisons GLS régularisées', r.corps.restantes ? 'err' : 'ok'); dropBeneficeRelire(); }
   else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+}
+// (PR 34, 10e avis, 2) livraison GLS dont l'inscription a échoué (alerte gls_suivi:…) : reprise EXPLICITE, journalisée par la base
+async function dropGlsReprendre(cmdId) {
+  if (!confirm('Reprendre l\'inscription de la livraison GLS ' + cmdId + ' dans le bénéfice ?')) return;
+  var r = await dropRpc('liv_gls_reprendre', { p_cmd: cmdId });
+  if (r.httpOk && r.corps && r.corps.ok) toast(r.corps.deja ? '✅ Livraison GLS déjà inscrite' : '✅ Livraison GLS inscrite' + (r.corps.etat === 'incomplet' ? ' (incomplète : bouton « Régulariser »)' : ''), 'ok');
+  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+  dropBeneficeRelire();
+  if (document.getElementById('drop-contenu')) dropPageInit();
 }
 async function dropAnomalieVue(id) { var r = await dropRpc('drop_alerte_vue', { p_id: id }); if (r.httpOk) dropBeneficeRelire(); }
 // (relecture sur bf1368b, c) tournée clôturée HORS LIGNE avec un montant NON CONFIRMÉ : signalée au bureau dès le retour du réseau
@@ -7224,7 +7233,7 @@ function dropPageRendre() {
     '<input type="date" value="' + A.date + '" onchange="dropAdm.date=this.value;dropPageInit()" style="padding:6px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"></div><div style="margin-top:10px">' + dropBilanHtml(A.bilan) + '</div></div>';
   h += '<div class="card" style="margin-bottom:14px"><div class="card-t">🔔 Alertes (' + A.alertes.length + ')</div>' + (A.alertes.length ? A.alertes.map(function(a) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--brd);font-size:13px"><span style="flex:1">' + dropEchap(a.message) + ' <small style="color:var(--t3)">' + new Date(a.cree_at).toLocaleString('fr-FR') + '</small></span>' +
-      (a.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\')">Voir</button>' : '') + '<button class="btn btn-sm" onclick="dropAlerteVue(' + a.id + ')">Vu</button></div>';
+      (a.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\')">Voir</button>' : '') + (/^gls_suivi:/.test(a.cle || '') && a.cmd_id ? '<button class="btn btn-sm" onclick="dropGlsReprendre(\'' + dropEchap(a.cmd_id) + '\')">↻ Reprendre</button>' : '') + '<button class="btn btn-sm" onclick="dropAlerteVue(' + a.id + ')">Vu</button></div>';
   }).join('') : '<div style="font-size:13px;color:var(--t3)">Aucune alerte.</div>') + '</div>';
   h += '<div class="card" style="margin-bottom:14px"><div class="card-t">🏭 Fournisseurs</div>' + A.fournisseurs.map(function(f) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--brd);font-size:13px;opacity:' + (f.actif ? 1 : .5) + '"><span style="flex:1"><strong>' + dropEchap(f.nom) + '</strong> — ' + dropEchap(f.adresse) + (f.telephone ? ' · ' + dropEchap(f.telephone) : '') + '</span>' +

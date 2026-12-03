@@ -42,7 +42,8 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const un = async (qui, sql, params) => (await q(qui, sql, params))[0];
   const rpc = async (qui, appel, params) => (await un(qui, 'select ' + appel + ' as r', params)).r;
   const P = 'proprio';
-  const AUJ = (await db.query("select to_char(current_date, 'YYYY-MM-DD') as d")).rows[0].d;
+  // jour de PARIS (comme le déclencheur GLS) : le banc ne dépend plus de l'heure à laquelle il tourne (entre minuit et 1 h)
+  const AUJ = (await db.query("select to_char((now() at time zone 'Europe/Paris')::date, 'YYYY-MM-DD') as d")).rows[0].d;
   const stock = async (id) => (await un(P, 'select stock from public.produits where id = $1', [id])).stock;
   const nb = async (sql, params) => Number((await un(P, 'select count(*)::int as n from ' + sql, params)).n);
   const interrupteur = (v) => q(P, "update public.parametres set valeur = $1 where cle = 'livreur_auto_actif'", [v]);
@@ -361,6 +362,64 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
   const e14b = await un(P, "select cout_ht, cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G14' and nature = 'livre'");
   test('régularisation : seul l\'inconnu est complété (20 + 7 = 27), le coût fournisseur figé ne change pas', Number(e14b.cout_ht) === 27 && e14b.cout_inconnu === 0, e14b);
+
+  console.log('\n12. PR 34 (10e avis) : achats corrigés / annulés = même coût que le bénéfice ; reprise après panne ; quantités conservées');
+  // achat CORRIGÉ (puis annulé) APRÈS le « livré » et AVANT la confirmation GLS : le coût figé est celui du bénéfice (une seule source)
+  const achatPaye = async (id) => {
+    await interrupteur('0');
+    await cmd(id, [{ produitId: 'pf1', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+    const pcs = (await rpc('admin', 'public.drop_pieces($1)', [id])).pieces;
+    await rpc('admin', 'public.drop_declarer($1, $2, $3, null)', [pcs[0].id, 'fournisseur', F]);
+    await rpc('admin', 'public.drop_enlever_payer($1, $2, $3, $4)', [pcs[0].id, 24, 'especes', null]);
+    const cf = await rpc('admin', 'public.drop_confirmer_livraison($1, $2::jsonb)', [id, JSON.stringify([{ id: pcs[0].id, livree: true }])]);   // coût FIGÉ (pieces_couts)
+    await interrupteur('1');
+    await q(P, "update public.commandes set statut = 'livré' where id = $1", [id]);
+    if (!cf.ok || (await nb('public.pieces_couts where piece_id = $1', [pcs[0].id])) !== 1) console.log('  (coût non figé : ' + JSON.stringify(cf) + ')');
+    const a = (await un(P, 'select achat_id from public.commande_pieces where id = $1', [pcs[0].id])).achat_id;
+    await q(P, "update public.achats_fournisseur set paye_par = 'auto:essai' where id = $1", [a]);
+    return a;
+  };
+  const a17 = await achatPaye('#G17');
+  const r17 = await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [a17, 30, 'essai fictif corrigé']);
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre' where id = '#G17'");
+  const e17 = await un(P, "select cout_ht, cout_inconnu, etat from public.gls_benefice_evenements where cmd_id = '#G17' and nature = 'livre'");
+  const b17 = await un(P, "select interne.l045_benefice_cmd('#G17', 0, 0) as b");
+  test('achat CORRIGÉ (30 TTC = 25 HT) : coût figé 25, identique au bénéfice (une seule source)', r17.ok && e17 && Number(e17.cout_ht) === 25 && e17.cout_inconnu === 0
+    && Number(b17.b.cout_ht) === 25, { r17, e17, b: b17.b.cout_ht });
+  const a18 = await achatPaye('#G18');
+  const r18 = await rpc('admin', 'public.liv_achat_auto_annuler($1, $2)', [a18, 'essai fictif annulé']);
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre' where id = '#G18'");
+  const e18 = await un(P, "select cout_ht, cout_inconnu, etat, benefice from public.gls_benefice_evenements where cmd_id = '#G18' and nature = 'livre'");
+  const b18 = await un(P, "select interne.l045_benefice_cmd('#G18', 0, 0) as b");
+  test('achat ANNULÉ : coût INCONNU, livraison « incomplet », rien compté, comme le bénéfice', r18.ok && e18 && e18.cout_inconnu === 1 && Number(e18.cout_ht) === 0
+    && e18.etat === 'incomplet' && e18.benefice === null && b18.b.cout_inconnu === 1 && Number(b18.b.cout_ht) === 0, { r18, e18, b: b18.b });
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  test('achat annulé : la régularisation ne le remplace PAS par un autre coût (reste inconnu)',
+    (await un(P, "select cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G18' and nature = 'livre'")).cout_inconnu === 1);
+  // panne : événement GLS NON écrit (#G16, section 11) → reprise EXPLICITE depuis l'alerte, journalisée
+  test('panne : aucun événement écrit pour #G16, alerte ouverte', (await nb("public.gls_benefice_evenements where cmd_id = '#G16'")) === 0
+    && (await nb("public.drop_alertes where cle = 'gls_suivi:#G16' and vue_at is null")) === 1);
+  const rL = await rpc('livreur', 'public.liv_gls_reprendre($1)', ['#G16']);
+  const r16 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#G16']);
+  const e16 = await un(P, "select jour, etat, colis from public.gls_benefice_evenements where cmd_id = '#G16' and nature = 'livre'");
+  test('reprise : refusée au livreur ; administrateur → livraison inscrite (même calcul), journalisée, alerte close', rL.ok === false && rL.erreur === 'admin_requis'
+    && r16.ok && e16 && e16.colis === 1 && (await nb("public.drop_journal where action = 'gls_suivi_repris' and cmd_id = '#G16'")) === 1
+    && (await nb("public.drop_alertes where cle = 'gls_suivi:#G16' and vue_at is null")) === 0, { rL, r16, e16 });
+  const r16b = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#G16']);
+  test('reprise répétée : rien de plus (une seule livraison)', r16b.ok && r16b.deja === true && (await nb("public.gls_benefice_evenements where cmd_id = '#G16'")) === 1, r16b);
+  // ligne inconnue à PLUSIEURS unités, et ligne impossible à découper (hors bornes) : quantités conservées à la reprise
+  await cmd('#G20', [{ produit: 'Libellé fictif inconnu vingt', qte: 3 }], 300, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G20'");
+  const e20a = await un(P, "select cout_inconnu, colis, etat from public.gls_benefice_evenements where cmd_id = '#G20' and nature = 'livre'");
+  await rpc('admin', 'public.liv_alias_enregistrer($1, $2, $3)', ['Libellé fictif inconnu vingt', 'pz14', 'essai']);
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const e20b = await un(P, "select cout_ht, cout_inconnu, colis from public.gls_benefice_evenements where cmd_id = '#G20' and nature = 'livre'");
+  test('ligne inconnue × 3 : 3 coûts inconnus, puis libellé relié → 3 × 7 = 21, 3 colis', e20a.etat === 'incomplet' && e20a.cout_inconnu === 3
+    && Number(e20b.cout_ht) === 21 && e20b.cout_inconnu === 0 && e20b.colis === 3, { e20a, e20b });
+  const rev2 = Number((await un(P, "select prix_revient_ht from public.produits_revient where produit_id = 'pm2'")).prix_revient_ht);
+  const e15b = await un(P, "select cout_ht, cout_inconnu, colis, couts_pieces from public.gls_benefice_evenements where cmd_id = '#G15' and nature = 'livre'");
+  test('ligne hors bornes (× 60) : quantité CONSERVÉE, complétée à 60 × le coût unitaire, 60 colis', rev2 > 0 && Number(e15b.cout_ht) === 60 * rev2
+    && e15b.cout_inconnu === 0 && e15b.colis === 60 && e15b.couts_pieces[0].qte === 60, { rev2, e15b });
 
   // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
   const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');

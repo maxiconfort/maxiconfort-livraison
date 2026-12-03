@@ -34,7 +34,8 @@
 --   -- ensuite seulement :
 --   drop function if exists interne.l045_produit_ligne(text, text), interne.l045_colis(jsonb, text, integer), interne.l045_benefice_cmd(text, numeric, numeric),
 --     interne.l045_gls_completer(bigint), interne.l045_couts_pieces(text), interne.l045_couts_pieces_de(jsonb), interne.l045_lignes(text),
---     public.liv_gls_regulariser(text), interne.l045_pieces_figer(text);
+--     public.liv_gls_regulariser(text), interne.l045_pieces_figer(text, jsonb), interne.l045_cout_piece(bigint),
+--     interne.l045_gls_livre_inserer(text, date), public.liv_gls_reprendre(text);
 --   drop function if exists public.liv_alias_enregistrer(text, text, text), public.liv_libelles_a_relier(), interne.l045_produit_sur(text, text);
 --   drop trigger if exists produits_alias_norm on public.produits_alias;
 --   drop trigger if exists produits_alias_journal on public.produits_alias;
@@ -286,30 +287,15 @@ language plpgsql security definer set search_path = public, interne, pg_catalog 
 -- (PR 34, 9e avis, 1) RÈGLE : le suivi GLS ne bloque JAMAIS l'enregistrement d'une livraison. Tout le travail est protégé : une
 -- erreur (quantité hors bornes, donnée imprévue…) n'annule pas la mise à jour de la commande ; la livraison est alors notée
 -- « incomplète » si possible, et l'anomalie est journalisée et signalée (alerte « à régulariser »).
-declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date; b jsonb; b0 jsonb; v_taux numeric; v_colis numeric;
-  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
-  v_pieces jsonb; v_cout numeric; v_inc integer; v_nb integer; v_etat text; v_err text;
+declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
+  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text;
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
   begin
     select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
     -- livraison CONFIRMÉE par le suivi : prix, coûts EFFECTIVEMENT utilisés (pièce par pièce), colis et taux FIGÉS ce jour-là
     if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' and v_der.nature is distinct from 'livre' then
-      v_taux := interne.l041_reglage('benefice_taux_charges_gls_pct'); if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
-      v_colis := interne.l041_reglage('gls_cout_colis_ht'); if v_colis is not null and v_colis < 0 then v_colis := null; end if;
-      b0 := interne.l045_benefice_cmd(new.id, 0, 0);                       -- vente HT / TTC, coût estimé ou non
-      v_pieces := interne.l045_pieces_figer(new.id);                       -- (9e avis, 3) même source que la marge de la 041
-      select coalesce(round(sum((x ->> 'cout')::numeric), 2), 0), count(*) filter (where x ->> 'cout' is null) into v_cout, v_inc
-        from jsonb_array_elements(v_pieces) x;
-      v_nb := interne.l045_colis(interne.l045_lignes(new.id), null, null);
-      v_etat := case when v_inc > 0 or v_nb is null then 'incomplet' when v_taux is null then 'reglage_manquant'
-                     when v_colis is null then 'reglage_gls_manquant' when b0 ->> 'etat' = 'estime' then 'estime' else 'complet' end;
-      insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht,
-                                                  benefice, etat, couts_pieces, lignes_figees)
-      values (new.id, 'livre', v_jour, (b0 ->> 'vente_ttc')::numeric, (b0 ->> 'vente_ht')::numeric, v_cout, v_inc, v_nb,
-              case when v_colis is not null and v_nb is not null then round(v_nb * v_colis, 2) end, v_taux, v_colis,
-              case when v_etat in ('complet', 'estime') then round((b0 ->> 'vente_ht')::numeric * (1 - v_taux / 100) - v_cout - v_nb * v_colis, 2) end,
-              v_etat, v_pieces, interne.l045_lignes(new.id));
+      perform interne.l045_gls_livre_inserer(new.id, v_jour);           -- (10e avis, 2) même calcul que la reprise explicite
       -- la MÊME écriture peut aussi ouvrir un litige ou annuler : la règle du retour s'applique ensuite
       select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
       -- litige DÉJÀ ouvert (non clos) au moment où la livraison est confirmée : la vente est retirée aussitôt
@@ -333,7 +319,7 @@ begin
     begin   -- trace et alerte D'ABORD (chacune protégée)
       perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err));
       perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
-        'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée', null);
+        'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
     exception when others then raise warning '045 : trace du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin
@@ -375,14 +361,29 @@ begin
 end $$;
 revoke all on function interne.l045_colis(jsonb, text, integer) from public, anon, authenticated;
 
--- coûts par pièce d'une commande GLS (découpage sûr + prix de revient actuel), sans écriture
+-- coûts par pièce d'une commande GLS (découpage sûr + prix de revient actuel), sans écriture, LIGNE PAR LIGNE.
+-- (PR 34, 10e avis, 3) ligne impossible à découper (quantité hors bornes) : UNE entrée au coût INCONNU qui CONSERVE sa quantité
+-- (qte), sa fiche si elle est sûre et son libellé ; jamais d'erreur ; les autres lignes sont découpées normalement.
 create or replace function interne.l045_couts_pieces_de(p_lignes jsonb) returns jsonb
-language sql stable security definer set search_path = public, interne, pg_catalog as $$
-  select case when interne.l041_hors_borne(p_lignes, null, '1'::jsonb) is not null
-              then jsonb_build_array(jsonb_build_object('produit_id', null, 'libelle', 'quantité hors bornes', 'cout', null)) else (
-  select coalesce(jsonb_agg(jsonb_build_object('produit_id', d.produit_id, 'libelle', d.libelle,
-           'cout', (select r.prix_revient_ht from public.produits_revient r where r.produit_id = d.produit_id)) order by d.ligne_idx, d.piece_idx), '[]'::jsonb)
-    from interne.l041_decomposer(p_lignes, null, '1'::jsonb) d) end $$;
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare l jsonb; v jsonb := '[]'::jsonb; v_n integer := -1; v_nom text;
+begin
+  if jsonb_typeof(p_lignes) <> 'array' then return v; end if;
+  for l in select x.value from jsonb_array_elements(p_lignes) with ordinality as x(value, o) order by x.o loop
+    v_n := v_n + 1;
+    if jsonb_typeof(l) <> 'object' then continue; end if;
+    if interne.l041_hors_borne(jsonb_build_array(l), null, '1'::jsonb) is not null then
+      v_nom := coalesce(nullif(l ->> 'nom', ''), l ->> 'produit');
+      v := v || jsonb_build_array(jsonb_build_object('ligne_idx', v_n, 'produit_id', interne.l045_produit_ligne(l ->> 'produitId', v_nom),
+             'libelle', coalesce(v_nom, 'Produit'), 'qte', interne.l040_qte(l -> 'qte'), 'cout', null, 'hors_borne', true));
+    else
+      v := v || coalesce((select jsonb_agg(jsonb_build_object('ligne_idx', v_n, 'produit_id', d.produit_id, 'libelle', d.libelle,
+             'cout', (select r.prix_revient_ht from public.produits_revient r where r.produit_id = d.produit_id)) order by d.piece_idx)
+             from interne.l041_decomposer(jsonb_build_array(l), null, '1'::jsonb) d), '[]'::jsonb);
+    end if;
+  end loop;
+  return v;
+end $$;
 revoke all on function interne.l045_couts_pieces_de(jsonb) from public, anon, authenticated;
 -- lignes d'une commande sous forme de tableau (commande à une seule ligne « produit / qte » comprise)
 create or replace function interne.l045_lignes(p_cmd text) returns jsonb
@@ -391,32 +392,73 @@ language sql stable security definer set search_path = public, pg_catalog as $$
               else jsonb_build_array(jsonb_build_object('produit', c.produit, 'qte', c.qte)) end
     from public.commandes c where c.id = p_cmd $$;
 revoke all on function interne.l045_lignes(text) from public, anon, authenticated;
--- (PR 34, 9e avis, 3) pièces d'une commande GLS avec le coût EFFECTIVEMENT utilisé, même source que interne.l041_marge : commande
--- découpée → ses pièces (coût figé de la 041 sinon interne.l041_cout_piece : achat, tampon, camion, prix de revient) ; sinon le
--- découpage de ses lignes au prix de revient. Quantité hors bornes : une pièce au coût INCONNU (jamais d'erreur).
-create or replace function interne.l045_pieces_figer(p_cmd text) returns jsonb
+-- (PR 34, 10e avis, 1) coût EFFECTIF d'une pièce découpée — UNE SEULE SOURCE pour interne.l045_benefice_cmd, la livraison GLS
+-- figée et sa régularisation : coût figé de la 041 (pieces_couts du cycle en cours), CORRIGÉ par le montant de l'achat s'il a été
+-- corrigé, rendu INCONNU si l'achat a été annulé ; pièce sans coût figé : interne.l041_cout_piece (achat payé seulement, tampon,
+-- camion, prix de revient).
+create or replace function interne.l045_cout_piece(p_piece bigint, out cout numeric, out source text)
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare c record; v jsonb := '[]'::jsonb; q record; v_c record;
+declare f record; v record;
 begin
-  select id, lignes, produit, qte into c from public.commandes where id = p_cmd;
-  if not found then return '[]'::jsonb; end if;
+  select pc.cout_ht, pc.source, a.id as a_id, a.statut as a_statut, a.montant_paye_ht into f
+    from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle
+    left join public.achats_fournisseur a on a.id = pc.achat_id
+   where q.id = p_piece;
+  if found then
+    if f.source in ('achat', 'achat_camion') and f.cout_ht is not null and f.a_id is not null then
+      if f.a_statut is distinct from 'paye' then cout := null; source := 'achat_annule'; return; end if;
+      if f.montant_paye_ht is distinct from f.cout_ht then cout := f.montant_paye_ht; source := 'achat_corrige'; return; end if;
+    end if;
+    cout := f.cout_ht; source := f.source; return;
+  end if;
+  select * into v from interne.l041_cout_piece(p_piece); cout := v.cout; source := v.source;
+end $$;
+revoke all on function interne.l045_cout_piece(bigint) from public, anon, authenticated;
+-- pièces d'une commande GLS avec le coût EFFECTIVEMENT utilisé : commande découpée → ses pièces livrées (interne.l045_cout_piece) ;
+-- sinon le découpage de ses lignes (p_lignes : lignes FIGÉES, sinon celles de la commande) au prix de revient, ligne par ligne.
+drop function if exists interne.l045_pieces_figer(text);
+create or replace function interne.l045_pieces_figer(p_cmd text, p_lignes jsonb default null) returns jsonb
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare v jsonb := '[]'::jsonb; q record; v_c record;
+begin
   if exists (select 1 from public.commande_pieces where cmd_id = p_cmd) then
-    for q in select x.*, pc.cout_ht as cout_fige from public.commande_pieces x
-               left join public.pieces_couts pc on pc.piece_id = x.id and pc.cycle = x.cycle
+    for q in select x.id, x.produit_id, x.libelle from public.commande_pieces x
               where x.cmd_id = p_cmd and coalesce(x.livraison, 'livree') = 'livree' order by x.ligne_idx, x.piece_idx loop
-      if q.cout_fige is not null then v := v || jsonb_build_array(jsonb_build_object('piece_id', q.id, 'produit_id', q.produit_id, 'libelle', q.libelle, 'cout', q.cout_fige));
-      else select * into v_c from interne.l041_cout_piece(q.id);
-           v := v || jsonb_build_array(jsonb_build_object('piece_id', q.id, 'produit_id', q.produit_id, 'libelle', q.libelle, 'cout', v_c.cout, 'source', v_c.source));
-      end if;
+      select * into v_c from interne.l045_cout_piece(q.id);
+      v := v || jsonb_build_array(jsonb_build_object('piece_id', q.id, 'produit_id', q.produit_id, 'libelle', q.libelle, 'cout', v_c.cout, 'source', v_c.source));
     end loop;
     return v;
   end if;
-  if interne.l041_hors_borne(c.lignes, c.produit, to_jsonb(c.qte)) is not null then
-    return jsonb_build_array(jsonb_build_object('produit_id', null, 'libelle', 'quantité hors bornes', 'cout', null));
-  end if;
-  return interne.l045_couts_pieces_de(interne.l045_lignes(p_cmd));
+  return interne.l045_couts_pieces_de(coalesce(p_lignes, interne.l045_lignes(p_cmd)));
 end $$;
-revoke all on function interne.l045_pieces_figer(text) from public, anon, authenticated;
+revoke all on function interne.l045_pieces_figer(text, jsonb) from public, anon, authenticated;
+
+-- (PR 34, 10e avis, 2) INSCRIPTION d'une livraison GLS confirmée (vente, coûts effectifs pièce par pièce, colis, taux figés) :
+-- appelée par le déclencheur et par la reprise explicite (public.liv_gls_reprendre) ; renvoie l'événement créé.
+create or replace function interne.l045_gls_livre_inserer(p_cmd text, p_jour date) returns bigint
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare b0 jsonb; v_taux numeric; v_colis numeric; v_pieces jsonb; v_cout numeric; v_inc integer; v_nb integer; v_etat text; v_id bigint; v_lignes jsonb;
+begin
+  v_taux := interne.l041_reglage('benefice_taux_charges_gls_pct'); if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
+  v_colis := interne.l041_reglage('gls_cout_colis_ht'); if v_colis is not null and v_colis < 0 then v_colis := null; end if;
+  b0 := interne.l045_benefice_cmd(p_cmd, 0, 0);                         -- vente HT / TTC, coût estimé ou non
+  v_lignes := interne.l045_lignes(p_cmd);
+  v_pieces := interne.l045_pieces_figer(p_cmd, v_lignes);               -- même source que la marge (achats corrigés / annulés compris)
+  select coalesce(round(sum((x ->> 'cout')::numeric), 2), 0), count(*) filter (where x ->> 'cout' is null) into v_cout, v_inc
+    from jsonb_array_elements(v_pieces) x;
+  v_nb := interne.l045_colis(v_lignes, null, null);
+  v_etat := case when v_inc > 0 or v_nb is null then 'incomplet' when v_taux is null then 'reglage_manquant'
+                 when v_colis is null then 'reglage_gls_manquant' when b0 ->> 'etat' = 'estime' then 'estime' else 'complet' end;
+  insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht,
+                                              benefice, etat, couts_pieces, lignes_figees)
+  values (p_cmd, 'livre', p_jour, (b0 ->> 'vente_ttc')::numeric, (b0 ->> 'vente_ht')::numeric, v_cout, v_inc, v_nb,
+          case when v_colis is not null and v_nb is not null then round(v_nb * v_colis, 2) end, v_taux, v_colis,
+          case when v_etat in ('complet', 'estime') then round((b0 ->> 'vente_ht')::numeric * (1 - v_taux / 100) - v_cout - v_nb * v_colis, 2) end,
+          v_etat, v_pieces, v_lignes)
+  returning id into v_id;
+  return v_id;
+end $$;
+revoke all on function interne.l045_gls_livre_inserer(text, date) from public, anon, authenticated;
 
 create or replace function interne.l045_couts_pieces(p_cmd text) returns jsonb
 language sql stable security definer set search_path = public, interne, pg_catalog as $$ select interne.l045_couts_pieces_de(interne.l045_lignes(p_cmd)) $$;
@@ -429,12 +471,11 @@ declare m jsonb; v_adj numeric; v_ann integer; c record; v_colis integer := 0; v
 begin
   select id, client, prix, transporteur, lignes, produit, qte into c from public.commandes where id = p_cmd;
   m := interne.l041_marge(p_cmd);
-  select coalesce(sum(case when a.statut = 'paye' then a.montant_paye_ht - pc.cout_ht else -pc.cout_ht end), 0),
-         count(*) filter (where a.statut <> 'paye') into v_adj, v_ann
+  -- (PR 34, 10e avis, 1) achats corrigés / annulés : MÊME source que la livraison GLS figée (interne.l045_cout_piece)
+  select coalesce(sum(coalesce(h.cout, 0) - pc.cout_ht), 0), count(*) filter (where h.cout is null) into v_adj, v_ann
     from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle
-    join public.achats_fournisseur a on a.id = pc.achat_id
-   where q.cmd_id = p_cmd and coalesce(q.livraison, 'livree') = 'livree' and pc.source in ('achat', 'achat_camion') and pc.cout_ht is not null
-     and (a.statut <> 'paye' or a.montant_paye_ht is distinct from pc.cout_ht);
+    cross join lateral interne.l045_cout_piece(q.id) h
+   where q.cmd_id = p_cmd and coalesce(q.livraison, 'livree') = 'livree' and pc.cout_ht is not null and h.cout is distinct from pc.cout_ht;
   m := m || jsonb_build_object('cout_ht', round((m ->> 'cout_ht')::numeric + v_adj, 2), 'cout_inconnu', (m ->> 'cout_inconnu')::integer + v_ann);
   if upper(coalesce(nullif(btrim(c.transporteur), ''), 'RANOU')) = 'GLS' then
     v_colis := interne.l045_colis(c.lignes, c.produit, c.qte);
@@ -475,16 +516,18 @@ begin
   b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);
   v_vht := coalesce(e.vente_ht, (b ->> 'vente_ht')::numeric); v_vttc := coalesce(e.vente_ttc, (b ->> 'vente_ttc')::numeric);
   v_colis := coalesce(e.colis, interne.l045_colis(coalesce(e.lignes_figees, interne.l045_lignes(e.cmd_id)), null, null));
-  for v_p in select x.value from jsonb_array_elements(coalesce(e.couts_pieces, interne.l045_pieces_figer(e.cmd_id))) x loop
+  for v_p in select x.value from jsonb_array_elements(coalesce(e.couts_pieces, interne.l045_pieces_figer(e.cmd_id, e.lignes_figees))) x loop
     if v_p ->> 'cout' is null then
       v_c := null;
       if v_p ->> 'piece_id' is not null then
-        select * into v_pc from interne.l041_cout_piece((v_p ->> 'piece_id')::bigint); v_c := v_pc.cout;
+        select * into v_pc from interne.l045_cout_piece((v_p ->> 'piece_id')::bigint); v_c := v_pc.cout;   -- achat annulé : reste inconnu
       else
         v_pid := coalesce(v_p ->> 'produit_id', interne.l045_produit_sur(null, v_p ->> 'libelle'));
         if v_pid is not null then
           select case when count(*) filter (where y ->> 'cout' is null) = 0 then sum((y ->> 'cout')::numeric) end into v_c
             from jsonb_array_elements(interne.l045_couts_pieces_de(jsonb_build_array(jsonb_build_object('produitId', v_pid, 'qte', 1)))) y;
+          -- (10e avis, 3) entrée à plusieurs unités (ligne hors bornes) : coût unitaire × quantité CONSERVÉE
+          v_c := v_c * greatest(coalesce((v_p ->> 'qte')::integer, 1), 1);
         end if;
       end if;
       if v_c is not null then v_p := v_p || jsonb_build_object('cout', v_c, 'complete', true); end if;
@@ -532,6 +575,49 @@ begin
 end $$;
 revoke all on function public.liv_gls_regulariser(text) from public, anon, authenticated;
 grant execute on function public.liv_gls_regulariser(text) to anon;   -- rôle administrateur vérifié DANS la fonction
+
+-- (PR 34, 10e avis, 2) REPRISE EXPLICITE d'une livraison GLS dont l'événement n'a pas pu être écrit (alerte « à régulariser »,
+-- clé gls_suivi:<commande>, bouton « Reprendre ») : administrateur seulement ; inscrit la livraison au jour de la première erreur
+-- (sinon aujourd'hui) avec le même calcul que le déclencheur, puis le retrait si la commande est déjà revenue, en litige ou annulée ;
+-- journalisée (gls_suivi_repris, ou gls_suivi_reprise_echec) ; l'alerte est marquée vue. Rien n'est fait si la livraison est déjà inscrite.
+create or replace function public.liv_gls_reprendre(p_cmd text) returns json
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare c record; v_id bigint; v_ret bigint; v_jour date; v_der record; v_err text;
+  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  select * into c from public.commandes where id = p_cmd for update;
+  if not found then return json_build_object('ok', false, 'erreur', 'commande_introuvable'); end if;
+  if upper(coalesce(nullif(btrim(c.transporteur), ''), 'RANOU')) <> 'GLS' then return json_build_object('ok', false, 'erreur', 'pas_gls'); end if;
+  if exists (select 1 from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'livre') then
+    update public.drop_alertes set vue_par = interne.l041_acteur(), vue_at = now() where type = 'a_regulariser' and cle = 'gls_suivi:' || p_cmd and vue_at is null;
+    return json_build_object('ok', true, 'deja', true);
+  end if;
+  if coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee'); end if;
+  v_jour := coalesce((select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd),
+                     (now() at time zone 'Europe/Paris')::date);
+  begin
+    v_id := interne.l045_gls_livre_inserer(p_cmd, v_jour);
+    select * into v_der from public.gls_benefice_evenements where id = v_id;
+    if coalesce(c.gls_livraison_etat, '') = 'retour' or coalesce(c.statut, '') in ('annulé', 'annule')
+       or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes)) then
+      insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+      values (p_cmd, 'retour', (now() at time zone 'Europe/Paris')::date, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis,
+              v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat)
+      returning id into v_ret;
+    end if;
+  exception when others then
+    v_err := left(sqlerrm, 200);
+    perform interne.l041_journal('gls_suivi_reprise_echec', p_cmd, null, null, null, jsonb_build_object('erreur', v_err));
+    return json_build_object('ok', false, 'erreur', 'reprise_impossible', 'detail', v_err);
+  end;
+  perform interne.l041_journal('gls_suivi_repris', p_cmd, null, null, null,
+    jsonb_build_object('evenement', v_id, 'retour', v_ret, 'jour', v_jour, 'etat', v_der.etat));
+  update public.drop_alertes set vue_par = interne.l041_acteur(), vue_at = now() where type = 'a_regulariser' and cle = 'gls_suivi:' || p_cmd and vue_at is null;
+  return json_build_object('ok', true, 'evenement', v_id, 'jour', v_jour, 'etat', v_der.etat, 'retour', v_ret is not null);
+end $$;
+revoke all on function public.liv_gls_reprendre(text) from public, anon, authenticated;
+grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle administrateur vérifié DANS la fonction
 
 create or replace function public.liv_benefice_jour(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
