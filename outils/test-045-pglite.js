@@ -278,6 +278,17 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G10'");
   test('litige DÉJÀ ouvert quand la livraison est confirmée : livraison puis retour (vente retirée)',
     (await q(P, "select string_agg(nature, ',' order by id) as n from public.gls_benefice_evenements where cmd_id = '#G10'"))[0].n === 'livre,retour');
+  // (PR 34, 5e avis, 1) plusieurs lectures AVANT la saisie du coût : toujours « incomplet », puis régularisation possible
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz11', 'Article fictif sans coût 11', 'Accessoire', 60, 0)");
+  await cmd('#G11', [{ produitId: 'pz11', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G11'");
+  let etats11 = [];
+  for (let k = 0; k < 3; k++) { await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]); etats11.push((await un(P, "select etat, benefice, cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G11'"))); }
+  test('trois lectures avant la saisie du coût : toujours « incomplet », bénéfice vide, coût inconnu gardé', etats11.every((x) => x.etat === 'incomplet' && x.benefice === null && x.cout_inconnu > 0), etats11);
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz11', 20, 'CUMP')");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const g11 = (B.gls || []).find((x) => x.cmd_id === '#G11');
+  test('coût saisi ensuite : régularisation faite (bénéfice calculé)', g11 && g11.benefice !== null && g11.etat !== 'incomplet', g11);
 
   // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
   const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');

@@ -179,3 +179,9 @@ test('gls-sync : la mise à jour « retour » ne vise qu\'une commande encore «
   const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
   assert.match(src, /\.update\(maj\)\.eq\('id', cmd\.id\)\.eq\('statut', 'livré'\)\.eq\('gls_livraison_etat', 'livre'\)/);
 });
+test('gls-sync : surveillance après livraison — erreur d\'UNE commande isolée et journalisée, boucle poursuivie', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  const i = src.indexOf('for (const cmd of (livrees || []))');
+  const bloc = src.slice(i, src.indexOf('surveillance_apres_livraison_echec\'', i));
+  assert.ok(i > 0 && /try \{[\s\S]*suivreCommande[\s\S]*\} catch \(eCmd: any\) \{[\s\S]*surveillance_apres_livraison_echec_commande/.test(bloc));
+});

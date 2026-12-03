@@ -389,16 +389,19 @@ begin
     if v_inc > 0 or v_cout is null then v_cout := (b ->> 'cout_ht')::numeric; v_inc := (b ->> 'cout_inconnu')::integer; end if;
     v_etat := case when b ->> 'etat' = 'estime' then 'estime' else 'complet' end;
   end if;
-  if v_inc > 0 or v_colis is null then v_etat := 'incomplet';
+  -- (PR 34, 5e avis, 1) état décidé UNIQUEMENT par ce qui manque encore : coût d'article inconnu ou colis inconnu = « incomplet »
+  -- (jamais « complet » tant que cout_inconnu > 0, quel que soit le nombre de lectures) ; sinon le réglage manquant ; sinon complet
+  if v_inc is null or v_inc > 0 or v_cout is null or v_colis is null or v_vht is null then v_etat := 'incomplet';
   elsif v_tx is null then v_etat := 'reglage_manquant';
   elsif v_ch is null then v_etat := 'reglage_gls_manquant';
+  else v_etat := case when v_etat = 'estime' or e.etat = 'estime' then 'estime' else 'complet' end;
   end if;
   -- valeurs connues ENREGISTRÉES (même si le bénéfice reste à compléter) ; bénéfice figé seulement s'il ne manque plus rien
   update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis, cout_ht = v_cout, cout_inconnu = v_inc,
          -- (PR 34, 3e avis, 1) taux et coût par colis CONSERVÉS dès qu'ils sont connus (jamais effacés par un coût d'article inconnu)
          taux_pct = v_tx, colis_ht = v_ch, gls_ht = case when v_ch is not null then round(v_colis * v_ch, 2) end,
-         benefice = case when v_inc = 0 and v_colis is not null and v_tx is not null and v_ch is not null then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
-         etat = case when v_inc = 0 and v_colis is not null and v_tx is not null and v_ch is not null and v_etat in ('reglage_manquant', 'reglage_gls_manquant') then 'complet' else v_etat end
+         benefice = case when v_etat in ('complet', 'estime') then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
+         etat = v_etat
    where id = e.id;
   -- (PR 34, 4e avis, f) tout complément est JOURNALISÉ (valeurs avant / après)
   perform interne.l041_journal('gls_benefice_complete', e.cmd_id, null, null, null,
