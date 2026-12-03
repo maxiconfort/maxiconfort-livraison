@@ -14721,7 +14721,8 @@ function lvClotureHtml(t) {
   if (t.statut === 'terminée') {
     return '<div class="lv-cloture lv-cloture-ok"><div style="font-size:20px;font-weight:700">Tournée clôturée</div>' +
       '<div style="font-size:13px;margin-top:4px">' + resume + '</div>' +
-      '<div style="font-size:22px;font-weight:700;margin-top:8px">Espèces à remettre : ' + paiEur(p.aRemettre) + '</div></div>';
+      '<div style="font-size:22px;font-weight:700;margin-top:8px">Espèces à remettre : ' + paiEur(p.aRemettre) + '</div>' +
+      (t._especesNonConfirmees ? '<div style="font-size:13px;font-weight:700;margin-top:6px">⚠️ Montant NON CONFIRMÉ (dépenses non relues, pas de réseau) : le bureau confirmera</div>' : '') + '</div>';
   }
   var c = rtPeutCloturer(t);
   var liste = c.restants.slice(0, 6).map(function(r){ return '<li>' + (r.idx + 1) + '. ' + String(r.client).replace(/</g, '&lt;') + '</li>'; }).join('');
@@ -14740,17 +14741,23 @@ function lvCloturerTournee(tid, _relu) {
   if (!c.ok) { toast('Clôture impossible : ' + c.raison, 'err'); renderLivreur(); return; }
   // v7.5.212 (relecture sur 1f67490, point 5) : les achats automatiques créent leur dépense DANS LA BASE (pas sur le téléphone) :
   // les dépenses sont relues AVANT de calculer les espèces à remettre (sans réseau : la liste du téléphone, comme avant)
+  // (relecture sur 39a0b84, point 3) lecture en ÉCHEC (pas de réseau, refus) : la clôture reste possible sur le terrain, mais le
+  // montant est annoncé « NON CONFIRMÉ » (calculé sur les dépenses du téléphone, sans les achats automatiques pas encore relus)
   if (!_relu && typeof sbLoadDepenses === 'function') {
-    Promise.resolve().then(function() { return sbLoadDepenses(); }).catch(function() {}).then(function() { lvCloturerTournee(tid, true); });
+    Promise.resolve().then(function() { return sbLoadDepenses(); }).then(function(ok) { return ok === true; }, function() { return false; })
+      .then(function(ok) { lvCloturerTournee(tid, ok ? 'confirme' : 'non_confirme'); });
     return;
   }
+  var _nonConf = _relu === 'non_confirme';
+  var _avert = _nonConf ? ' (MONTANT NON CONFIRMÉ : dépenses non relues, pas de réseau — le bureau confirmera)' : '';
   var p = rtPointCaisse(t, getCmdsLivresParTournee(t), rtDepensesEspecesTournee(t, depenses), rtOutilsPage());
-  if (!confirm('Clôturer la tournée ' + t.id + ' ?\n\n' + p.livres + ' livré(s), ' + p.reportes.length + ' reporté(s), ' + p.absents.length + ' absent(s).\nEspèces à remettre : ' + paiEur(p.aRemettre) + '\nCarte bleue : ' + paiEur(p.cb))) return;
+  if (!confirm('Clôturer la tournée ' + t.id + ' ?\n\n' + p.livres + ' livré(s), ' + p.reportes.length + ' reporté(s), ' + p.absents.length + ' absent(s).\nEspèces à remettre : ' + paiEur(p.aRemettre) + _avert + '\nCarte bleue : ' + paiEur(p.cb))) return;
   t.statut = 'terminée';
+  if (_nonConf) t._especesNonConfirmees = true; else delete t._especesNonConfirmees; // mémoire de l'appareil seulement (jamais envoyée)
   try { mxEcrire('mx_lv_tournee_cloturee', JSON.stringify({ id: t.id, date: t.date })); } catch(e) {} // v7.5.132 : reste affichée
   sbSaveTournee(t);
   try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch(e) {}
-  toast('🏁 Tournée clôturée — espèces à remettre : ' + paiEur(p.aRemettre), 'ok');
+  toast('🏁 Tournée clôturée — espèces à remettre : ' + paiEur(p.aRemettre) + _avert, _nonConf ? 'err' : 'ok');
   renderLivreur(); if (typeof renderTournees === 'function') renderTournees();
 }
 // v7.5.129 : « Reporté » -> nouvelle date FACULTATIVE (notée sur l'arrêt et dans les instructions de la
@@ -20707,6 +20714,8 @@ async function sbSaveDepense(d) {
       var e = await resp.text();
       // v7.5.175 : refus du verrou de la base (point de caisse validé) = définitif : pas de file de réessai, message clair
       if (rtRefusCaisseValidee(resp.status, e)) { toast(RT_MSG_CAISSE_VALIDEE, 'err'); return { refuse: true }; }
+      // v7.5.212 : dépense AUTOMATIQUE refusée par la base hors de ses fonctions (044) : refus définitif, jamais remis en file
+      if (/DEPENSE_AUTOMATIQUE/.test(String(e || ''))) { toast('Dépense automatique (achat déclaré au « Livré ») : seul le bureau la corrige, page Encaissements', 'err'); return { refuse: true }; }
       sbSaveEchec('depense', d, 'Dépense', resp.status, e); return;
     }
     try { localStorage.setItem('mx_depenses_cache', JSON.stringify(depenses)); } catch(ex) {}
@@ -20738,7 +20747,7 @@ async function sbLoadDepenses() {
     var resp = await fetch(SUPABASE_URL + '/rest/v1/depenses?select=*&order=id.desc', {
       headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY }
     });
-    if (!resp.ok) { console.warn('sbLoadDepenses HTTP', resp.status); return; }
+    if (!resp.ok) { console.warn('sbLoadDepenses HTTP', resp.status); return false; }
     var data = await resp.json();
     if (data) {
       depenses = data.map(function(r) {
@@ -20749,8 +20758,10 @@ async function sbLoadDepenses() {
         };
       });
       try { localStorage.setItem('mx_depenses_cache', JSON.stringify(depenses)); } catch(e) {}
+      return true; // v7.5.212 : lecture aboutie (lvCloturerTournee : montant confirmé)
     }
-  } catch(e) { console.warn('sbLoadDepenses:', e.message); }
+    return false;
+  } catch(e) { console.warn('sbLoadDepenses:', e.message); return false; }
 }
 
 // ════════════════════════════════════════

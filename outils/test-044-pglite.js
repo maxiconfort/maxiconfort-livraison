@@ -235,7 +235,17 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && (await nb('public.stock_camion where achat_id = $1', [a2.id])) === 1, r);
   test('le livreur ne supprime pas la dépense automatique (020 : aucune suppression livreur)', (await q('livreur', 'delete from public.depenses where id = $1 returning id', ['auto-' + a2.id])).length === 0
     && (await nb('public.depenses where id = $1', ['auto-' + a2.id])) === 1);
-  test('l\'administrateur peut corriger la dépense automatique', (await echec('admin', 'update public.depenses set montant = 190 where id = $1', ['auto-' + a2.id])) === null);
+  // (relecture sur 39a0b84, point 4) écriture DIRECTE d'une dépense automatique : refusée par la base, même à l'administrateur
+  const idA2 = 'auto-' + a2.id, montantA2 = Number((await un(P, 'select montant from public.depenses where id = $1', [idA2])).montant);
+  const eUpd = await echec('admin', 'update public.depenses set montant = 190 where id = $1', [idA2]);
+  const eDel = await echec('admin', 'delete from public.depenses where id = $1', [idA2]);
+  const eUps = await echec('admin', "insert into public.depenses (id, date_depense, cat, montant, livreur, mode_paie, tournee_id) values ($1, $2, 'Achat fournisseur', 1, 'Livreur-A', 'Espèces', 'T1') on conflict (id) do update set montant = excluded.montant", [idA2, AUJ]);
+  const eNeuve = await echec('livreur', "insert into public.depenses (id, date_depense, cat, montant, livreur, mode_paie, tournee_id) values ('auto-999999', $1, 'Achat fournisseur', 1, 'LIVREUR-A', 'Espèces', 'T1')", [AUJ]);
+  test('dépense automatique : modification, suppression et envoi complet DIRECTS refusés à l\'administrateur (« DEPENSE_AUTOMATIQUE »), création « auto-… » refusée au livreur',
+    [eUpd, eDel, eUps, eNeuve].every((x) => /DEPENSE_AUTOMATIQUE/.test(x || '')) && Number((await un(P, 'select montant from public.depenses where id = $1', [idA2])).montant) === montantA2,
+    { eUpd, eDel, eUps, eNeuve });
+  test('dépense ordinaire : toujours modifiable par l\'administrateur', (await echec('admin', "update public.depenses set montant = 51 where id = 'man-1'")) === null);
+  test('maintenance du serveur (sans session) : permise', (await echec(P, 'update public.depenses set comment = comment where id = $1', [idA2])) === null);
 
   // =========================================================================================================================
   console.log('\n12 bis. RELIVRAISON APRÈS ANNULATION : l\'unité achetée, passée dans le camion, est reprise (aucun 2e achat)');

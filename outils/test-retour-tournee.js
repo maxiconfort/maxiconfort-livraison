@@ -747,11 +747,21 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     bac.commandes = [LBC({ id: '#K9', statut: 'livré', stpaie: 'Payé', montantEnc: 180 })];
     bac.tournees = [{ id: 'T-K9', livreur: 'RANOU', date: '2026-11-25', statut: 'en cours', stops: [{ cmdId: '#K9', client: 'A', statut: 'livré' }] }];
     let relu = 0;
-    bac.sbLoadDepenses = async () => { relu++; bac.depenses.push({ id: 'auto-9', date: '2026-11-25', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', comment: '[AUTO] fictif', tourneeId: 'T-K9' }); };
+    bac.sbLoadDepenses = async () => { relu++; return !!bac.depenses.push({ id: 'auto-9', date: '2026-11-25', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', comment: '[AUTO] fictif', tourneeId: 'T-K9' }); };
     bac._confirm = true; bac.lvCloturerTournee('T-K9');
     for (let k = 0; k < 10; k++) await new Promise((res) => setImmediate(res));
     const dernier = (bac._toasts[bac._toasts.length - 1] || [''])[0];
     test('clôture : dépenses relues dans la base AVANT le calcul (achat automatique compté) → « espèces à remettre : 130 € »', relu === 1 && tourneesSauvees.length === 1 && /130/.test(dernier), { relu, dernier });
+  }
+  { const { bac, tourneesSauvees } = nouveauBac();
+    bac.commandes = [LBC({ id: '#K8', statut: 'livré', stpaie: 'Payé', montantEnc: 180 })];
+    bac.tournees = [{ id: 'T-K8', livreur: 'RANOU', date: '2026-11-25', statut: 'en cours', stops: [{ cmdId: '#K8', client: 'A', statut: 'livré' }] }];
+    bac.sbLoadDepenses = async () => false;   // lecture en échec (pas de réseau)
+    bac._confirm = true; bac.lvCloturerTournee('T-K8');
+    for (let k = 0; k < 10; k++) await new Promise((res) => setImmediate(res));
+    const dern = (bac._toasts[bac._toasts.length - 1] || [''])[0];
+    test('clôture SANS relecture des dépenses (pas de réseau) : possible, montant annoncé « NON CONFIRMÉ » (message et bloc)', tourneesSauvees.length === 1
+      && /NON CONFIRMÉ/.test(dern) && /NON CONFIRMÉ/.test(bac.lvClotureHtml(bac.tournees[0])), { dern });
   }
   { const { bac } = nouveauBac('admin');
     const appels = []; bac.dropAchatAutoCorriger = (id) => appels.push(['corriger', id]); bac.dropAchatAutoAnnuler = (id) => appels.push(['annuler', id]);
@@ -868,6 +878,10 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     bac.fetch = async () => ({ ok: false, status: 503, text: async () => 'Service Unavailable' });
     await bac.sbSaveDepense({ id: 'dq2', tourneeId: 'T-V', montant: 3, modePaie: 'Espèces' });
     test('coupure ou panne (503) : toujours remise dans la file de réessai', file === 1);
+    // v7.5.212 (relecture sur 39a0b84, point 4) : dépense AUTOMATIQUE refusée par la base hors de ses fonctions
+    bac.fetch = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ code: 'P0001', message: 'DEPENSE_AUTOMATIQUE : dépense créée par un achat automatique' }) });
+    const ra = await bac.sbSaveDepense({ id: 'auto-5', tourneeId: 'T-V', montant: 3, modePaie: 'Espèces' });
+    test('file hors ligne : refus « dépense automatique » = définitif (jamais remis en file), message clair', ra && ra.refuse === true && file === 1 && /seul le bureau/.test((bac._toasts.pop() || [])[0]), ra);
   }
   // ══════════ 10. Revue Codex PR 24 sur 26dcf5b (v7.5.179) ══════════
   console.log('\n10. REVUE CODEX SUR 26dcf5b : copie de la dépense avant modification (P2), contrôle doux du verrou, dépense sans tournée en base');

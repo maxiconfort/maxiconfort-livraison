@@ -69,6 +69,8 @@
 --   update public.parametres set valeur = '0' where cle = 'livreur_auto_actif';   -- suffit à revenir au comportement d'avant
 --   drop trigger if exists commandes_auto_044 on public.commandes;
 --   drop trigger if exists commandes_auto_044_apres on public.commandes;
+--   drop trigger if exists depenses_auto_044 on public.depenses;
+--   drop function if exists interne.l044_depense_auto_garde(), interne.l044_marque(boolean);
 --   drop function if exists interne.l044_avant_livre(), interne.l044_apres_livre(), interne.l044_preparer(text),
 --     interne.l044_declarer(bigint, text), interne.l044_payer(bigint, text), interne.l044_deroger(text, text),
 --     interne.l044_fournisseur(text), interne.l044_dispo(text, text, text[]), interne.l044_tampon(text, text), interne.l044_auto(),
@@ -250,6 +252,33 @@ begin
 end $$;
 revoke all on function interne.l044_regulariser(bigint, text, text, boolean) from public, anon, authenticated;
 
+-- (relecture sur 39a0b84, point 4) DÉPENSES AUTOMATIQUES (« auto-<achat> ») : écrites SEULEMENT par les fonctions de la 044
+-- (l044_payer, liv_achat_auto_corriger, liv_achat_auto_annuler, qui posent la marque l044.fonction le temps de l'écriture). Toute
+-- autre écriture d'une SESSION de l'appli (administrateur compris : modification, suppression, envoi complet « merge-duplicates »,
+-- file hors ligne rejouée) est REFUSÉE « DEPENSE_AUTOMATIQUE » : l'achat, son coût et le bénéfice ne sont jamais désaccordés.
+-- Écritures du serveur et maintenance (sans session) : permises.
+create or replace function interne.l044_marque(p_on boolean) returns void
+language plpgsql volatile set search_path = pg_catalog as $$
+begin perform set_config('l044.fonction', case when p_on then '1' else '' end, true); end $$;
+revoke all on function interne.l044_marque(boolean) from public, anon, authenticated;
+create or replace function interne.l044_depense_auto_garde() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+begin
+  if public.session_role() is null or coalesce(current_setting('l044.fonction', true), '') = '1' then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+  if (tg_op in ('UPDATE', 'DELETE') and coalesce(old.id, '') like 'auto-%') or (tg_op in ('INSERT', 'UPDATE') and coalesce(new.id, '') like 'auto-%') then
+    raise exception using errcode = 'P0001',
+      message = 'DEPENSE_AUTOMATIQUE : dépense créée par un achat automatique — elle se corrige ou s''annule par son achat (page Encaissements)',
+      hint = 'liv_achat_auto_corriger / liv_achat_auto_annuler (administrateur)';
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end $$;
+revoke all on function interne.l044_depense_auto_garde() from public, anon, authenticated;
+drop trigger if exists depenses_auto_044 on public.depenses;
+create trigger depenses_auto_044 before insert or update or delete on public.depenses
+  for each row execute function interne.l044_depense_auto_garde();
+
 -- achat PAYÉ EN ESPÈCES au prix du fournisseur + dépense de la tournée (tout ou rien pour la dépense : point de caisse validé
 -- = achat enregistré sans dépense, alerte « à régulariser »)
 create or replace function interne.l044_payer(p_achat bigint, p_libelle text) returns void
@@ -265,10 +294,13 @@ begin
   v_dep := 'auto-' || a.id;
   v_lib := '[AUTO] Achat ' || a.cmd_id || ' — ' || coalesce(f.nom, '?') || ' — ' || coalesce(p_libelle, '') || ' (' || a.prix_prevu_ht || ' € HT)';
   begin
+    perform interne.l044_marque(true);
     insert into public.depenses (id, date_depense, cat, montant, livreur, comment, mode_paie, tournee_id)
     values (v_dep, to_char(current_date, 'YYYY-MM-DD'), 'Achat fournisseur', v_ttc, coalesce(a.livreur, ''), v_lib, 'Espèces', a.tournee_id);
+    perform interne.l044_marque(false);
     update public.achats_fournisseur set depense_id = v_dep where id = a.id;
   exception when others then
+    perform interne.l044_marque(false);
     perform interne.l041_alerte('a_regulariser', 'depense:' || a.id, a.cmd_id, a.piece_id, a.id,
       'À régulariser : achat automatique ' || a.cmd_id || ' (' || coalesce(p_libelle, '') || ') enregistré SANS dépense de tournée ('
       || case when sqlerrm like '%POINT_CAISSE_VALIDE%' then 'point de caisse déjà validé' else left(sqlerrm, 120) end || ')', v_ttc);
@@ -630,8 +662,11 @@ begin
   v_tva := coalesce(a.tva_pct, interne.l041_tva()); v_ttc := round(p_montant_ttc, 2); v_ht := interne.l041_ht(v_ttc, v_tva);
   begin
     update public.achats_fournisseur set montant_paye_ttc = v_ttc, montant_paye_ht = v_ht where id = a.id;
+    perform interne.l044_marque(true);
     if a.depense_id is not null then update public.depenses set montant = v_ttc where id = a.depense_id; end if;
+    perform interne.l044_marque(false);
   exception when others then
+    perform interne.l044_marque(false);
     return json_build_object('ok', false, 'erreur', case when sqlerrm like '%POINT_CAISSE_VALIDE%' then 'point_caisse_valide' else 'refus_base' end,
                              'detail', left(sqlerrm, 200));
   end;
@@ -655,9 +690,12 @@ begin
   if interne.l044_caisse_validee(a.id) then return json_build_object('ok', false, 'erreur', 'point_caisse_valide'); end if;
   select libelle into v_lib from public.commande_pieces where id = a.piece_id;
   begin
+    perform interne.l044_marque(true);
     if a.depense_id is not null then delete from public.depenses where id = a.depense_id; end if;
+    perform interne.l044_marque(false);
     update public.achats_fournisseur set statut = 'annule' where id = a.id;
   exception when others then
+    perform interne.l044_marque(false);
     return json_build_object('ok', false, 'erreur', case when sqlerrm like '%POINT_CAISSE_VALIDE%' then 'point_caisse_valide' else 'refus_base' end,
                              'detail', left(sqlerrm, 200));
   end;
