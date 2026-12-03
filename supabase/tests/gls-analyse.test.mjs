@@ -185,3 +185,22 @@ test('gls-sync : surveillance après livraison — erreur d\'UNE commande isolé
   const bloc = src.slice(i, src.indexOf('surveillance_apres_livraison_echec\'', i));
   assert.ok(i > 0 && /try \{[\s\S]*suivreCommande[\s\S]*\} catch \(eCmd: any\) \{[\s\S]*surveillance_apres_livraison_echec_commande/.test(bloc));
 });
+import { retourParEtiquette, lirePages } from '../functions/_shared/gls-analyse.ts';
+test('étiquette retour : retour constaté dès la prise en charge par GLS (jamais sur une étiquette seulement créée), jamais le statut', () => {
+  assert.equal(retourParEtiquette({ etat: 'non_pris_en_charge' }), false);
+  assert.equal(retourParEtiquette({ etat: 'transit' }), true);
+  const m = majApresLivraison('livre', { etat: 'livre' }, '2026-12-03T10:00:00Z', { etat: 'transit' });
+  assert.equal(m.gls_livraison_etat, 'retour'); assert.equal('statut' in m, false);
+  assert.equal(majApresLivraison('livre', { etat: 'livre' }, 'x', { etat: 'non_pris_en_charge' }), null);
+  assert.equal(majApresLivraison('livre', { etat: 'livre' }, 'x', null), null);
+});
+test('lecture paginée : 2 500 lignes lues en 3 pages, rien d\'oublié ; erreur remontée', async () => {
+  const toutes = Array.from({ length: 2500 }, (_, i) => ({ id: i }));
+  const pages = [];
+  const r = await lirePages(async (de, a) => { pages.push([de, a]); return { data: toutes.slice(de, a + 1), error: null }; });
+  assert.equal(r.data.length, 2500); assert.equal(r.error, null); assert.deepEqual(pages, [[0, 999], [1000, 1999], [2000, 2999]]);
+  const e = await lirePages(async () => ({ data: null, error: { message: 'panne' } }));
+  assert.equal(e.error.message, 'panne');
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.equal((src.match(/lirePages\(\(de, a\) => sb/g) || []).length, 2);
+});

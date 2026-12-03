@@ -6391,6 +6391,8 @@ function dropBeneficeHtmlDe(b) {
     ((b.province_non_calculee || []).length ? ' · ' + b.province_non_calculee.length + ' province (GLS) non calculée(s)' : '') + '</div>';
   // v7.5.213 (045) : commandes GLS du jour (livraison confirmée par le suivi, ou retour / litige appris ce jour : bénéfice négatif)
   var cmds = (b.commandes || []).concat((b.gls || []).map(function(g) { return Object.assign({}, g, { note_gls: g.gls === 'retour' ? ' (GLS, retour)' : ' (GLS)' }); }));
+  // (PR 34, 6e avis, 3) la lecture n'écrit rien : les livraisons GLS aux valeurs manquantes se régularisent par ce bouton (administrateur, journalisé)
+  if ((b.gls || []).some(function(g) { return g.benefice == null; })) h += '<button class="btn btn-sm" style="margin-top:8px" onclick="dropGlsRegulariser()">Régulariser les livraisons GLS incomplètes</button>';
   if (cmds.length) h += '<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:8px"><tr style="text-align:left;color:var(--t3)"><th>Commande</th><th>Vente HT</th><th>Coût HT</th><th>Bénéfice</th></tr>' +
     cmds.map(function(c) {
       return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a>' + (c.note_gls ? '<small>' + dropEchap(c.note_gls) + '</small>' : '') + '</td><td>' + dropEur(c.vente_ht) + '</td><td>' +
@@ -6583,6 +6585,11 @@ async function dropAchatAutoAnnuler(id) {
   var motif = String(prompt('Motif de l\'annulation (obligatoire, 5 caractères au moins) :') || '').trim();
   var r = await dropRpc('liv_achat_auto_annuler', { p_achat: id, p_motif: motif });
   if (r.httpOk && r.corps && r.corps.ok) { toast('✅ Achat automatique annulé', 'ok'); dropBeneficeRelire(); }
+  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+}
+async function dropGlsRegulariser() {
+  var r = await dropRpc('liv_gls_regulariser', { p_date: dropBenef.date });
+  if (r.httpOk && r.corps && r.corps.ok) { toast(r.corps.restantes ? '⚠️ ' + r.corps.restantes + ' livraison(s) GLS encore incomplète(s) (coût, colis ou réglage manquant)' : '✅ Livraisons GLS régularisées', r.corps.restantes ? 'err' : 'ok'); dropBeneficeRelire(); }
   else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
 }
 async function dropAnomalieVue(id) { var r = await dropRpc('drop_alerte_vue', { p_id: id }); if (r.httpOk) dropBeneficeRelire(); }

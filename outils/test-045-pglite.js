@@ -153,54 +153,56 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     e === null && pD5.provenance === 'fournisseur' && (await stock('pd5')) === 1 && (await nb("public.drop_alertes where cle like 'camion_ambigu:%'")) === 1, { e, pD5 });
 
   // =========================================================================================================================
+  // (PR 34, 6e avis, 3) la lecture n'écrit rien : régularisation EXPLICITE (administrateur) puis lecture
+  const lireRegul = async () => { await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]); return rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]); };
   console.log('\n4. BÉNÉFICE GLS : jour de la livraison confirmée par le suivi, taux de charges GLS distinct, coût par colis');
   await cmd('#G1', [{ produitId: 'pe2', qte: 1 }], 600, { transporteur: 'GLS', livreur: '' });
   await cmd('#G2', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
-  let B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  let B = await lireRegul();
   test('colis pas encore livrés : « En route GLS », hors bénéfice', B.ok && B.gls_en_route.nombre === 2 && Number(B.gls_en_route.vente_ttc) === 1080 && (B.gls || []).length === 0, B.gls_en_route);
   await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G1'");   // relevé du suivi (gls-sync, serveur)
   test('livraison confirmée par le suivi : événement « livre » du jour (une seule fois, même relevé plusieurs fois)',
     (await nb("public.gls_benefice_evenements where cmd_id = '#G1' and nature = 'livre'")) === 1
     && (await q(P, "update public.commandes set gls_livraison_detail = 'x' where id = '#G1' returning id")).length === 1
     && (await nb("public.gls_benefice_evenements where cmd_id = '#G1'")) === 1);
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   let g1 = (B.gls || []).find((x) => x.cmd_id === '#G1');
   test('taux de charges GLS NON renseigné : bénéfice GLS « réglage manquant » (jamais le taux de nos livreurs), non compté',
     g1 && g1.benefice === null && g1.etat === 'reglage_manquant' && B.reglage_gls_manquant === true, g1);
   await q(P, "update public.parametres set valeur = '5' where cle = 'benefice_taux_charges_gls_pct'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   g1 = (B.gls || []).find((x) => x.cmd_id === '#G1');
   test('coût par colis NON renseigné : « non calculé » (reglage_gls_manquant)', g1 && g1.benefice === null && g1.etat === 'reglage_gls_manquant', g1);
   await q(P, "update public.parametres set valeur = '12' where cle = 'gls_cout_colis_ht'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   g1 = (B.gls || []).find((x) => x.cmd_id === '#G1');
   test('#G1 (ensemble = 2 colis) : 600 TTC ÷ 1,2 × 0,95 − (100 + 30) − 2 × 12 = 321', g1 && g1.colis === 2 && g1.gls_ht === 24 && g1.benefice === 321, g1);
   test('page Encaissements : charges déduites (taux GLS) et nombre de livraisons renvoyés', B.livraisons >= 2 && B.charges_ht !== null && B.charges_ht >= 25, { c: B.charges_ht, l: B.livraisons });
   const total1 = B.benefice;
   await q(P, "update public.commandes set litige_statut = 'ouvert' where id = '#G1'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   test('litige ouvert APRÈS la livraison : retiré le jour où on l\'apprend (ligne −321)', (B.gls || []).some((x) => x.cmd_id === '#G1' && x.gls === 'retour' && x.benefice === -321)
     && Math.abs(B.benefice - (total1 - 321)) < 0.005, B.gls);
   test('bénéfice refusé hors administrateur', (await rpc('livreur', 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis');
   await q(P, "update public.commandes set gls_livraison_detail = 'relu après la 045' where id = '#OLDGLS'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   test('commande GLS déjà livrée AVANT la 045 (créée avant, relue après) : aucun événement, jamais comptée',
     (await nb("public.commandes where id = '#OLDGLS'")) === 1 && (await nb("public.gls_benefice_evenements where cmd_id = '#OLDGLS'")) === 0 && !(B.gls || []).some((x) => x.cmd_id === '#OLDGLS'));
 
   console.log('\n5. PR 34 : valeurs FIGÉES à la livraison GLS, litige ROUVERT après clôture');
   await cmd('#G3', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
   await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G3'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   const g3a = (B.gls || []).find((x) => x.cmd_id === '#G3' && x.gls === 'livre');
   test('#G3 : 480 ÷ 1,2 × 0,95 − 100 − 12 = 268 (figé à la livraison)', g3a && g3a.benefice === 268 && g3a.fige === true, g3a);
   await q(P, "update public.parametres set valeur = '50' where cle = 'gls_cout_colis_ht'");
   await q(P, "update public.produits_revient set prix_revient_ht = 300 where produit_id = 'pm2'");
   await q(P, "update public.commandes set prix = 1 where id = '#G3'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   const g3b = (B.gls || []).find((x) => x.cmd_id === '#G3' && x.gls === 'livre');
   test('prix, coût et coût par colis changés APRÈS la livraison : bénéfice du jour INCHANGÉ (268)', g3b && g3b.benefice === 268, g3b);
   await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#G3'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   test('retour : retiré avec les valeurs FIGÉES de sa livraison (−268), pas les valeurs actuelles', (B.gls || []).some((x) => x.cmd_id === '#G3' && x.gls === 'retour' && x.benefice === -268), B.gls);
   await cmd('#G5', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
   await q(P, "update public.commandes set litige_statut = 'ouvert' where id = '#G5'");
@@ -212,7 +214,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
 
   console.log('\n6. PR 34 (2e avis) : taux de nos livreurs vide ; livraison GLS à coût inconnu complétée UNE fois ; retour arrière');
   await q(P, "update public.parametres set valeur = '' where cle = 'benefice_taux_charges_pct'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   const sommeGls = (B.gls || []).filter((x) => x.benefice !== null).reduce((s2, x) => s2 + x.benefice, 0);
   test('taux de NOS livreurs vide : la part GLS calculée s\'affiche quand même (bénéfice partiel, avertissement)',
     B.benefice !== null && Math.abs(B.benefice - sommeGls) < 0.005 && B.benefice_partiel === true && B.reglage_manquant === true, { b: B.benefice, sommeGls });
@@ -222,18 +224,18 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await cmd('#G6', [{ produitId: 'pz6', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
   await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G6'");
   await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#G6'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   const g6 = (B.gls || []).filter((x) => x.cmd_id === '#G6');
   test('livraison puis retour à coût INCONNU : « incomplet » des deux côtés, rien compté, vente et colis figés',
     g6.length === 2 && g6.every((x) => x.benefice === null && x.etat === 'incomplet' && x.vente_ht === 100 && x.colis === 1), g6);
   await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz6', 20, 'CUMP')");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   let g6b = (B.gls || []).filter((x) => x.cmd_id === '#G6');
   test('coût connu ensuite : complété UNE fois — livraison +63 (100 × 0,95 − 20 − 12), retour −63, mêmes valeurs',
     g6b.length === 2 && g6b.some((x) => x.gls === 'livre' && x.benefice === 63) && g6b.some((x) => x.gls === 'retour' && x.benefice === -63), g6b);
   await q(P, "update public.produits_revient set prix_revient_ht = 90 where produit_id = 'pz6'");
   await q(P, "update public.parametres set valeur = '40' where cle = 'gls_cout_colis_ht'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   g6b = (B.gls || []).filter((x) => x.cmd_id === '#G6');
   test('valeurs complétées FIGÉES : coût et coût par colis changés ensuite → inchangé (+63 / −63)',
     g6b.some((x) => x.gls === 'livre' && x.benefice === 63) && g6b.some((x) => x.gls === 'retour' && x.benefice === -63), g6b);
@@ -243,10 +245,10 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz7', 'Article fictif sans coût 7', 'Accessoire', 60, 0)");
   await cmd('#G7', [{ produitId: 'pz7', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
   await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G7'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);   // lecture pendant que le coût est inconnu
+  B = await lireRegul();   // lecture pendant que le coût est inconnu
   await q(P, "update public.parametres set valeur = '40' where cle = 'gls_cout_colis_ht'");   // réglage modifié AVANT la régularisation
   await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz7', 20, 'CUMP')");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   const g7 = (B.gls || []).find((x) => x.cmd_id === '#G7');
   test('coût par colis connu à la livraison CONSERVÉ jusqu\'à la régularisation (12, pas 40) : 100 × 0,95 − 20 − 12 = 63', g7 && g7.benefice === 63 && g7.gls_ht === 12, g7);
   test('commande de nos livreurs au coût inconnu : bénéfice signalé PARTIEL (taux renseigné)', B.reglage_manquant === false && B.benefice_partiel === true
@@ -261,14 +263,14 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
 
   console.log('\n8. PR 34 (4e avis) : colis d\'un article non reconnu, litige ouvert avant la livraison, colis en route, compléments journalisés');
   await cmd('#G9', [{ produit: 'Ensemble fictif inconnu', qte: 1 }], 600, { transporteur: 'GLS', livreur: '' });
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   test('« En route GLS » : colis comptés, commande à l\'article non reconnu à part', B.gls_en_route.colis >= 1 && B.gls_en_route.colis_inconnus === 1, B.gls_en_route);
   await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G9'");
   const e9 = await un(P, "select colis, etat from public.gls_benefice_evenements where cmd_id = '#G9'");
   test('article non reconnu à la livraison : nombre de colis INCONNU (jamais un repli figé à 1), « incomplet »', e9.colis === null && e9.etat === 'incomplet', e9);
   await rpc('admin', 'public.liv_alias_enregistrer($1, $2, $3)', ['Ensemble fictif inconnu', 'pe2', 'site']);
   const j0 = await nb("public.drop_journal where action = 'gls_benefice_complete'");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   const g9 = (B.gls || []).find((x) => x.cmd_id === '#G9');
   test('article reconnu ensuite (libellé relié) : colis complétés (ensemble = 2), bénéfice calculé et figé', g9 && g9.colis === 2 && g9.benefice !== null, g9);
   test('la lecture du bénéfice n\'écrit jamais sans trace : complément JOURNALISÉ (avant / après)', (await nb("public.drop_journal where action = 'gls_benefice_complete'")) > j0
@@ -286,9 +288,27 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   for (let k = 0; k < 3; k++) { await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]); etats11.push((await un(P, "select etat, benefice, cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G11'"))); }
   test('trois lectures avant la saisie du coût : toujours « incomplet », bénéfice vide, coût inconnu gardé', etats11.every((x) => x.etat === 'incomplet' && x.benefice === null && x.cout_inconnu > 0), etats11);
   await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz11', 20, 'CUMP')");
-  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  B = await lireRegul();
   const g11 = (B.gls || []).find((x) => x.cmd_id === '#G11');
   test('coût saisi ensuite : régularisation faite (bénéfice calculé)', g11 && g11.benefice !== null && g11.etat !== 'incomplet', g11);
+
+  console.log('\n9. PR 34 (6e avis) : la lecture n\'écrit rien ; régularisation explicite ; coûts gardés pièce par pièce');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz12', 'Article fictif sans coût 12', 'Accessoire', 60, 0)");
+  await q(P, "update public.produits_revient set prix_revient_ht = 300 where produit_id = 'pm2'");
+  await cmd('#G12', [{ produitId: 'pm2', qte: 1 }, { produitId: 'pz12', qte: 1 }], 720, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G12'");
+  await q(P, "update public.produits_revient set prix_revient_ht = 999 where produit_id = 'pm2'");   // coût CONNU qui change ensuite
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz12', 10, 'CUMP')");
+  const avantLecture = JSON.stringify(await q(P, 'select * from public.gls_benefice_evenements order by id'));
+  const jAvant = await nb('public.drop_journal');
+  await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('une LECTURE du bénéfice ne modifie rien (événements et journal identiques)',
+    JSON.stringify(await q(P, 'select * from public.gls_benefice_evenements order by id')) === avantLecture && (await nb('public.drop_journal')) === jAvant);
+  test('régularisation réservée à l\'administrateur', (await rpc('livreur', 'public.liv_gls_regulariser($1)', [AUJ])).erreur === 'admin_requis');
+  const rg = await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const e12 = await un(P, "select cout_ht, cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G12' and nature = 'livre'");
+  test('régularisation EXPLICITE, journalisée ; coût de la pièce déjà connue GARDÉ (300, pas 999) + pièce complétée (10) = 310', rg.ok
+    && Number(e12.cout_ht) === 310 && e12.cout_inconnu === 0 && (await nb("public.drop_journal where action = 'gls_regularisation'")) >= 1, { rg, e12 });
 
   // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
   const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');

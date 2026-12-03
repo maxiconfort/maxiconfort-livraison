@@ -218,6 +218,10 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   test('pas de bouton pour une tournée À VENIR ni pour une tournée où rien n\'est dû', vFut.aValider.length === 0
     && !/validerRemiseCaisse/.test(p.encSimpleHtmlDe({ ok: true }, [vFut], '2026-12-03')), vFut);
   test('« En route GLS » : commandes ET colis', /2 commande\(s\), 3 colis/.test(p.encSimpleHtmlDe({ ok: true, gls_en_route: { nombre: 2, colis: 3, vente_ttc: 10 } }, [], '2026-12-03')));
+  // (PR 34, 6e avis, 3) régularisation GLS = action explicite (bouton) ; la lecture n'écrit rien
+  const hR = p.dropBeneficeHtmlDe({ ok: true, benefice: 1, commandes_comptees: 0, commandes: [], gls: [{ cmd_id: '#G1', gls: 'livre', benefice: null, etat: 'incomplet' }] });
+  test('détail : bouton « Régulariser les livraisons GLS incomplètes » seulement s\'il en reste', /dropGlsRegulariser\(\)/.test(hR)
+    && !/dropGlsRegulariser/.test(p.dropBeneficeHtmlDe({ ok: true, benefice: 1, commandes_comptees: 0, commandes: [], gls: [{ cmd_id: '#G1', gls: 'livre', benefice: 5, etat: 'complet' }] })));
 
   console.log('\n9. LIBELLÉS DE VENTE → FICHE (écran administrateur, 045)');
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: { ok: true, id: 1 } }) }));

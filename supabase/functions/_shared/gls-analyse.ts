@@ -325,8 +325,28 @@ export function doitSurveillerApresLivraison(cmd: any, aujourdHui: string, jours
   const ecart = (Date.parse(aujourdHui + 'T12:00:00Z') - Date.parse(d + 'T12:00:00Z')) / 86400000;
   return ecart >= 0 && ecart <= jours;
 }
-// mise à jour à écrire pour une commande déjà livrée : SEULEMENT un retour constaté (sinon rien, aucune écriture)
-export function majApresLivraison(etatActuel: string | null | undefined, analyse: { etat: string; detail?: string | null }, maintenantIso: string): any | null {
-  if (etatActuel !== 'livre' || !analyse || analyse.etat !== 'retour') return null;
-  return { gls_livraison_etat: 'retour', gls_livraison_detail: analyse.detail ?? null, gls_livraison_verif_at: maintenantIso };
+// (PR 34, 6e avis, 1) ÉTIQUETTE RETOUR (gls_retour_tracking, créée par gls-create-shipment) : le retour est constaté dès que GLS a
+// PRIS EN CHARGE le colis retour (transit, livré au dépôt, partiel) — une étiquette seulement créée ne suffit pas
+export function retourParEtiquette(analyseRetour: { etat: string } | null | undefined): boolean {
+  return !!analyseRetour && ['transit', 'livre', 'partiel', 'retour'].includes(analyseRetour.etat);
+}
+// mise à jour à écrire pour une commande déjà livrée : SEULEMENT un retour constaté (colis renvoyé, ou étiquette retour prise en
+// charge) — sinon rien, aucune écriture ; jamais le statut
+export function majApresLivraison(etatActuel: string | null | undefined, analyse: { etat: string; detail?: string | null } | null,
+                                  maintenantIso: string, analyseRetour?: { etat: string } | null): any | null {
+  if (etatActuel !== 'livre') return null;
+  if (analyse && analyse.etat === 'retour') return { gls_livraison_etat: 'retour', gls_livraison_detail: analyse.detail ?? null, gls_livraison_verif_at: maintenantIso };
+  if (retourParEtiquette(analyseRetour)) return { gls_livraison_etat: 'retour', gls_livraison_detail: 'retour client pris en charge par GLS (étiquette retour)', gls_livraison_verif_at: maintenantIso };
+  return null;
+}
+// (PR 34, 6e avis, 4) lecture PAGINÉE (Supabase rend au plus ~1000 lignes par demande) : toutes les pages, erreur remontée
+export async function lirePages<T>(lirePage: (de: number, a: number) => PromiseLike<{ data: T[] | null; error: any }>, taille = 1000): Promise<{ data: T[]; error: any }> {
+  const tout: T[] = [];
+  for (let de = 0; ; de += taille) {
+    const { data, error } = await lirePage(de, de + taille - 1);
+    if (error) return { data: tout, error };
+    const page = data || [];
+    tout.push(...page);
+    if (page.length < taille) return { data: tout, error: null };
+  }
 }

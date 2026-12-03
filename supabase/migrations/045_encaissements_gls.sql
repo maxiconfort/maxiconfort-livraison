@@ -33,7 +33,7 @@
 --   -- interne.l044_dispo » et « create or replace function public.liv_benefice_jour » de la 044 (et leurs « revoke » / « grant ») ;
 --   -- ensuite seulement :
 --   drop function if exists interne.l045_produit_ligne(text, text), interne.l045_colis(jsonb, text, integer), interne.l045_benefice_cmd(text, numeric, numeric),
---     interne.l045_gls_completer(bigint);
+--     interne.l045_gls_completer(bigint), interne.l045_couts_pieces(text), public.liv_gls_regulariser(text);
 --   drop function if exists public.liv_alias_enregistrer(text, text, text), public.liv_libelles_a_relier(), interne.l045_produit_sur(text, text);
 --   drop trigger if exists produits_alias_norm on public.produits_alias;
 --   drop trigger if exists produits_alias_journal on public.produits_alias;
@@ -269,6 +269,8 @@ alter table public.gls_benefice_evenements add column if not exists taux_pct num
 alter table public.gls_benefice_evenements add column if not exists colis_ht numeric(12,2);
 alter table public.gls_benefice_evenements add column if not exists benefice numeric(12,2);
 alter table public.gls_benefice_evenements add column if not exists etat text;
+-- (PR 34, 6e avis, 2) coût de CHAQUE pièce figé à la livraison : [{ produit_id, libelle, cout }] (cout null = inconnu)
+alter table public.gls_benefice_evenements add column if not exists couts_pieces jsonb;
 create index if not exists gls_benefice_evenements_jour_idx on public.gls_benefice_evenements (jour);
 alter table public.gls_benefice_evenements enable row level security;
 revoke all on public.gls_benefice_evenements from public, anon, authenticated;
@@ -288,9 +290,9 @@ begin
     v_taux := interne.l041_reglage('benefice_taux_charges_gls_pct'); if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
     v_colis := interne.l041_reglage('gls_cout_colis_ht'); if v_colis is not null and v_colis < 0 then v_colis := null; end if;
     b := interne.l045_benefice_cmd(new.id, v_taux, v_colis);
-    insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+    insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat, couts_pieces)
     values (new.id, 'livre', v_jour, (b ->> 'vente_ttc')::numeric, (b ->> 'vente_ht')::numeric, (b ->> 'cout_ht')::numeric, (b ->> 'cout_inconnu')::integer,
-            (b ->> 'colis')::integer, (b ->> 'gls_ht')::numeric, v_taux, v_colis, (b ->> 'benefice')::numeric, b ->> 'etat');
+            (b ->> 'colis')::integer, (b ->> 'gls_ht')::numeric, v_taux, v_colis, (b ->> 'benefice')::numeric, b ->> 'etat', interne.l045_couts_pieces(new.id));
     -- (PR 34, 3e avis, 5) la MÊME écriture peut aussi ouvrir un litige ou annuler : la règle du retour s'applique ensuite
     select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
     -- (PR 34, 4e avis, b) litige DÉJÀ ouvert (non clos) au moment où la livraison est confirmée : la vente est retirée aussitôt
@@ -335,6 +337,14 @@ begin
 end $$;
 revoke all on function interne.l045_colis(jsonb, text, integer) from public, anon, authenticated;
 
+-- coûts par pièce d'une commande GLS (découpage sûr + prix de revient actuel), sans écriture
+create or replace function interne.l045_couts_pieces(p_cmd text) returns jsonb
+language sql stable security definer set search_path = public, interne, pg_catalog as $$
+  select coalesce(jsonb_agg(jsonb_build_object('produit_id', d.produit_id, 'libelle', d.libelle,
+           'cout', (select r.prix_revient_ht from public.produits_revient r where r.produit_id = d.produit_id)) order by d.ligne_idx, d.piece_idx), '[]'::jsonb)
+    from public.commandes c, interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d where c.id = p_cmd $$;
+revoke all on function interne.l045_couts_pieces(text) from public, anon, authenticated;
+
 -- bénéfice d'une commande (marge de la 041, achats automatiques corrigés / annulés de la 044) — p_colis_ht NULL = pas de GLS
 create or replace function interne.l045_benefice_cmd(p_cmd text, p_taux numeric, p_colis_ht numeric) returns jsonb
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
@@ -374,6 +384,7 @@ revoke all on function interne.l045_benefice_cmd(text, numeric, numeric) from pu
 create or replace function interne.l045_gls_completer(p_livre bigint) returns void
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare e record; b jsonb; v_tx numeric; v_ch numeric; v_cout numeric; v_inc integer; v_vht numeric; v_vttc numeric; v_colis integer; v_etat text;
+  v_pieces jsonb; v_fig jsonb; v_neuves jsonb; v_p jsonb; v_k integer;
 begin
   select * into e from public.gls_benefice_evenements where id = p_livre and nature = 'livre' for update;
   if not found or e.benefice is not null then return; end if;
@@ -383,10 +394,25 @@ begin
   if v_ch is not null and v_ch < 0 then v_ch := null; end if;
   v_vht := e.vente_ht; v_vttc := e.vente_ttc; v_colis := e.colis; v_cout := e.cout_ht; v_inc := coalesce(e.cout_inconnu, 0); v_etat := e.etat;
   if v_vht is null or v_colis is null or v_etat is null or v_inc > 0 then   -- (a) colis inconnu : recalculé (article reconnu entre-temps ?)
-    b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);            -- coût ACTUEL des articles (taux et colis neutres : seul le coût est lu)
+    b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);            -- vente, colis et état d'estimation actuels (taux et colis neutres)
     v_vht := coalesce(v_vht, (b ->> 'vente_ht')::numeric); v_vttc := coalesce(v_vttc, (b ->> 'vente_ttc')::numeric);
     v_colis := coalesce(v_colis, (b ->> 'colis')::integer);
-    if v_inc > 0 or v_cout is null then v_cout := (b ->> 'cout_ht')::numeric; v_inc := (b ->> 'cout_inconnu')::integer; end if;
+    if v_inc > 0 or v_cout is null then
+      -- (PR 34, 6e avis, 2) PIÈCE PAR PIÈCE : un coût déjà figé est GARDÉ ; seuls les coûts inconnus prennent la valeur actuelle
+      v_pieces := interne.l045_couts_pieces(e.cmd_id); v_fig := coalesce(e.couts_pieces, '[]'::jsonb); v_neuves := '[]'::jsonb;
+      v_cout := 0; v_inc := 0;
+      for v_p in select x.value from jsonb_array_elements(v_pieces) x loop
+        v_k := (select min(o - 1) from jsonb_array_elements(v_fig) with ordinality as y(value, o)
+                 where y.value ->> 'produit_id' is not distinct from v_p ->> 'produit_id' and y.value ->> 'cout' is not null);
+        if v_k is not null then
+          v_p := v_p || jsonb_build_object('cout', (v_fig -> v_k ->> 'cout')::numeric);
+          v_fig := jsonb_set(v_fig, array[v_k::text], (v_fig -> v_k) || jsonb_build_object('cout', null, 'pris', true));   -- consommée une fois
+        end if;
+        if v_p ->> 'cout' is null then v_inc := v_inc + 1; else v_cout := v_cout + (v_p ->> 'cout')::numeric; end if;
+        v_neuves := v_neuves || jsonb_build_array(v_p);
+      end loop;
+      v_cout := round(v_cout, 2);
+    end if;
     v_etat := case when b ->> 'etat' = 'estime' then 'estime' else 'complet' end;
   end if;
   -- (PR 34, 5e avis, 1) état décidé UNIQUEMENT par ce qui manque encore : coût d'article inconnu ou colis inconnu = « incomplet »
@@ -398,6 +424,7 @@ begin
   end if;
   -- valeurs connues ENREGISTRÉES (même si le bénéfice reste à compléter) ; bénéfice figé seulement s'il ne manque plus rien
   update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis, cout_ht = v_cout, cout_inconnu = v_inc,
+         couts_pieces = coalesce(v_neuves, couts_pieces),
          -- (PR 34, 3e avis, 1) taux et coût par colis CONSERVÉS dès qu'ils sont connus (jamais effacés par un coût d'article inconnu)
          taux_pct = v_tx, colis_ht = v_ch, gls_ht = case when v_ch is not null then round(v_colis * v_ch, 2) end,
          benefice = case when v_etat in ('complet', 'estime') then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
@@ -416,8 +443,29 @@ begin
 end $$;
 revoke all on function interne.l045_gls_completer(bigint) from public, anon, authenticated;
 
-create or replace function public.liv_benefice_jour(p_date text) returns json
+-- (PR 34, 6e avis, 3) RÉGULARISATION des livraisons GLS du jour aux valeurs manquantes : action EXPLICITE de l'administrateur
+-- (bouton « Régulariser » du détail), chaque complément journalisé (gls_benefice_complete) ; la lecture du bénéfice n'écrit rien.
+create or replace function public.liv_gls_regulariser(p_date text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare v_n integer := 0; l record;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  if p_date is null or p_date !~ '^\d{4}-\d{2}-\d{2}$' then return json_build_object('ok', false, 'erreur', 'date_invalide'); end if;
+  for l in select x.id from public.gls_benefice_evenements x
+            where x.nature = 'livre' and x.benefice is null
+              and x.cmd_id in (select e.cmd_id from public.gls_benefice_evenements e where e.jour = p_date::date) order by x.id loop
+    perform interne.l045_gls_completer(l.id); v_n := v_n + 1;
+  end loop;
+  perform interne.l041_journal('gls_regularisation', null, null, null, null, jsonb_build_object('date', p_date, 'livraisons_examinees', v_n));
+  return json_build_object('ok', true, 'examinees', v_n,
+    'restantes', (select count(*) from public.gls_benefice_evenements x where x.nature = 'livre' and x.benefice is null
+                    and x.cmd_id in (select e.cmd_id from public.gls_benefice_evenements e where e.jour = p_date::date)));
+end $$;
+revoke all on function public.liv_gls_regulariser(text) from public, anon, authenticated;
+grant execute on function public.liv_gls_regulariser(text) to anon;   -- rôle administrateur vérifié DANS la fonction
+
+create or replace function public.liv_benefice_jour(p_date text) returns json
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
 declare v_tva numeric := interne.l041_tva(); v_taux numeric := interne.l041_reglage('benefice_taux_charges_pct');
   v_colis_ht numeric := interne.l041_reglage('gls_cout_colis_ht');
   v_taux_gls numeric := interne.l041_reglage('benefice_taux_charges_gls_pct');   -- taux DISTINCT des ventes GLS (jamais celui de nos livreurs)
@@ -443,10 +491,8 @@ begin
     if b ->> 'etat' = 'incomplet' then v_inc := v_inc + 1; end if;
     v_cmds := v_cmds || jsonb_build_array(b);
   end loop;
-  -- GLS : livraison confirmée par le suivi ce jour-là (+), retour / litige appris ce jour-là (−) ; livraisons à compléter d'abord
-  perform interne.l045_gls_completer(l.id) from public.gls_benefice_evenements l
-   where l.nature = 'livre' and l.benefice is null
-     and l.cmd_id in (select e.cmd_id from public.gls_benefice_evenements e where e.jour = p_date::date);
+  -- GLS : livraison confirmée par le suivi ce jour-là (+), retour / litige appris ce jour-là (−) ; LECTURE SEULE (les valeurs
+  -- manquantes se complètent par l'action explicite liv_gls_regulariser, bouton « Régulariser » de l'administrateur)
   for r in select e.* from public.gls_benefice_evenements e
             where e.jour = p_date::date and e.cmd_id not like '#TEST%' order by e.id loop
     v_signe := case when r.nature = 'retour' then -1 else 1 end;

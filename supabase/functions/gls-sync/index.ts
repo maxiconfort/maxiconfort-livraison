@@ -48,7 +48,7 @@ import { envoyerSMSOVH } from '../_shared/ovh-sms.ts';
 import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
 import {
   analyserColis, analyserCommande, colisErreur, numerosColis, historiqueDe,
-  doitSurveillerApresLivraison, majApresLivraison, JOURS_SURVEILLANCE_RETOUR,
+  doitSurveillerApresLivraison, majApresLivraison, JOURS_SURVEILLANCE_RETOUR, lirePages,
   type AnalyseColis, type AnalyseCommande,
 } from '../_shared/gls-analyse.ts';
 import { doitEnvoyerExpedition, PREUVE_PRISE_EN_CHARGE } from '../_shared/sms-garde.ts';
@@ -398,12 +398,14 @@ Deno.serve(async (req: Request) => {
   }
 
   // ── Synchro normale : commandes GLS non livrées / non annulées ────
-  const { data: cmds, error: errCmds } = await sb
+  // (PR 34, 6e avis, 4) lecture PAGINÉE : au-delà de la limite d'une page Supabase, rien n'est oublié
+  const { data: cmds, error: errCmds } = await lirePages((de, a) => sb
     .from('commandes')
     .select('id, client, tracking_transporteur, statut, gls_bloque, date_livraison, gls_livraison_etat, gls_livraison_detail, sms_envoyes')
     .eq('transporteur', 'GLS')
     .not('tracking_transporteur', 'is', null)
-    .not('statut', 'in', '(livré,annulé)');
+    .not('statut', 'in', '(livré,annulé)')
+    .order('id').range(de, a));
 
   if (errCmds) {
     summary.duration_ms = Date.now() - startTime;
@@ -524,11 +526,17 @@ Deno.serve(async (req: Request) => {
     // fenêtre : CONFIRMATION de la livraison par le suivi (gls_livraison_verif_at), pas la date de livraison prévue
     const depuis = new Date(Date.now() - (JOURS_SURVEILLANCE_RETOUR + 1) * 86400000).toISOString();
     // (PR 34, 3e avis) confirmation inconnue (gls_livraison_verif_at vide) : la date de livraison, comme doitSurveillerApresLivraison
-    const { data: livrees, error: errLivrees } = await sb.from('commandes')
-      .select('id, statut, tracking_transporteur, date_livraison, gls_livraison_etat, gls_livraison_verif_at')
+    // colonne de l'étiquette retour absente de la base (elle est facultative pour gls-create-shipment) : relecture sans elle
+    const lireLivrees = (cols: string) => lirePages((de, a) => sb.from('commandes')
+      .select(cols)
       .eq('transporteur', 'GLS').eq('statut', 'livré').eq('gls_livraison_etat', 'livre')
       .or('gls_livraison_verif_at.gte.' + depuis + ',and(gls_livraison_verif_at.is.null,date_livraison.gte.' + depuis.slice(0, 10) + ')')
-      .not('tracking_transporteur', 'is', null);
+      .not('tracking_transporteur', 'is', null)
+      .order('id').range(de, a));
+    let { data: livrees, error: errLivrees } = await lireLivrees('id, statut, tracking_transporteur, gls_retour_tracking, date_livraison, gls_livraison_etat, gls_livraison_verif_at');
+    if (errLivrees && /gls_retour_tracking/.test(errLivrees.message || '')) {
+      ({ data: livrees, error: errLivrees } = await lireLivrees('id, statut, tracking_transporteur, date_livraison, gls_livraison_etat, gls_livraison_verif_at'));
+    }
     if (errLivrees) {
       // lecture en échec : rien n'est surveillé ce passage-ci, l'erreur est GARDÉE dans le compte rendu (journal gls_sync_logs)
       summary.surveillance_apres_livraison_erreur = errLivrees.message;
@@ -540,7 +548,9 @@ Deno.serve(async (req: Request) => {
       try {
         if (!doitSurveillerApresLivraison(cmd, aujourdHui) || !numerosColis(cmd.tracking_transporteur).length) continue;
         const { analyse } = await suivreCommande(cmd.tracking_transporteur, opts);
-        const maj = majApresLivraison(cmd.gls_livraison_etat, analyse, new Date().toISOString());
+        // (PR 34, 6e avis, 1) étiquette RETOUR (si créée) : prise en charge par GLS = retour constaté
+        const analyseRetour = numerosColis(cmd.gls_retour_tracking).length ? (await suivreCommande(cmd.gls_retour_tracking, opts)).analyse : null;
+        const maj = majApresLivraison(cmd.gls_livraison_etat, analyse, new Date().toISOString(), analyseRetour);
         if (!maj) continue;
         summary.cmds_retour_apres_livraison = (summary.cmds_retour_apres_livraison || 0) + 1;
         if (dryRun) { summary.details.push({ cmdId: cmd.id, status: 'would_mark_retour_apres_livraison' }); continue; }
