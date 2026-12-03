@@ -1,0 +1,498 @@
+-- 044 (03/12/2026, v7.5.212) : LIVREUR SIMPLIFIÉ — PROVENANCE ET ACHAT DÉCLARÉS PAR LA BASE AU PASSAGE « LIVRÉ », BÉNÉFICE DU
+-- JOUR, LISTE DU MATIN. Derrière un INTERRUPTEUR (parametres.livreur_auto_actif), ÉTEINT PAR DÉFAUT : tant qu'il est éteint,
+-- rien ne change (mêmes déclencheurs, mêmes fonctions, mêmes refus qu'avec la 041 / 042).
+--
+-- Demande de Borhen (03/12/2026) : « simple au max et automatisé au max ». Le livreur ne fait plus que livrer, faire signer,
+-- indiquer Livré / Reporté / Absent et le paiement. Plus de question de provenance, de pièce, de prix d'achat, ni de bouton
+-- « Enlevé et payé ». Le module dropshipping de la 041 est RÉUTILISÉ (pièces, achats, dépenses de la tournée, confirmation,
+-- déduction du stock, recrédit) : cette migration ne fait que remplir à la place du livreur ce qu'il déclarait à la main.
+--
+-- INTERRUPTEUR ALLUMÉ (valeur '1') — au passage d'une commande CONCERNÉE (interne.l041_concernee : nos livreurs, livreur
+-- attribué, pas livrée avant l'activation de la 041) à « livré », par une session administrateur ou livreur, AVANT la garde
+-- du « livré » (déclencheur commandes_auto_044, nommé pour passer avant commandes_livre_garde) et dans la MÊME transaction :
+--   1. la commande est découpée en pièces si elle ne l'est pas (même découpage que drop_pieces ; redécoupée si ses lignes ont
+--      changé et que rien n'a été déclaré) ;
+--   2. chaque pièce sans provenance reçoit la sienne, produit par produit (produits verrouillés dans l'ordre) :
+--        a) unité disponible au dépôt (stock − unités déjà promises : pièces livrées dont le stock n'est pas encore retiré,
+--           pièces de cette commande déjà servies par le dépôt) → « Dépôt » (stock tampon d'abord s'il en reste un lot libre,
+--           premier entré premier sorti, sinon stock BMS) ;
+--        b) sinon → ACHAT chez le fournisseur par défaut (fournisseur_prix.par_defaut, sinon le moins cher, puis le plus
+--           ancien), prix lu en base : achat PAYÉ EN ESPÈCES (coût HT = prix HT du fournisseur, TTC = HT × (1 + TVA)) et
+--           dépense « Achat fournisseur » de la tournée (identifiant « auto-<achat> », commentaire « [AUTO] … ») ;
+--        c) sinon (article sans fournisseur ni prix, ou non relié au catalogue) → JAMAIS bloquant : pièce notée livrée, coût
+--           figé « inconnu », alerte « à régulariser » pour l'administrateur ; le stock n'est pas touché ;
+--      un achat « prévu » laissé par l'ancienne appli est payé de la même façon ;
+--   3. les pièces sont confirmées livrées par la fonction de la 041 (drop_confirmer_livraison : coûts figés, unités du
+--      camion, lignes du chargement) ;
+--   4. si la 041 refuse quand même (découpage périmé après une déclaration manuelle, stock tampon épuisé, commande hors
+--      bornes…), une DÉROGATION automatique est posée pour le cycle (motif « Automatique (044) : <raison> ») avec une alerte
+--      « à régulariser » : le livreur n'est jamais bloqué, l'administrateur voit tout ;
+--   5. APRÈS l'écriture (déclencheur commandes_auto_044_apres), le stock est retiré par deduire_stock_livraison (040 / 041 /
+--      042, une seule fois par commande, rejouable) — l'appel de l'appli qui suit répond « déjà fait ».
+-- Plusieurs commandes pour la DERNIÈRE unité : la première livrée la prend au dépôt (produit verrouillé, stock retiré dans la
+-- même transaction), les suivantes deviennent des achats. La liste du matin (liv_liste_matin) applique la même règle dans
+-- l'ordre des arrêts de la tournée.
+-- Reporté / absent / annulé : rien ne bouge (rien n'est déclaré avant « livré »). Retour après livraison : recrédit de la 040 /
+-- 041 inchangé (stock rendu, achat payé → stock du camion), la dépense reste (seul l'administrateur la supprime).
+-- Double passage « livré » : rien n'est refait (le déclencheur ne travaille que sur le PASSAGE à « livré »).
+-- Commandes déjà livrées avant l'activation de l'interrupteur : jamais retraitées (même règle).
+-- Une dépense automatique est une ligne ordinaire de depenses : visible, corrigeable et supprimable par l'administrateur
+-- (verrou du point de caisse de la 038b compris). Achat automatique et achat saisi à la main sur la même tournée : alerte
+-- « achat manuel et automatique » (une par tournée).
+-- Point de caisse de la tournée déjà validé (038b) : l'achat est enregistré, la dépense NON (alerte « à régulariser »).
+-- Écritures du serveur (sans session) et de la collaboratrice : jamais traitées (comportement de la 041 / 042 inchangé).
+--
+-- AUTRES AJOUTS (ne changent rien tant qu'on ne les appelle pas) :
+--   * fournisseur_prix.par_defaut (un seul par référence) : fournisseur choisi par l'achat automatique ;
+--   * public.liv_auto_actif() : état de l'interrupteur, lisible par toute session de l'appli (rien d'autre) ;
+--   * public.liv_benefice_jour(p_date) : BÉNÉFICE DU JOUR, ADMINISTRATEUR SEULEMENT — par commande livrée :
+--       prix TTC ÷ (1 + TVA) × (1 − taux de charges) − coût d'achat HT (marge de la 041 : coûts figés, prix de revient de la
+--       039 pour le dépôt). TVA = réglage drop_tva_pct ; taux de charges = réglage benefice_taux_charges_pct (VIDE par
+--       défaut = bénéfice « non calculé, réglage manquant »). Commande au coût inconnu = « incomplet », jamais comptée à zéro ;
+--       commande GLS (province) = « non calculée » à part ;
+--   * public.liv_liste_matin(p_tournee_id) : « Au dépôt : … » / « À acheter chez <fournisseur> : … » / « À régulariser » pour
+--     une tournée (son livreur, l'administrateur, la collaboratrice) — AUCUN prix.
+--
+-- AUCUNE valeur commerciale dans ce fichier (dépôt public) : prix, taux, fournisseurs sont dans la base.
+--
+-- ORDRE DE MISE EN SERVICE : 041 et 042 appliquées (contrôle section 0) → CETTE 044 (interrupteur éteint) → l'appli v7.5.212
+-- → recette avec une commande d'essai → GO de Borhen → interrupteur allumé :
+--     update public.parametres set valeur = '1' where cle = 'livreur_auto_actif';
+--
+-- RETOUR ARRIÈRE (à exécuter tel quel dans l'éditeur SQL ; aucune commande, aucun stock, aucune dépense n'est supprimé) :
+--   begin;
+--   update public.parametres set valeur = '0' where cle = 'livreur_auto_actif';   -- suffit à revenir au comportement d'avant
+--   drop trigger if exists commandes_auto_044 on public.commandes;
+--   drop trigger if exists commandes_auto_044_apres on public.commandes;
+--   drop function if exists interne.l044_avant_livre(), interne.l044_apres_livre(), interne.l044_preparer(text),
+--     interne.l044_declarer(bigint, text), interne.l044_payer(bigint, text), interne.l044_deroger(text, text),
+--     interne.l044_fournisseur(text), interne.l044_dispo(text, text), interne.l044_tampon(text, text), interne.l044_auto(),
+--     interne.l044_regulariser(bigint, text, text, boolean);
+--   drop function if exists public.liv_auto_actif(), public.liv_benefice_jour(text), public.liv_liste_matin(text);
+--   -- types d'alerte : les alertes « a_regulariser » / « auto_manuel » déjà créées restent ; la contrainte d'avant est remise
+--   -- sans revérifier les lignes existantes :
+--   alter table public.drop_alertes drop constraint if exists drop_alertes_type_check;
+--   alter table public.drop_alertes add constraint drop_alertes_type_check check (type in ('ecart_prix', 'ticket_manquant',
+--     'manque_depot', 'camion_ancien', 'livre_sans_confirmation', 'tampon_ancien', 'tampon_epuise')) not valid;
+--   -- la colonne fournisseur_prix.par_defaut, son index et les réglages peuvent rester (lus par rien d'autre)
+--   commit;
+--   puis revenir à l'appli v7.5.211.
+
+begin;
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 0. Prérequis : 041 et 042 en place
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+do $$
+begin
+  if to_regclass('public.commande_pieces') is null or to_regclass('public.achats_fournisseur') is null
+     or to_regclass('public.fournisseur_prix') is null or to_regclass('public.drop_derogations') is null
+     or to_regclass('public.pieces_couts') is null or to_regclass('public.drop_alertes') is null
+     or to_regprocedure('public.drop_confirmer_livraison(text, jsonb)') is null
+     or to_regprocedure('interne.l041_concernee(text, text, text)') is null
+     or to_regprocedure('interne.l041_decomposer(jsonb, text, jsonb)') is null
+     or to_regprocedure('interne.l041_marge(text)') is null
+     or to_regprocedure('interne.l042_pieces_jamais_declarees(text)') is null
+     or to_regprocedure('interne.l042_deduire_041(text)') is null then
+    raise exception 'Contrôle 044 : migrations 041 et 042 absentes — les appliquer d''abord. Migration annulée.';
+  end if;
+end $$;
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 1. Réglages (aucune valeur commerciale) et fournisseur par défaut
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+insert into public.parametres (cle, valeur) values
+  ('livreur_auto_actif', '0'),               -- INTERRUPTEUR : '1' = provenance et achat déclarés par la base au « livré »
+  ('benefice_taux_charges_pct', '')          -- taux de charges (%) du bénéfice du jour : VIDE = bénéfice non calculé
+on conflict (cle) do nothing;
+
+create or replace function interne.l044_auto() returns boolean
+language sql stable security definer set search_path = public, pg_catalog as $$
+  select coalesce((select lower(btrim(coalesce(valeur, ''))) in ('1', 'oui', 'true', 'on') from public.parametres
+                    where cle = 'livreur_auto_actif'), false) $$;
+revoke all on function interne.l044_auto() from public, anon, authenticated;
+
+create or replace function public.liv_auto_actif() returns boolean
+language sql stable security definer set search_path = public, interne, pg_catalog as $$
+  select case when public.session_role() in ('admin', 'collab', 'livreur') then interne.l044_auto() end $$;
+revoke all on function public.liv_auto_actif() from public, anon, authenticated;
+grant execute on function public.liv_auto_actif() to anon;   -- session vérifiée DANS la fonction
+
+alter table public.fournisseur_prix add column if not exists par_defaut boolean not null default false;
+create unique index if not exists fournisseur_prix_par_defaut_idx on public.fournisseur_prix (produit_id) where par_defaut;
+
+-- types d'alerte ajoutés : « a_regulariser » (coût inconnu, article sans fournisseur, refus contourné par dérogation
+-- automatique) et « auto_manuel » (achat automatique et achat saisi à la main sur la même tournée)
+alter table public.drop_alertes drop constraint if exists drop_alertes_type_check;
+alter table public.drop_alertes add constraint drop_alertes_type_check check (type in ('ecart_prix', 'ticket_manquant',
+  'manque_depot', 'camion_ancien', 'livre_sans_confirmation', 'tampon_ancien', 'tampon_epuise', 'a_regulariser', 'auto_manuel'));
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 2. Disponibilité au dépôt et fournisseur par défaut (lecture seule)
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- unités du produit encore libres au dépôt pour la commande p_cmd : stock − pièces LIVRÉES d'autres commandes dont le stock
+-- n'est pas encore retiré (même filtre que la déduction de la 041) − pièces de p_cmd déjà servies par le dépôt (non livrées)
+create or replace function interne.l044_dispo(p_produit text, p_cmd text) returns integer
+language sql stable security definer set search_path = public, pg_catalog as $$
+  select (coalesce((select stock from public.produits where id = p_produit), 0)
+    - (select count(*) from public.commande_pieces q join public.commandes c on c.id = q.cmd_id
+        where q.produit_id = p_produit and q.cmd_id is distinct from p_cmd and q.livraison = 'livree'
+          and coalesce(c.statut, '') in ('livré', 'livre') and not coalesce(c.stock_deduit, false)
+          and (q.provenance is null or q.provenance in ('depot', 'tampon') or (q.provenance = 'camion' and q.origine = 'depot')))
+    - (select count(*) from public.commande_pieces q
+        where q.cmd_id = p_cmd and q.produit_id = p_produit and q.livraison is null and q.provenance in ('depot', 'tampon')))::integer $$;
+revoke all on function interne.l044_dispo(text, text) from public, anon, authenticated;
+
+-- fournisseur d'un lot du stock tampon encore libre pour ce produit (premier entré, premier sorti), ou NULL
+create or replace function interne.l044_tampon(p_produit text, p_cmd text) returns bigint
+language sql stable security definer set search_path = public, interne, pg_catalog as $$
+  select l.fournisseur_id from (
+    select fournisseur_id, sum(quantite_restante) as r, min(date_achat) as d, min(id) as i
+      from public.stock_tampon_lots where produit_id = p_produit and quantite_restante > 0 group by fournisseur_id) l
+   where l.r - (select count(*) from public.commande_pieces q join public.commandes c on c.id = q.cmd_id
+                  where q.produit_id = p_produit and q.fournisseur_id = l.fournisseur_id
+                    and interne.l041_du_tampon(q.provenance, q.origine, q.fournisseur_id)
+                    and ((q.cmd_id = p_cmd and q.livraison is null)
+                         or (q.cmd_id is distinct from p_cmd and q.livraison = 'livree'
+                             and not exists (select 1 from public.tampon_sorties ts where ts.piece_id = q.id and ts.cycle = q.cycle)))) >= 1
+   order by l.d, l.i limit 1 $$;
+revoke all on function interne.l044_tampon(text, text) from public, anon, authenticated;
+
+-- fournisseur par défaut d'un produit : par_defaut, sinon le moins cher, puis le plus ancien (fournisseur et prix actifs)
+create or replace function interne.l044_fournisseur(p_produit text, out fournisseur_id bigint, out prix_ht numeric, out nom text, out adresse text)
+language sql stable security definer set search_path = public, pg_catalog as $$
+  select fp.fournisseur_id, fp.prix_achat_ht, f.nom, f.adresse from public.fournisseur_prix fp join public.fournisseurs f on f.id = fp.fournisseur_id
+   where fp.produit_id = p_produit and fp.actif and f.actif
+   order by fp.par_defaut desc, fp.prix_achat_ht, fp.fournisseur_id limit 1 $$;
+revoke all on function interne.l044_fournisseur(text) from public, anon, authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 3. Déclaration automatique d'une pièce (provenance, achat payé, dépense de la tournée)
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- pièce « à régulariser » : notée livrée (jamais bloquante), coût figé inconnu, stock non touché, alerte administrateur.
+-- p_fournisseur : vrai = article du catalogue à zéro sans fournisseur (notée provenance fournisseur, sans achat : la
+-- déduction ne la retire pas) ; faux = article non relié au catalogue (sans provenance ; la déduction le signale introuvable)
+create or replace function interne.l044_regulariser(p_piece bigint, p_raison text, p_message text, p_fournisseur boolean)
+returns void language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare p record;
+begin
+  select * into p from public.commande_pieces where id = p_piece;
+  update public.commande_pieces set provenance = case when p_fournisseur then 'fournisseur' end,
+         origine = case when p_fournisseur then 'fournisseur' end, fournisseur_id = null, achat_id = null,
+         stock_camion_id = null, stock_camion_demande = null,
+         declare_par = 'auto:' || interne.l041_acteur(), declare_at = now(),
+         livraison = 'livree', livraison_par = 'auto:' || interne.l041_acteur(), livraison_at = now()
+   where id = p.id;
+  insert into public.pieces_couts (piece_id, cycle, cmd_id, cout_ht, source) values (p.id, p.cycle, p.cmd_id, null, 'inconnu')
+  on conflict (piece_id, cycle) do nothing;
+  perform interne.l041_alerte('a_regulariser', 'piece:' || p.id || ':' || p.cycle, p.cmd_id, p.id, null,
+    'À régulariser : ' || p.libelle || ' (' || p.cmd_id || ') — ' || p_message, null);
+  perform interne.l041_journal('auto_a_regulariser', p.cmd_id, p.id, null, null, jsonb_build_object('raison', p_raison));
+end $$;
+revoke all on function interne.l044_regulariser(bigint, text, text, boolean) from public, anon, authenticated;
+
+-- achat PAYÉ EN ESPÈCES au prix du fournisseur + dépense de la tournée (tout ou rien pour la dépense : point de caisse validé
+-- = achat enregistré sans dépense, alerte « à régulariser »)
+create or replace function interne.l044_payer(p_achat bigint, p_libelle text) returns void
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare a record; f record; v_tva numeric := interne.l041_tva(); v_ttc numeric; v_dep text; v_lib text;
+begin
+  select * into a from public.achats_fournisseur where id = p_achat for update;
+  if not found or a.statut <> 'prevu' then return; end if;
+  select nom into f from public.fournisseurs where id = a.fournisseur_id;
+  v_ttc := interne.l041_ttc(a.prix_prevu_ht, v_tva);
+  update public.achats_fournisseur set statut = 'paye', montant_paye_ht = a.prix_prevu_ht, montant_paye_ttc = v_ttc, tva_pct = v_tva,
+         mode = 'especes', paye_par = 'auto:' || interne.l041_acteur(), paye_at = now() where id = a.id;
+  v_dep := 'auto-' || a.id;
+  v_lib := '[AUTO] Achat ' || a.cmd_id || ' — ' || coalesce(f.nom, '?') || ' — ' || coalesce(p_libelle, '') || ' (' || a.prix_prevu_ht || ' € HT)';
+  begin
+    insert into public.depenses (id, date_depense, cat, montant, livreur, comment, mode_paie, tournee_id)
+    values (v_dep, to_char(current_date, 'YYYY-MM-DD'), 'Achat fournisseur', v_ttc, coalesce(a.livreur, ''), v_lib, 'Espèces', a.tournee_id);
+    update public.achats_fournisseur set depense_id = v_dep where id = a.id;
+  exception when others then
+    perform interne.l041_alerte('a_regulariser', 'depense:' || a.id, a.cmd_id, a.piece_id, a.id,
+      'À régulariser : achat automatique ' || a.cmd_id || ' (' || coalesce(p_libelle, '') || ') enregistré SANS dépense de tournée ('
+      || case when sqlerrm like '%POINT_CAISSE_VALIDE%' then 'point de caisse déjà validé' else left(sqlerrm, 120) end || ')', v_ttc);
+    v_dep := null;
+  end;
+  -- achat saisi à la main sur la même tournée (dépense d'achat qui n'est pas automatique) : l'administrateur doit le voir
+  if a.tournee_id is not null and exists (select 1 from public.depenses d where d.tournee_id = a.tournee_id
+       and d.id not like 'auto-%' and (lower(coalesce(d.cat, '')) like '%achat%' or lower(coalesce(d.cat, '')) like '%fournisseur%')) then
+    perform interne.l041_alerte('auto_manuel', 'tournee:' || a.tournee_id, a.cmd_id, null, null,
+      'Achat automatique ET achat saisi à la main sur la tournée ' || a.tournee_id || ' : vérifier qu''il n''y a pas de double compte', null);
+  end if;
+  perform interne.l041_journal('auto_achat_paye', a.cmd_id, a.piece_id, a.id, a.prix_prevu_ht,
+    jsonb_build_object('montant_paye_ttc', v_ttc, 'tva_pct', v_tva, 'mode', 'especes', 'depense_id', v_dep, 'tournee_id', a.tournee_id));
+end $$;
+revoke all on function interne.l044_payer(bigint, text) from public, anon, authenticated;
+
+create or replace function interne.l044_declarer(p_piece bigint, p_livreur text) returns text
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare p record; v_f bigint; fr record; v_tournee text; v_achat bigint;
+begin
+  select * into p from public.commande_pieces where id = p_piece for update;
+  if p.produit_id is null or not exists (select 1 from public.produits where id = p.produit_id) then
+    perform interne.l044_regulariser(p.id, 'hors_catalogue', 'article non relié au catalogue : provenance et coût inconnus', false);
+    return 'a_regulariser';
+  end if;
+  if interne.l044_dispo(p.produit_id, p.cmd_id) >= 1 then
+    v_f := interne.l044_tampon(p.produit_id, p.cmd_id);
+    update public.commande_pieces set provenance = case when v_f is null then 'depot' else 'tampon' end, origine = 'depot',
+           fournisseur_id = v_f, achat_id = null, stock_camion_id = null, stock_camion_demande = null,
+           declare_par = 'auto:' || interne.l041_acteur(), declare_at = now() where id = p.id;
+    perform interne.l041_journal('auto_provenance', p.cmd_id, p.id, null, null,
+      jsonb_build_object('provenance', case when v_f is null then 'depot' else 'tampon' end, 'fournisseur_id', v_f));
+    return case when v_f is null then 'depot' else 'tampon' end;
+  end if;
+  select * into fr from interne.l044_fournisseur(p.produit_id);
+  if fr.fournisseur_id is null then
+    perform interne.l044_regulariser(p.id, 'sans_fournisseur', 'plus en stock et aucun fournisseur ni prix d''achat en base : coût inconnu', true);
+    return 'a_regulariser';
+  end if;
+  select t.id into v_tournee from public.tournees t
+   where t.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', p.cmd_id)) order by t.date_tournee desc, t.id limit 1;
+  update public.achats_fournisseur set statut = 'annule' where id = p.achat_id and statut = 'prevu';
+  insert into public.achats_fournisseur (piece_id, cmd_id, fournisseur_id, livreur, tournee_id, prix_prevu_ht)
+  values (p.id, p.cmd_id, fr.fournisseur_id, p_livreur, v_tournee, fr.prix_ht) returning id into v_achat;
+  update public.commande_pieces set provenance = 'fournisseur', origine = 'fournisseur', fournisseur_id = fr.fournisseur_id,
+         achat_id = v_achat, stock_camion_id = null, stock_camion_demande = null,
+         declare_par = 'auto:' || interne.l041_acteur(), declare_at = now() where id = p.id;
+  perform interne.l041_journal('auto_provenance', p.cmd_id, p.id, v_achat, fr.prix_ht,
+    jsonb_build_object('provenance', 'fournisseur', 'fournisseur_id', fr.fournisseur_id));
+  perform interne.l044_payer(v_achat, p.libelle);
+  return 'fournisseur';
+end $$;
+revoke all on function interne.l044_declarer(bigint, text) from public, anon, authenticated;
+
+-- dérogation automatique du cycle en cours (jamais bloquant) + alerte « à régulariser »
+create or replace function interne.l044_deroger(p_cmd text, p_raison text) returns void
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare v_cycle integer;
+begin
+  select coalesce(max(cycle), 1) into v_cycle from public.commande_pieces where cmd_id = p_cmd;
+  insert into public.drop_derogations (cmd_id, cycle, motif, acteur)
+  values (p_cmd, v_cycle, left('Automatique (044) : ' || coalesce(p_raison, 'refus'), 500), 'auto:' || interne.l041_acteur())
+  on conflict (cmd_id, cycle) do nothing;
+  perform interne.l041_alerte('a_regulariser', 'cmd:' || p_cmd || ':' || v_cycle, p_cmd, null, null,
+    'À régulariser : ' || p_cmd || ' livrée sans contrôle complet des pièces (' || coalesce(p_raison, 'refus') || ') — dérogation automatique', null);
+  perform interne.l041_journal('auto_derogation', p_cmd, null, null, null, jsonb_build_object('raison', p_raison, 'cycle', v_cycle));
+end $$;
+revoke all on function interne.l044_deroger(text, text) from public, anon, authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 4. Préparation d'une commande au passage « livré » (découpage, provenances, achats, confirmation de la 041)
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+create or replace function interne.l044_preparer(p_cmd text) returns jsonb
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare c record; v_emp text; v_hb jsonb; p record; v_res jsonb := '[]'::jsonb; v_r jsonb; v_liste jsonb; v_choix text;
+begin
+  select id, lignes, produit, qte, livreur into c from public.commandes where id = p_cmd for update;
+  if not found then return jsonb_build_object('ok', false, 'erreur', 'commande_introuvable'); end if;
+  v_emp := interne.l041_empreinte(c.lignes, c.produit, c.qte);
+  -- découpage périmé et rien de déclaré : refait d'après les lignes actuelles (même règle que drop_pieces)
+  if exists (select 1 from public.commande_pieces where cmd_id = c.id and empreinte <> v_emp)
+     and interne.l042_pieces_jamais_declarees(c.id) then
+    delete from public.commande_pieces where cmd_id = c.id;
+    perform interne.l041_journal('redecoupage', c.id, null, null, null, jsonb_build_object('par', 'auto'));
+  end if;
+  if not exists (select 1 from public.commande_pieces where cmd_id = c.id) then
+    v_hb := interne.l041_hors_borne(c.lignes, c.produit, to_jsonb(c.qte));
+    if v_hb is not null then
+      perform interne.l044_deroger(c.id, 'quantite_hors_borne');
+      return jsonb_build_object('ok', false, 'erreur', 'quantite_hors_borne', 'derogation', true);
+    end if;
+    insert into public.commande_pieces (cmd_id, ligne_idx, piece_idx, produit_id, libelle, composant_de, empreinte)
+    select c.id, d.ligne_idx, d.piece_idx, d.produit_id, d.libelle, d.composant_de, v_emp
+      from interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d;
+  end if;
+  -- produits verrouillés dans l'ordre des identifiants (même ordre que la déduction) : la dernière unité n'est servie qu'une fois
+  perform 1 from public.produits where id in (select produit_id from public.commande_pieces where cmd_id = c.id) order by id for update;
+  for p in select q.* from public.commande_pieces q where q.cmd_id = c.id and q.livraison is null order by q.id loop
+    v_choix := null;
+    if p.provenance is null or (p.provenance = 'fournisseur' and p.achat_id is null) then
+      v_choix := interne.l044_declarer(p.id, c.livreur);
+    elsif p.provenance = 'fournisseur' and exists (select 1 from public.achats_fournisseur a where a.id = p.achat_id and a.statut = 'prevu') then
+      perform interne.l044_payer(p.achat_id, p.libelle);   -- achat prévu par l'ancienne appli : payé automatiquement
+      v_choix := 'fournisseur_paye';
+    end if;
+    if v_choix is not null then v_res := v_res || jsonb_build_array(jsonb_build_object('piece', p.id, 'choix', v_choix)); end if;
+  end loop;
+  -- confirmation par la 041 (chaque pièce une fois ; les pièces déjà confirmées sont passées « false » : ignorées par la 041)
+  select jsonb_agg(jsonb_build_object('id', q.id, 'livree', q.livraison is null) order by q.id) into v_liste
+    from public.commande_pieces q where q.cmd_id = c.id;
+  v_r := public.drop_confirmer_livraison(c.id, v_liste)::jsonb;
+  if not coalesce((v_r ->> 'ok')::boolean, false) then
+    perform interne.l044_deroger(c.id, coalesce(v_r ->> 'erreur', 'refus'));
+  end if;
+  perform interne.l041_journal('auto_livre', c.id, null, null, null, jsonb_build_object('pieces', v_res, 'confirmation', v_r));
+  return jsonb_build_object('ok', true, 'pieces', v_res, 'confirmation', v_r);
+end $$;
+revoke all on function interne.l044_preparer(text) from public, anon, authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 5. Déclencheurs : AVANT la garde du « livré » (préparation) et APRÈS l'écriture (retrait du stock)
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+create or replace function interne.l044_avant_livre() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare v_role text := public.session_role(); v_err text;
+begin
+  if tg_op <> 'UPDATE' or v_role is null or v_role not in ('admin', 'livreur') then return new; end if;
+  if coalesce(new.statut, '') not in ('livré', 'livre') or coalesce(old.statut, '') in ('livré', 'livre') then return new; end if;
+  if not interne.l044_auto() then return new; end if;          -- INTERRUPTEUR ÉTEINT : rien ne change
+  if not (interne.l041_concernee(old.transporteur, old.livreur, old.id) or interne.l041_concernee(new.transporteur, new.livreur, old.id)) then
+    return new;
+  end if;
+  begin
+    perform interne.l044_preparer(old.id);
+  exception when others then
+    -- jamais bloquant : tout ce que la préparation a écrit est défait, dérogation automatique à la place
+    v_err := left(sqlerrm, 200);
+    begin
+      perform interne.l044_deroger(old.id, 'erreur : ' || v_err);
+    exception when others then
+      raise warning '044 : préparation et dérogation impossibles pour % (%)', old.id, v_err;   -- la garde de la 041 décide
+    end;
+  end;
+  perform set_config('l044.cmd', coalesce(nullif(current_setting('l044.cmd', true), ''), '|') || old.id || '|', true);
+  return new;
+end $$;
+revoke all on function interne.l044_avant_livre() from public, anon, authenticated;
+drop trigger if exists commandes_auto_044 on public.commandes;
+create trigger commandes_auto_044 before update of statut on public.commandes
+  for each row execute function interne.l044_avant_livre();
+
+create or replace function interne.l044_apres_livre() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare v jsonb;
+begin
+  if position('|' || new.id || '|' in coalesce(current_setting('l044.cmd', true), '')) = 0 then return null; end if;
+  perform set_config('l044.cmd', replace(current_setting('l044.cmd', true), '|' || new.id || '|', '|'), true);
+  begin
+    v := public.deduire_stock_livraison(new.id)::jsonb;
+    if not coalesce((v ->> 'ok')::boolean, false) then
+      perform interne.l041_journal('auto_deduction_refusee', new.id, null, null, null, v);
+    end if;
+  exception when others then
+    perform interne.l041_journal('auto_deduction_erreur', new.id, null, null, null, jsonb_build_object('erreur', left(sqlerrm, 200)));
+  end;
+  return null;
+end $$;
+revoke all on function interne.l044_apres_livre() from public, anon, authenticated;
+drop trigger if exists commandes_auto_044_apres on public.commandes;
+create trigger commandes_auto_044_apres after update of statut on public.commandes
+  for each row execute function interne.l044_apres_livre();
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 6. Bénéfice du jour (ADMINISTRATEUR SEULEMENT)
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+create or replace function public.liv_benefice_jour(p_date text) returns json
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare v_tva numeric := interne.l041_tva(); v_taux numeric := interne.l041_reglage('benefice_taux_charges_pct');
+  r record; m jsonb; v_b numeric; v_cmds jsonb := '[]'::jsonb; v_prov jsonb := '[]'::jsonb; v_total numeric := 0; v_n integer := 0;
+  v_inc integer := 0; v_ventes numeric := 0; v_couts numeric := 0; v_etat text;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  if p_date is null or p_date !~ '^\d{4}-\d{2}-\d{2}$' then return json_build_object('ok', false, 'erreur', 'date_invalide'); end if;
+  if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
+  for r in select id, client, prix, transporteur from public.commandes
+            where date_livraison = p_date and coalesce(statut, '') in ('livré', 'livre') and id not like '#TEST%' order by id loop
+    if upper(coalesce(nullif(btrim(r.transporteur), ''), 'RANOU')) <> 'RANOU' then
+      v_prov := v_prov || jsonb_build_array(jsonb_build_object('cmd_id', r.id, 'client', r.client, 'vente_ttc', coalesce(r.prix, 0),
+        'transporteur', r.transporteur, 'etat', 'non_calculee'));
+      continue;
+    end if;
+    m := interne.l041_marge(r.id);
+    if coalesce((m ->> 'cout_inconnu')::integer, 0) > 0 then v_etat := 'incomplet'; v_b := null;
+    elsif v_taux is null then v_etat := 'reglage_manquant'; v_b := null;
+    else
+      v_etat := case when coalesce((m ->> 'cout_estime')::boolean, false) then 'estime' else 'complet' end;
+      v_b := round((m ->> 'vente_ht')::numeric * (1 - v_taux / 100) - (m ->> 'cout_ht')::numeric, 2);
+      v_total := v_total + v_b; v_n := v_n + 1;
+      v_ventes := v_ventes + (m ->> 'vente_ht')::numeric; v_couts := v_couts + (m ->> 'cout_ht')::numeric;
+    end if;
+    if v_etat = 'incomplet' then v_inc := v_inc + 1; end if;
+    v_cmds := v_cmds || jsonb_build_array(jsonb_build_object('cmd_id', r.id, 'client', r.client, 'vente_ttc', coalesce(r.prix, 0),
+      'vente_ht', (m ->> 'vente_ht')::numeric, 'cout_ht', (m ->> 'cout_ht')::numeric, 'cout_inconnu', (m ->> 'cout_inconnu')::integer,
+      'benefice', v_b, 'etat', v_etat, 'livraison_partielle', (m ->> 'livraison_partielle')::boolean));
+  end loop;
+  return json_build_object('ok', true, 'date', p_date, 'tva_pct', v_tva, 'taux_charges_pct', v_taux,
+    'reglage_manquant', v_taux is null, 'benefice', case when v_taux is not null then round(v_total, 2) end,
+    'commandes_comptees', v_n, 'commandes_incompletes', v_inc, 'ventes_ht_comptees', round(v_ventes, 2), 'couts_ht_comptes', round(v_couts, 2),
+    'commandes', v_cmds::json, 'province_non_calculee', v_prov::json);
+end $$;
+revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
+grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 7. Liste du matin d'une tournée (aucun prix) : même règle que la préparation, dans l'ordre des arrêts
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+create or replace function public.liv_liste_matin(p_tournee_id text) returns json
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare t record; s record; c record; p record; v_pris jsonb := '{}'::jsonb; v_k integer; fr record; v_src text; v_fid bigint;
+  v_fnom text; v_fadr text; v_lignes jsonb := '[]'::jsonb; v_role text := public.session_role();
+begin
+  if v_role is null or v_role not in ('admin', 'collab', 'livreur') then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
+  select id, livreur, date_tournee, stops into t from public.tournees where id = p_tournee_id;
+  if not found or (v_role = 'livreur' and upper(coalesce(t.livreur, '')) is distinct from public.session_livreur()) then
+    return json_build_object('ok', false, 'erreur', 'tournee_introuvable'); end if;
+  for s in select x.value ->> 'cmdId' as cmd_id, x.o from jsonb_array_elements(case when jsonb_typeof(t.stops::jsonb) = 'array' then t.stops::jsonb else '[]'::jsonb end)
+             with ordinality as x(value, o) where coalesce(x.value ->> 'cmdId', '') <> '' order by x.o loop
+    select id, client, lignes, produit, qte, statut into c from public.commandes where id = s.cmd_id;
+    if not found or coalesce(c.statut, '') in ('livré', 'livre', 'annulé', 'annule') then continue; end if;
+    if interne.l041_hors_borne(c.lignes, c.produit, to_jsonb(c.qte)) is not null then
+      v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'libelle', 'commande trop grande', 'source', 'a_regulariser'));
+      continue;
+    end if;
+    for p in select d.produit_id, d.libelle from interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d loop
+      v_fid := null; v_fnom := null; v_fadr := null;
+      if p.produit_id is null or not exists (select 1 from public.produits where id = p.produit_id) then
+        v_src := 'a_regulariser';
+      else
+        v_k := coalesce((v_pris ->> p.produit_id)::integer, 0);
+        if interne.l044_dispo(p.produit_id, c.id) - v_k >= 1 then
+          v_src := 'depot'; v_pris := v_pris || jsonb_build_object(p.produit_id, v_k + 1);
+        else
+          select * into fr from interne.l044_fournisseur(p.produit_id);
+          if fr.fournisseur_id is null then v_src := 'a_regulariser'; else v_src := 'acheter'; v_fid := fr.fournisseur_id; v_fnom := fr.nom; v_fadr := fr.adresse; end if;
+        end if;
+      end if;
+      v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
+        'libelle', p.libelle, 'source', v_src, 'fournisseur_id', v_fid,
+        'fournisseur', v_fnom, 'adresse', v_fadr));
+    end loop;
+  end loop;
+  return json_build_object('ok', true, 'tournee_id', t.id, 'livreur', t.livreur, 'date', t.date_tournee,
+    'depot', coalesce((select json_agg(json_build_object('libelle', g.libelle, 'qte', g.n, 'commandes', g.cmds) order by g.libelle)
+                from (select x ->> 'libelle' as libelle, count(*) as n, jsonb_agg(distinct x ->> 'cmd_id') as cmds
+                        from jsonb_array_elements(v_lignes) x where x ->> 'source' = 'depot' group by 1) g), '[]'::json),
+    'acheter', coalesce((select json_agg(json_build_object('fournisseur', g.f, 'adresse', g.a,
+                  'articles', (select jsonb_agg(jsonb_build_object('libelle', y.l, 'qte', y.n, 'commandes', y.cmds) order by y.l)
+                                 from (select z ->> 'libelle' as l, count(*) as n, jsonb_agg(distinct z ->> 'cmd_id') as cmds
+                                         from jsonb_array_elements(v_lignes) z
+                                        where z ->> 'source' = 'acheter' and z ->> 'fournisseur' = g.f group by 1) y)) order by g.f)
+                from (select x ->> 'fournisseur' as f, min(x ->> 'adresse') as a
+                        from jsonb_array_elements(v_lignes) x where x ->> 'source' = 'acheter' group by 1) g), '[]'::json),
+    'a_regulariser', coalesce((select json_agg(json_build_object('libelle', x ->> 'libelle', 'cmd_id', x ->> 'cmd_id'))
+                from jsonb_array_elements(v_lignes) x where x ->> 'source' = 'a_regulariser'), '[]'::json),
+    'lignes', v_lignes::json);
+end $$;
+revoke all on function public.liv_liste_matin(text) from public, anon, authenticated;
+grant execute on function public.liv_liste_matin(text) to anon;   -- session vérifiée DANS la fonction
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- 8. Auto-contrôle (rien n'est écrit) : déclencheurs branchés, interrupteur présent, ordre des déclencheurs AVANT
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+do $$
+begin
+  if not exists (select 1 from public.parametres where cle = 'livreur_auto_actif') then
+    raise exception 'Auto-contrôle 044 : réglage livreur_auto_actif absent. Migration annulée.'; end if;
+  if not exists (select 1 from pg_trigger where tgrelid = 'public.commandes'::regclass and tgname = 'commandes_auto_044' and not tgisinternal)
+     or not exists (select 1 from pg_trigger where tgrelid = 'public.commandes'::regclass and tgname = 'commandes_auto_044_apres' and not tgisinternal)
+     or not exists (select 1 from pg_trigger where tgrelid = 'public.commandes'::regclass and tgname = 'commandes_livre_garde' and not tgisinternal) then
+    raise exception 'Auto-contrôle 044 : déclencheurs absents. Migration annulée.'; end if;
+  -- PostgreSQL exécute les déclencheurs AVANT d'une même table dans l'ordre alphabétique de leur nom
+  if not ('commandes_auto_044' < 'commandes_livre_garde') then
+    raise exception 'Auto-contrôle 044 : la préparation ne passerait pas avant la garde du livré. Migration annulée.'; end if;
+end $$;
+
+commit;

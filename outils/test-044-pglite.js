@@ -1,0 +1,290 @@
+// Banc de test RÉEL de la migration 044 (livreur simplifié : provenance et achat déclarés par la base au « livré », bénéfice
+// du jour, liste du matin) sur une base PostgreSQL JETABLE, EN MÉMOIRE (@electric-sql/pglite 0.2.17 = PostgreSQL 16 en
+// WebAssembly : rien n'est écrit sur le disque, aucune connexion à la vraie base).
+// Usage : node outils/test-044-pglite.js   (SAUTER_PGLITE=1 pour le sauter volontairement : « SAUTÉ », ne vaut jamais preuve)
+// VALEURS FICTIVES uniquement (dépôt PUBLIC) : aucun client, aucun fournisseur, aucun prix réel.
+//
+// Schéma : le RELEVÉ de la vraie base (tables historiques, types, politiques) est lu TEL QUEL dans le banc d'intégration
+// outils/test-041-integration-pglite.js (une seule source), puis les migrations sont appliquées telles quelles :
+// garde du livreur de la 019, 004, 020, 024, 025, 031, puis 038b → 039 → 040 → 041 → 042 → 043 → 044 (044 rejouée).
+// LIMITES : une seule connexion (la « dernière unité disputée » est jouée l'une après l'autre ; en production, le verrou
+// FOR UPDATE des produits, pris dans l'ordre, sérialise deux « livré » simultanés) ; pas de PostgREST (appels en SQL) ;
+// session par paramètre au lieu des en-têtes.
+const fs = require('fs'), path = require('path');
+const racine = path.join(__dirname, '..');
+const VERSION_ATTENDUE = '0.2.17';
+let PGlite;
+try { ({ PGlite } = require('@electric-sql/pglite')); } catch (e) {
+  if (process.env.SAUTER_PGLITE === '1') { console.log('BANC 044 SAUTÉ VOLONTAIREMENT (SAUTER_PGLITE=1) : la migration 044 n\'a PAS été testée.'); process.exit(0); }
+  console.error('ÉCHEC DU BANC 044 : dépendance @electric-sql/pglite absente — rien n\'a été testé.');
+  process.exit(2);
+}
+const lireMigration = (n) => fs.readFileSync(path.join(racine, 'supabase', 'migrations', n), 'utf8');
+let ok = 0, ko = 0;
+const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (det !== undefined ? ' — ' + JSON.stringify(det) : '')); } };
+
+// RELEVÉ, rôles et tables historiques : repris TELS QUELS du banc d'intégration de la 041 (texte entre deux repères)
+const src = fs.readFileSync(path.join(__dirname, 'test-041-integration-pglite.js'), 'utf8');
+const i0 = src.indexOf('// RELEVÉ de la vraie base'), i1 = src.indexOf('(async () => {');
+if (i0 < 0 || i1 < i0) { console.error('ÉCHEC DU BANC 044 : relevé du banc d\'intégration introuvable.'); process.exit(2); }
+const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { RELEVE, SQL_ROLES, SQL_BASE };')();
+
+(async () => {
+  let pkg = { version: '?' };
+  try { let d = path.dirname(require.resolve('@electric-sql/pglite'));
+        while (!fs.existsSync(path.join(d, 'package.json')) && path.dirname(d) !== d) d = path.dirname(d);
+        pkg = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch (e) { /* version inconnue */ }
+  if (pkg.version !== VERSION_ATTENDUE) { console.error('ÉCHEC DU BANC 044 : pglite ' + pkg.version + ' ≠ ' + VERSION_ATTENDUE); process.exit(2); }
+  const db = new PGlite();
+  const SESS = { admin: ['admin', ''], collab: ['collab', ''], livreur: ['livreur', 'livreur-a'], livreurB: ['livreur', 'livreur-b'], aucune: ['', ''] };
+  async function contexte(qui) {
+    await db.exec('reset role');
+    const s = SESS[qui] || ['', ''];
+    await db.query("select set_config('l41i.session_role', $1, false), set_config('l41i.session_livreur', $2, false)", s);
+    if (qui === 'proprio') await db.exec('set role l41i_postgres'); else await db.exec('set role anon');
+  }
+  async function q(qui, sql, params) { await contexte(qui); try { return (await db.query(sql, params || [])).rows; } finally { await db.exec('reset role'); } }
+  async function echec(qui, sql, params) { await contexte(qui); try { await db.query(sql, params || []); return null; } catch (e) { return String(e && e.message || e); } finally { await db.exec('reset role'); } }
+  const un = async (qui, sql, params) => (await q(qui, sql, params))[0];
+  const rpc = async (qui, appel, params) => (await un(qui, 'select ' + appel + ' as r', params)).r;
+  const P = 'proprio';
+  const AUJ = (await db.query("select to_char(current_date, 'YYYY-MM-DD') as d")).rows[0].d;
+  const stock = async (id) => (await un(P, 'select stock from public.produits where id = $1', [id])).stock;
+  const nb = async (sql, params) => Number((await un(P, 'select count(*)::int as n from ' + sql, params)).n);
+  const interrupteur = (v) => q(P, "update public.parametres set valeur = $1 where cle = 'livreur_auto_actif'", [v]);
+  const livrer = (qui, id) => echec(qui, "update public.commandes set statut = 'livré' where id = $1", [id]);
+  const pieces = (id) => q(P, 'select * from public.commande_pieces where cmd_id = $1 order by id', [id]);
+  const cmd = (id, lignes, prix, champs) => q(P, 'insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8)',
+    [id, 'Client fictif', JSON.stringify(lignes), prix, (champs && champs.livreur !== undefined) ? champs.livreur : 'Livreur-A', (champs && champs.transporteur) || 'RANOU', (champs && champs.statut) || 'en-route', AUJ]);
+
+  // =========================================================================================================================
+  console.log('\n1. SCHÉMA RELEVÉ, MIGRATIONS EN SERVICE, PUIS 038b → 043, PUIS 044 (deux fois)');
+  await db.exec(SQL_ROLES);
+  await db.exec('set role l41i_postgres');
+  await db.exec(SQL_BASE);
+  const m019 = lireMigration('019_incident_cles_2026-09-27.sql');
+  const iG = m019.indexOf('create or replace function public._garde_livreur_commandes()');
+  const fG = m019.indexOf('for each row execute function public._garde_livreur_commandes();', iG);
+  await db.exec(m019.slice(iG, fG) + 'for each row execute function public._garde_livreur_commandes();');
+  // commande DÉJÀ LIVRÉE avant toute mise en ligne
+  await db.query(`insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values
+    ('#OLD', 'Client fictif', '[{"produit":"Matelas fictif","qte":1}]'::jsonb, 100, 'Livreur-A', 'RANOU', 'livré', to_char(current_date, 'YYYY-MM-DD'))`);
+  let arret = false;
+  for (const m of ['004_add_composants_to_produits.sql', '020_depenses_livreur_restreint.sql', '024_stock_correspondance.sql', '025_stock_comptage_fiabilite.sql',
+                   '031_ancienne_offre.sql', '038b_depenses_verrou_caisse_validee.sql', '039_arrivages_prix_revient.sql', '040_deduction_stock_serveur.sql',
+                   '041_dropshipping_provenance.sql', '042_livre_garde_non_concernee.sql', '043_tournees_ordre_ecritures.sql', '044_livreur_automatique.sql', '044_livreur_automatique.sql']) {
+    let err = null; try { await db.exec(lireMigration(m)); } catch (e) { err = e.message; }
+    if (m.startsWith('044') || err) test('migration ' + m + ' appliquée telle quelle', err === null, err);
+    if (err) { arret = true; break; }
+  }
+  await db.exec('reset role');
+  if (arret) { console.log('\nRÉSULTAT : arrêt. ' + ok + ' réussis, ' + ko + ' échec(s)'); process.exit(1); }
+  test('interrupteur livreur_auto_actif présent et ÉTEINT par défaut', (await un(P, "select valeur from public.parametres where cle = 'livreur_auto_actif'")).valeur === '0');
+  test('taux de charges du bénéfice VIDE par défaut (aucune valeur dans le code)', (await un(P, "select valeur from public.parametres where cle = 'benefice_taux_charges_pct'")).valeur === '');
+
+  // Données FICTIVES
+  await q(P, `insert into public.produits (id, nom, cat, prix, stock) values
+    ('pm', 'Matelas fictif', 'Matelas', 400, 1), ('ps', 'Sommier fictif', 'Sommier', 100, 0), ('pn', 'Lit fictif', 'Lit', 300, 0),
+    ('px', 'Oreiller fictif', 'Accessoire', 50, 2), ('pt', 'Surmatelas fictif', 'Accessoire', 80, 0)`);
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pm', 150, 'CUMP'), ('ps', 40, 'CUMP'), ('pn', 120, 'CUMP')");
+  await q('admin', "insert into public.fournisseurs (nom, adresse) values ('Fournisseur fictif 1', '1 rue Fictive'), ('Fournisseur fictif 2', '2 rue Fictive')");
+  const [F1, F2] = (await q(P, 'select id from public.fournisseurs order by id')).map((x) => x.id);
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 160), ($1, $3, 160), ($4, $2, 90), ($5, $2, 30)', ['pm', F1, F2, 'pn', 'pt']);
+  test('fournisseur par défaut réglable par l\'administrateur (un seul par référence)',
+    (await echec('admin', 'update public.fournisseur_prix set par_defaut = true where produit_id = $1 and fournisseur_id = $2', ['pm', F2])) === null
+    && (await echec('admin', 'update public.fournisseur_prix set par_defaut = true where produit_id = $1 and fournisseur_id = $2', ['pm', F1])) !== null);
+
+  // =========================================================================================================================
+  console.log('\n2. INTERRUPTEUR ÉTEINT : comportement INCHANGÉ');
+  await cmd('#Z1', [{ produitId: 'pm', qte: 1 }], 480);
+  test('liv_auto_actif = faux pour une session, rien sans session', (await rpc('livreur', 'public.liv_auto_actif()')) === false && (await rpc('aucune', 'public.liv_auto_actif()')) === null);
+  let e = await livrer('livreur', '#Z1');
+  test('« livré » d\'une commande concernée jamais découpée : refusé DECOUPAGE_REQUIS (comme la 041)', /DECOUPAGE_REQUIS/.test(e || ''), e);
+  test('rien n\'a été créé (ni pièce, ni achat, ni dépense)', (await nb("public.commande_pieces where cmd_id = '#Z1'")) === 0 && (await nb('public.achats_fournisseur')) === 0 && (await nb('public.depenses')) === 0);
+
+  // =========================================================================================================================
+  console.log('\n3. LISTE DU MATIN (interrupteur indifférent) : même règle que le « livré », aucun prix');
+  await cmd('#A1', [{ produitId: 'pm', qte: 1 }], 480);
+  await cmd('#A2', [{ produitId: 'pm', qte: 1 }], 480);
+  await cmd('#A3', [{ produitId: 'pn', qte: 1 }], 360);
+  await cmd('#A4', [{ produitId: 'ps', qte: 1 }], 120);
+  await cmd('#A5', [{ produit: 'Article hors catalogue', qte: 1 }], 60);
+  await cmd('#A6', [{ produitId: 'pm', qte: 1 }], 480);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T1', 'Livreur-A', $1, 'en cours', $2::jsonb)",
+    [AUJ, JSON.stringify(['#A1', '#A2', '#A3', '#A4', '#A5'].map((c) => ({ cmdId: c, client: 'Client fictif' })))]);
+  let L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T1']);
+  const depot = (L.depot || []).map((x) => x.libelle + '×' + x.qte).join(',');
+  const achat = (L.acheter || []).map((x) => x.fournisseur + ':' + x.articles.map((a) => a.libelle + '×' + a.qte + '[' + a.commandes.join('/') + ']').join('+')).join(';');
+  test('liste du matin : « Au dépôt » = la dernière unité pour le 1er arrêt seulement', depot === 'Matelas fictif×1' && L.depot[0].commandes[0] === '#A1', L.depot);
+  test('liste du matin : « À acheter » chez le fournisseur par défaut (matelas, 2e arrêt) et chez le seul fournisseur (lit)',
+    achat === 'Fournisseur fictif 1:Lit fictif×1[#A3];Fournisseur fictif 2:Matelas fictif×1[#A2]', achat);
+  test('liste du matin : sans fournisseur ni catalogue → « À régulariser »', (L.a_regulariser || []).map((x) => x.cmd_id).sort().join(',') === '#A4,#A5', L.a_regulariser);
+  test('liste du matin : aucun prix dans la réponse', !/prix|_ht|ttc/i.test(JSON.stringify(L)));
+  test('liste du matin : un autre livreur ne la lit pas', (await rpc('livreurB', 'public.liv_liste_matin($1)', ['T1'])).erreur === 'tournee_introuvable');
+  test('liste du matin : rien n\'est écrit', (await nb("public.commande_pieces where cmd_id like '#A%'")) === 0);
+
+  // =========================================================================================================================
+  console.log('\n4. INTERRUPTEUR ALLUMÉ : DÉPÔT, PUIS ACHAT SUR LA DERNIÈRE UNITÉ DISPUTÉE');
+  await interrupteur('1');
+  test('liv_auto_actif = vrai', (await rpc('livreur', 'public.liv_auto_actif()')) === true);
+  e = await livrer('livreur', '#A1');
+  let pA1 = await pieces('#A1');
+  test('#A1 « livré » par le livreur SANS aucune déclaration : accepté', e === null, e);
+  test('#A1 : pièce Dépôt, livrée, déclarée « auto »', pA1.length === 1 && pA1[0].provenance === 'depot' && pA1[0].livraison === 'livree' && /^auto:/.test(pA1[0].declare_par), pA1);
+  test('#A1 : stock retiré UNE fois, dans la même écriture (1 → 0), aucun achat', (await stock('pm')) === 0
+    && (await un(P, "select stock_deduit from public.commandes where id = '#A1'")).stock_deduit === true && (await nb('public.achats_fournisseur')) === 0);
+  let r = await rpc('livreur', 'public.deduire_stock_livraison($1)', ['#A1']);
+  test('#A1 : la déduction demandée ensuite par l\'appli répond « déjà fait » (stock inchangé)', r.ok && r.deja === true && (await stock('pm')) === 0, r);
+  e = await livrer('livreur', '#A2');
+  const a2 = await un(P, "select * from public.achats_fournisseur where cmd_id = '#A2'");
+  const d2 = a2 && await un(P, 'select * from public.depenses where id = $1', ['auto-' + a2.id]);
+  test('#A2 (même dernière unité) : « livré » accepté, ACHAT chez le fournisseur par défaut', e === null && a2 && Number(a2.fournisseur_id) === Number(F2), { e, a2 });
+  test('#A2 : achat PAYÉ en espèces au prix lu en base (160 HT, 192 TTC)', a2.statut === 'paye' && a2.mode === 'especes' && Number(a2.montant_paye_ht) === 160 && Number(a2.montant_paye_ttc) === 192, a2);
+  test('#A2 : dépense « Achat fournisseur » de la tournée T1, espèces, 192 €, marquée [AUTO]', d2 && d2.tournee_id === 'T1' && d2.mode_paie === 'Espèces' && Number(d2.montant) === 192
+    && d2.cat === 'Achat fournisseur' && /^\[AUTO\]/.test(d2.comment), d2);
+  test('#A2 : stock du dépôt inchangé (0), coût figé = achat 160', (await stock('pm')) === 0
+    && Number((await un(P, "select cout_ht from public.pieces_couts where cmd_id = '#A2'")).cout_ht) === 160);
+  test('caisse (038b) : la dépense automatique compte dans les espèces de la tournée', Number((await un(P, "select interne.l038b_depenses_especes('T1') as d")).d) === 192);
+
+  console.log('\n5. DOUBLE PASSAGE « LIVRÉ »');
+  e = await livrer('livreur', '#A2');
+  test('« livré » réenregistré : accepté, AUCUN nouvel achat ni nouvelle dépense', e === null && (await nb("public.achats_fournisseur where cmd_id = '#A2'")) === 1 && (await nb("public.depenses where id like 'auto-%'")) === 1, e);
+
+  // =========================================================================================================================
+  console.log('\n6. ACHAT MANUEL ET AUTOMATIQUE SUR LA MÊME TOURNÉE ; FOURNISSEUR UNIQUE');
+  await q(P, "insert into public.depenses (id, date_depense, cat, montant, livreur, comment, mode_paie, tournee_id) values ('man-1', $1, 'Achat fournisseur', 50, 'Livreur-A', 'saisie manuelle fictive', 'Espèces', 'T1')", [AUJ]);
+  e = await livrer('livreur', '#A3');
+  const a3 = await un(P, "select * from public.achats_fournisseur where cmd_id = '#A3'");
+  test('#A3 (un seul fournisseur) : achat chez lui, 90 HT', e === null && a3 && Number(a3.fournisseur_id) === Number(F1) && Number(a3.montant_paye_ht) === 90, { e, a3 });
+  test('alerte « achat manuel ET automatique » sur la tournée T1 (une seule)', (await nb("public.drop_alertes where type = 'auto_manuel' and cle = 'tournee:T1'")) === 1);
+
+  // =========================================================================================================================
+  console.log('\n7. COÛT INCONNU / À RÉGULARISER : JAMAIS BLOQUANT');
+  e = await livrer('livreur', '#A4');
+  let p4 = await pieces('#A4');
+  test('#A4 (plus en stock, aucun fournisseur) : « livré » accepté', e === null, e);
+  test('#A4 : pièce livrée, coût figé « inconnu », alerte « à régulariser », stock non touché', p4[0].livraison === 'livree'
+    && (await un(P, "select source from public.pieces_couts where cmd_id = '#A4'")).source === 'inconnu'
+    && (await nb("public.drop_alertes where type = 'a_regulariser' and cmd_id = '#A4'")) === 1 && (await stock('ps')) === 0, p4);
+  e = await livrer('livreur', '#A5');
+  test('#A5 (article hors catalogue) : « livré » accepté, alerte « à régulariser »', e === null && (await nb("public.drop_alertes where type = 'a_regulariser' and cmd_id = '#A5'")) === 1, e);
+  await cmd('#A7', [{ produitId: 'px', qte: 1 }], 60);
+  e = await livrer('livreur', '#A7');
+  test('#A7 (en stock, sans prix de revient) : Dépôt, stock 2 → 1', e === null && (await pieces('#A7'))[0].provenance === 'depot' && (await stock('px')) === 1, e);
+
+  // =========================================================================================================================
+  console.log('\n8. REPORTÉ / ABSENT / ANNULÉ : RIEN NE BOUGE');
+  for (const st of ['reporté', 'absent', 'annulé']) {
+    const id = '#R-' + st;
+    await cmd(id, [{ produitId: 'pn', qte: 1 }], 360);
+    const err = await echec('livreur', 'update public.commandes set statut = $1 where id = $2', [st, id]);
+    test('« ' + st + ' » : accepté, aucune pièce déclarée, aucun achat, aucune dépense', err === null && (await nb('public.commande_pieces where cmd_id = $1 and provenance is not null', [id])) === 0
+      && (await nb('public.achats_fournisseur where cmd_id = $1', [id])) === 0, err);
+  }
+  test('stock et dépenses inchangés par ces issues', (await stock('pn')) === 0 && (await nb("public.depenses where id like 'auto-%'")) === 2);
+
+  // =========================================================================================================================
+  console.log('\n9. UNITÉ PROMISE : pièce livrée dont le stock n\'est pas encore retiré (ancienne appli, déduction en attente)');
+  await q('admin', "select public.mouvement_stock_produit('pm', 'entree', 1, 'arrivage fictif', 'cle-044-1')");
+  test('entrée d\'une unité de matelas par la base : stock 0 → 1', (await stock('pm')) === 1);
+  await interrupteur('0');
+  await cmd('#P1', [{ produitId: 'pm', qte: 1 }], 480);
+  const pP1 = (await rpc('livreur', 'public.drop_pieces($1)', ['#P1'])).pieces[0];
+  await rpc('livreur', 'public.drop_declarer($1, $2, null, null)', [pP1.id, 'depot']);
+  await rpc('livreur', 'public.drop_confirmer_livraison($1, $2::jsonb)', ['#P1', JSON.stringify([{ id: pP1.id, livree: true }])]);
+  e = await livrer('livreur', '#P1');
+  test('#P1 livrée à la main (ancienne appli), déduction pas encore faite : stock toujours 1', e === null && (await stock('pm')) === 1, e);
+  await interrupteur('1');
+  e = await livrer('livreur', '#A6');
+  test('#A6 : l\'unité est promise à #P1 → ACHAT (pas de double emploi de la dernière unité)', e === null
+    && (await un(P, "select provenance from public.commande_pieces where cmd_id = '#A6'")).provenance === 'fournisseur' && (await stock('pm')) === 1, e);
+  r = await rpc('livreur', 'public.deduire_stock_livraison($1)', ['#P1']);
+  test('#P1 : sa déduction retire bien l\'unité (1 → 0)', r.ok && (await stock('pm')) === 0, r);
+
+  // =========================================================================================================================
+  console.log('\n10. POINT DE CAISSE DÉJÀ VALIDÉ (038b) : achat enregistré, dépense non, alerte');
+  await cmd('#C1', [{ produitId: 'pn', qte: 1 }], 360);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T2', 'Livreur-A', $1, 'en cours', $2::jsonb)", [AUJ, JSON.stringify([{ cmdId: '#C1', client: 'Client fictif' }])]);
+  const c38 = await un(P, "select interne.l038b_depenses_especes('T2') as d, interne.l038b_arrets_caisse((select t.stops::jsonb from public.tournees t where t.id = 'T2')) as a");
+  test('point de caisse de T2 validé', (await echec('admin', "insert into public.caisse_remises (key_remise, livreur, periode, validee, par, controle_depenses, controle_arrets) values ('t_T2', 'Livreur-A', $1, true, 'admin', $2, $3)",
+    [AUJ, c38.d, JSON.stringify(c38.a)])) === null);
+  e = await livrer('livreur', '#C1');
+  const aC1 = await un(P, "select * from public.achats_fournisseur where cmd_id = '#C1'");
+  test('#C1 : « livré » accepté, achat payé SANS dépense, alerte « à régulariser »', e === null && aC1 && aC1.statut === 'paye' && aC1.depense_id === null
+    && (await nb("public.depenses where tournee_id = 'T2'")) === 0 && (await nb("public.drop_alertes where type = 'a_regulariser' and cle = $1", ['depense:' + aC1.id])) === 1, { e, aC1 });
+
+  // =========================================================================================================================
+  console.log('\n11. SESSIONS NON TRAITÉES ET COMMANDES NON CONCERNÉES');
+  await cmd('#K1', [{ produitId: 'px', qte: 1 }], 60);
+  e = await livrer('collab', '#K1');
+  test('collaboratrice : comportement de la 041 inchangé (DECOUPAGE_REQUIS, rien d\'automatique)', /DECOUPAGE_REQUIS/.test(e || '') && (await nb("public.commande_pieces where cmd_id = '#K1'")) === 0, e);
+  await cmd('#G1', [{ produitId: 'pn', qte: 1 }], 360, { transporteur: 'GLS' });
+  e = await livrer('admin', '#G1');
+  test('commande GLS : livrée sans pièces ni achat (non concernée)', e === null && (await nb("public.commande_pieces where cmd_id = '#G1'")) === 0 && (await nb("public.achats_fournisseur where cmd_id = '#G1'")) === 0, e);
+  await q(P, "update public.commandes set instr = 'note fictive' where id = '#OLD'");
+  test('commande déjà livrée avant l\'activation : jamais retraitée', (await nb("public.commande_pieces where cmd_id = '#OLD'")) === 0);
+
+  // =========================================================================================================================
+  console.log('\n12. RETOUR APRÈS LIVRAISON : stock recrédité, dépense gardée');
+  await q('admin', "update public.commandes set statut = 'annulé', annulation_motif = 'autre' where id = '#A1'");
+  r = await rpc('admin', 'public.recrediter_stock_livraison($1, false)', ['#A1']);
+  test('#A1 annulée après livraison : stock du dépôt recrédité (0 → 1)', r.ok && (await stock('pm')) === 1, r);
+  await q('admin', "update public.commandes set statut = 'annulé', annulation_motif = 'autre' where id = '#A2'");
+  r = await rpc('admin', 'public.recrediter_stock_livraison($1, false)', ['#A2']);
+  test('#A2 annulée après livraison : dépense automatique GARDÉE, article acheté → stock du camion', (await nb("public.depenses where id = $1", ['auto-' + a2.id])) === 1
+    && (await nb('public.stock_camion where achat_id = $1', [a2.id])) === 1, r);
+  test('le livreur ne supprime pas la dépense automatique (020 : aucune suppression livreur)', (await q('livreur', 'delete from public.depenses where id = $1 returning id', ['auto-' + a2.id])).length === 0
+    && (await nb('public.depenses where id = $1', ['auto-' + a2.id])) === 1);
+  test('l\'administrateur peut corriger la dépense automatique', (await echec('admin', 'update public.depenses set montant = 190 where id = $1', ['auto-' + a2.id])) === null);
+
+  // =========================================================================================================================
+  console.log('\n13. BÉNÉFICE DU JOUR (administrateur seulement)');
+  for (const qui of ['livreur', 'collab', 'aucune']) test('bénéfice refusé à la session « ' + qui + ' »', (await rpc(qui, 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis');
+  let B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('taux de charges vide : bénéfice NON calculé (« réglage manquant »), jamais 0', B.ok && B.reglage_manquant === true && B.benefice === null, B);
+  await q(P, "update public.parametres set valeur = '10' where cle = 'benefice_taux_charges_pct'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const ligne = (id) => (B.commandes || []).find((x) => x.cmd_id === id);
+  test('#A3 : 360 TTC ÷ 1,2 × 0,9 − 90 = 180', ligne('#A3') && ligne('#A3').benefice === 180 && ligne('#A3').etat === 'complet', ligne('#A3'));
+  test('#A6 : 480 TTC ÷ 1,2 × 0,9 − 160 = 200', ligne('#A6') && ligne('#A6').benefice === 200, ligne('#A6'));
+  test('#A4 (coût inconnu) et #A7 (sans prix de revient) : « incomplet », non comptées', ligne('#A4').etat === 'incomplet' && ligne('#A4').benefice === null && ligne('#A7').etat === 'incomplet');
+  test('GLS (province) : à part, « non calculée »', (B.province_non_calculee || []).some((x) => x.cmd_id === '#G1' && x.etat === 'non_calculee') && !ligne('#G1'));
+  const attendu = (B.commandes || []).filter((x) => x.benefice !== null).reduce((s, x) => s + x.benefice, 0);
+  test('total = somme des seules commandes complètes', Math.abs(B.benefice - attendu) < 0.005 && B.commandes_incompletes >= 3, B);
+
+  // =========================================================================================================================
+  console.log('\n13 bis. STOCK TAMPON, ACHAT « PRÉVU » DE L\'ANCIENNE APPLI, COMMANDE HORS BORNES');
+  r = await rpc('admin', 'public.drop_tampon_entree($1, $2, $3::date, $4, $5, $6::jsonb)', ['cle-044-t', F1, AUJ, 'especes', null, JSON.stringify([{ produit_id: 'pt', qte: 1, prix_ttc: 36 }])]);
+  await cmd('#T1', [{ produitId: 'pt', qte: 1 }], 96);
+  e = await livrer('livreur', '#T1');
+  const pT1 = (await pieces('#T1'))[0];
+  test('#T1 : unité du stock tampon prise en premier (provenance tampon, son fournisseur), lot 1 → 0, coût du lot', r.ok && e === null && pT1.provenance === 'tampon'
+    && Number(pT1.fournisseur_id) === Number(F1) && (await un(P, "select sum(quantite_restante)::int as n from public.stock_tampon_lots where produit_id = 'pt'")).n === 0
+    && Number((await un(P, "select cout_ht from public.pieces_couts where cmd_id = '#T1'")).cout_ht) === 30, { r, e, pT1 });
+  await interrupteur('0');
+  await cmd('#V1', [{ produitId: 'pn', qte: 1 }], 360);
+  const pV1 = (await rpc('livreur', 'public.drop_pieces($1)', ['#V1'])).pieces[0];
+  await q('admin', "insert into public.drop_produits (produit_id, actif, motif) values ('pn', true, 'essai fictif')");
+  await rpc('livreur', 'public.drop_declarer($1, $2, $3, null)', [pV1.id, 'fournisseur', F1]);
+  const prevu = await un(P, "select statut from public.achats_fournisseur where cmd_id = '#V1'");
+  await interrupteur('1');
+  e = await livrer('livreur', '#V1');
+  const aV1 = await un(P, "select * from public.achats_fournisseur where cmd_id = '#V1' order by id desc limit 1");
+  test('achat « prévu » laissé par l\'ancienne appli : payé automatiquement, une seule dépense', !!prevu && prevu.statut === 'prevu' && e === null
+    && (await nb("public.achats_fournisseur where cmd_id = '#V1' and statut = 'paye'")) === 1 && (await nb('public.depenses where id = $1', ['auto-' + aV1.id])) === 1, { prevu, e, aV1 });
+  await cmd('#H1', [{ produitId: 'px', qte: 60 }], 600);
+  e = await livrer('livreur', '#H1');
+  test('commande hors bornes (60 unités) : jamais bloquante — dérogation automatique tracée + alerte', e === null
+    && (await nb("public.drop_derogations where cmd_id = '#H1' and motif like 'Automatique (044)%'")) === 1
+    && (await nb("public.drop_alertes where type = 'a_regulariser' and cmd_id = '#H1'")) === 1, e);
+
+  // =========================================================================================================================
+  console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
+  await interrupteur('0');
+  await cmd('#Z2', [{ produitId: 'px', qte: 1 }], 60);
+  e = await livrer('livreur', '#Z2');
+  test('« livré » de nouveau refusé DECOUPAGE_REQUIS, rien créé', /DECOUPAGE_REQUIS/.test(e || '') && (await nb("public.commande_pieces where cmd_id = '#Z2'")) === 0, e);
+
+  console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})().catch((e) => { console.error('ÉCHEC DU BANC 044 :', e && e.stack || e); process.exit(1); });

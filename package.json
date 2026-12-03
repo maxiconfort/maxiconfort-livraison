@@ -8,7 +8,8 @@
     "test:041": "node outils/test-041-pglite.js",
     "test:041-integration": "node outils/test-041-integration-pglite.js",
     "test:043": "node outils/test-043-pglite.js",
-    "test:043-concurrence": "node outils/test-043-concurrence.js"
+    "test:043-concurrence": "node outils/test-043-concurrence.js",
+    "test:044": "node outils/test-044-pglite.js"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.2.17"
