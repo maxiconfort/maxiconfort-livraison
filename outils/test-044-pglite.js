@@ -331,6 +331,69 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && (await nb("public.depenses where id like 'auto-%' or id like 'drop-%'")) === depY, e);
 
   // =========================================================================================================================
+  console.log('\n13 quater. UNITÉS DU DÉPÔT DANS LE CAMION, ARRÊTS IGNORÉS, TOURNÉE DE LA DÉPENSE, DÉDUCTION EN PANNE');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pa', 'Article fictif A', 'Accessoire', 30, 1), ('pz', 'Article fictif Z', 'Accessoire', 30, 5), ('pf', 'Article fictif F', 'Accessoire', 30, 5)");
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 10), ($3, $2, 10)', ['pa', F1, 'pz']);
+  // stock 1 = l'unité chargée HIER au dépôt (pas encore déduite) : il n'en reste AUCUNE au dépôt
+  await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, charge_at, status, produit_id) values ('Livreur-A', 'Article fictif A', 1, '#Z0', now() - interval '1 day', 'en_camion', 'pa')");
+  await cmd('#ZA', [{ produitId: 'pa', qte: 2 }], 72);
+  await cmd('#ZR', [{ produitId: 'pz', qte: 1 }], 36);
+  await cmd('#ZG', [{ produitId: 'pz', qte: 1 }], 36, { transporteur: 'GLS' });
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T4', 'Livreur-A', $1, 'en cours', $2::jsonb)",
+    [AUJ, JSON.stringify([{ cmdId: '#ZA', client: 'Client fictif' }, { cmdId: '#ZR', client: 'Client fictif', statut: 'reporté' }, { cmdId: '#ZG', client: 'Client fictif' }])]);
+  L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T4']);
+  const qteDe = (grp, id) => (L[grp] || []).reduce((n, x) => n + ((x.commandes || []).includes(id) ? x.qte : 0), 0)
+    + (grp === 'acheter' ? (L.acheter || []).reduce((n, f) => n + f.articles.reduce((m, a) => m + (a.commandes.includes(id) ? a.qte : 0), 0), 0) : 0);
+  test('liste : stock 1 + 1 unité du dépôt chargée hier, commande de 2 → 1 « Déjà dans le camion » + 1 « À acheter », rien au dépôt',
+    qteDe('camion', '#ZA') === 1 && qteDe('acheter', '#ZA') === 1 && qteDe('depot', '#ZA') === 0, L);
+  test('liste : arrêt reporté et commande GLS (non concernée par le « livré » automatique) ignorés',
+    !JSON.stringify(L.lignes).includes('#ZR') && !JSON.stringify(L.lignes).includes('#ZG'), L.lignes);
+  e = await livrer('livreur', '#ZA');
+  const pZA = await pieces('#ZA');
+  test('« livré » #ZA : 1 camion + 1 achat (l\'unité chargée n\'est pas comptée deux fois)', e === null
+    && pZA.map((x) => x.provenance).sort().join(',') === 'camion,fournisseur', { e, pZA });
+  // tournée de la dépense : celle du livreur et du jour de livraison, pas la plus récente
+  await cmd('#ZE', [{ produitId: 'pa', qte: 1 }], 36);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T5', 'Livreur-A', $1, 'en cours', $2::jsonb), ('T6', 'Livreur-B', '2099-01-01', 'préparée', $2::jsonb)",
+    [AUJ, JSON.stringify([{ cmdId: '#ZE', client: 'Client fictif' }])]);
+  e = await livrer('livreur', '#ZE');
+  const aZE = await un(P, "select tournee_id from public.achats_fournisseur where cmd_id = '#ZE'");
+  test('dépense de #ZE sur la tournée du livreur au jour de livraison (T5), pas la plus récente (T6)', e === null && aZE && aZE.tournee_id === 'T5'
+    && (await un(P, "select tournee_id from public.depenses where comment like '%#ZE%'")).tournee_id === 'T5', { e, aZE });
+  // déduction en panne sur ce chemin (panne simulée dans la base jetable) : « livré » passe, alerte visible
+  await contexte(P); await db.exec(`create function public.test_panne() returns trigger language plpgsql as $$ begin if new.cmd_id = '#ZF' then raise exception 'panne simulée'; end if; return new; end $$;
+              create trigger test_panne before insert on public.stock_sorties_livraison for each row execute function public.test_panne();`); await db.exec('reset role');
+  await cmd('#ZF', [{ produitId: 'pf', qte: 1 }], 36);
+  e = await livrer('livreur', '#ZF');
+  test('déduction en échec au « livré » : livré accepté, stock NON retiré, alerte « à régulariser » visible', e === null && (await stock('pf')) === 5
+    && (await nb("public.drop_alertes where type = 'a_regulariser' and cle = 'deduction:#ZF' and vue_at is null")) === 1, e);
+  await q(P, 'drop trigger test_panne on public.stock_sorties_livraison');
+
+  console.log('\n13 quinquies. FIN DE JOURNÉE : l\'administrateur voit et corrige les achats automatiques, sans SQL');
+  for (const qui of ['livreur', 'collab']) test('liste des achats automatiques refusée à « ' + qui + ' »', (await rpc(qui, 'public.liv_achats_auto($1)', [AUJ])).erreur === 'admin_requis');
+  let A = await rpc('admin', 'public.liv_achats_auto($1)', [AUJ]);
+  const achZE = A.ok && (A.achats || []).find((x) => x.cmd_id === '#ZE');
+  test('liste du jour : achats automatiques (montants HT / TTC, dépense) et alertes non vues', !!achZE && Number(achZE.montant_paye_ttc) === 12 && achZE.depense_id
+    && (A.alertes || []).some((x) => x.cle === 'deduction:#ZF'), A);
+  test('correction refusée au livreur', (await rpc('livreur', 'public.liv_achat_auto_corriger($1, $2, $3)', [achZE.id, 15, 'essai fictif'])).erreur === 'admin_requis');
+  r = await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [achZE.id, 15, 'ticket fictif : prix réel']);
+  test('correction du montant : achat 15 TTC / 12,50 HT, dépense 15 €', r.ok && Number((await un(P, 'select montant_paye_ttc from public.achats_fournisseur where id = $1', [achZE.id])).montant_paye_ttc) === 15
+    && Number((await un(P, 'select montant_paye_ht from public.achats_fournisseur where id = $1', [achZE.id])).montant_paye_ht) === 12.5
+    && Number((await un(P, 'select montant from public.depenses where id = $1', [achZE.depense_id])).montant) === 15, r);
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const bZE = (B.commandes || []).find((x) => x.cmd_id === '#ZE');
+  test('bénéfice : le coût corrigé (12,50 HT) remplace le coût figé', bZE && bZE.cout_ht === 12.5, bZE);
+  r = await rpc('admin', 'public.liv_achat_auto_annuler($1, $2)', [achZE.id, 'pas acheté (fictif)']);
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const bZE2 = (B.commandes || []).find((x) => x.cmd_id === '#ZE');
+  test('annulation : achat annulé, dépense retirée, commande « incomplet » (coût à revoir), alerte', r.ok
+    && (await un(P, 'select statut from public.achats_fournisseur where id = $1', [achZE.id])).statut === 'annule'
+    && (await nb('public.depenses where id = $1', [achZE.depense_id])) === 0 && bZE2 && bZE2.etat === 'incomplet'
+    && (await nb("public.drop_alertes where type = 'a_regulariser' and cle = $1", ['annule:' + achZE.id])) === 1, { r, bZE2 });
+  test('un achat saisi à la main (041) ne se corrige pas par cet écran', (await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)',
+    [(await un(P, "select id from public.achats_fournisseur where cmd_id = '#Y2'")).id, 10, 'essai fictif'])).erreur === 'pas_automatique');
+
+  // =========================================================================================================================
   console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
   await interrupteur('0');
   await cmd('#Z2', [{ produitId: 'px', qte: 1 }], 60);

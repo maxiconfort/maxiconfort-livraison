@@ -68,7 +68,9 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
 
   console.log('\n2. INTERRUPTEUR ALLUMÉ : plus rien à déclarer, « Livré » jamais bloqué par l\'appli');
   const piecesNonDeclarees = JSON.stringify({ '#D1': { pieces: [PIECE(1)], at: Date.now() } });
-  let { bac, stockage } = nouveauBac({ stock: { mx_drop_actif: '041', mx_liv_auto: '1', mx_drop_pieces: piecesNonDeclarees } });
+  const allume = (url) => (/liv_auto_actif/.test(url) ? { status: 200, json: true } : { status: 200, json: { ok: true } });
+  let { bac, stockage } = nouveauBac({ reponse: allume, stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } });
+  await bac.dropAutoVerifier(true);
   bac.commandes.push(CMD('#D1'));
   test('pièces masquées (aucune provenance, aucun « Enlevé et payé »)', bac.dropPiecesDe('#D1').length === 0 && bac.dropSasLigneHtml(bac.commandes[0], 0) === ''
     && bac.dropEnlevementHtml({}, { cmdId: '#D1', statut: 'en-route' }, 0) === '');
@@ -84,17 +86,41 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   ({ bac } = nouveauBac({ stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } }));
   bac.commandes.push(CMD('#D1'));
   test('éteint : provenance manquante → « Livré » bloqué comme avant', /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)), bac.dropBloqueLivre('#D1'));
-  ({ bac } = nouveauBac({ role: 'collab', stock: { mx_drop_actif: '041', mx_liv_auto: '1', mx_drop_pieces: piecesNonDeclarees } }));
+  ({ bac } = nouveauBac({ role: 'collab', reponse: allume, stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } }));
+  await bac.dropAutoVerifier(true);
   bac.commandes.push(CMD('#D1'));
   test('collaboratrice, interrupteur allumé : toujours bloqué comme avant', /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
 
   console.log('\n4. LECTURE DE L\'INTERRUPTEUR (liv_auto_actif)');
-  ({ bac, stockage } = nouveauBac({ reponse: (url) => (/liv_auto_actif/.test(url) ? { status: 200, json: true } : { status: 200, json: '041' }) }));
-  test('réponse « vrai » : état allumé gardé sur l\'appareil', (await bac.dropAutoVerifier(true)) === true && stockage.mx_liv_auto === '1');
-  ({ bac, stockage } = nouveauBac({ stock: { mx_liv_auto: '1' }, reponse: (url) => (/liv_auto_actif/.test(url) ? { status: 404, json: { code: 'PGRST202' } } : { status: 200, json: '041' }) }));
-  test('fonction absente (044 pas appliquée) : éteint, état effacé', (await bac.dropAutoVerifier(true)) === false && !('mx_liv_auto' in stockage));
-  ({ bac, stockage } = nouveauBac({ stock: { mx_liv_auto: '1' }, reponse: () => 'reseau' }));
-  test('pas de réseau : dernier état connu gardé', (await bac.dropAutoVerifier(true)) === true && stockage.mx_liv_auto === '1');
+  ({ bac, stockage } = nouveauBac({ reponse: allume }));
+  test('réponse « vrai » lue dans la base : allumé', (await bac.dropAutoVerifier(true)) === true);
+  ({ bac } = nouveauBac({ reponse: (url) => (/liv_auto_actif/.test(url) ? { status: 404, json: { code: 'PGRST202' } } : { status: 200, json: '041' }) }));
+  test('fonction absente (044 pas appliquée) : éteint', (await bac.dropAutoVerifier(true)) === false);
+  // (relecture sur df3004e, c) état gardé sur l'appareil = information périmée : jamais utilisé
+  ({ bac } = nouveauBac({ reponse: () => 'reseau', stock: { mx_drop_actif: '041', mx_liv_auto: '1', mx_drop_pieces: piecesNonDeclarees } }));
+  bac.commandes.push(CMD('#D1'));
+  test('état « allumé » seulement gardé sur l\'appareil (aucune lecture de la base) : INCONNU → contrôles d\'avant',
+    (await bac.dropAutoVerifier(true)) === false && /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
+  ({ bac } = nouveauBac({ reponse: allume, stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } }));
+  bac.commandes.push(CMD('#D1'));
+  await bac.dropAutoVerifier(true);
+  bac.fetch = async () => { throw new Error('Failed to fetch'); };
+  test('lecture réussie puis réseau coupé : état gardé tant que la lecture a moins de 15 min', (await bac.dropAutoVerifier(true)) === true && bac.dropBloqueLivre('#D1', true) === '');
+  bac._dropAutoOkA = Date.now() - 16 * 60000;
+  test('lecture de plus de 15 min : INCONNU → contrôles d\'avant', (await bac.dropAutoVerifier(true)) === false && /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
+
+  console.log('\n4 bis. BÉNÉFICE : date changée pendant la lecture ; fin de journée');
+  ({ bac } = nouveauBac({ role: 'admin', reponse: (url, opt, env) => ({ status: 200, json: /liv_achats_auto/.test(url) ? { ok: true, achats: [], alertes: [] }
+    : { ok: true, date: env.body && env.body.p_date, benefice: 1, commandes_comptees: 0, commandes: [], province_non_calculee: [] } }) }));
+  bac.dropBenef.date = '2026-01-01';
+  bac.dropBeneficeCarte();
+  bac.dropBenef.date = '2026-01-02'; bac.dropBenef.corps = null; bac.dropBeneficeCarte();
+  await attendre(20);
+  const dates = bac._envois.filter((x) => rpcVers(x) === 'liv_benefice_jour').map((x) => x.body.p_date);
+  test('la date COURANTE est relue après la fin de la lecture précédente', dates.join(',') === '2026-01-01,2026-01-02' && bac.dropBenef.corps && bac.dropBenef.corps.date === '2026-01-02', dates);
+  const hA = bac.dropAchatsAutoHtmlDe ? bac.dropAchatsAutoHtmlDe({ ok: true, achats: [{ id: 7, cmd_id: '#A2', libelle: 'Matelas fictif', fournisseur: 'Fournisseur fictif', montant_paye_ht: 10, montant_paye_ttc: 12, statut: 'paye', depense_id: 'auto-7' }],
+    alertes: [{ id: 3, cmd_id: '#A4', message: 'À régulariser : essai fictif' }] }) : '';
+  test('fin de journée : achat automatique avec boutons « Montant » et « Annuler », anomalie avec « Vu »', /dropAchatAutoCorriger\(7\)/.test(hA) && /dropAchatAutoAnnuler\(7\)/.test(hA) && /dropAnomalieVue\(3\)/.test(hA));
 
   console.log('\n5. LISTE DU MATIN ET BÉNÉFICE DU JOUR (affichage)');
   const L = { ok: true, depot: [{ libelle: 'Matelas fictif', qte: 1 }], acheter: [{ fournisseur: 'Fournisseur fictif', adresse: '1 rue Fictive', articles: [{ libelle: 'Lit fictif', qte: 2 }] }],
