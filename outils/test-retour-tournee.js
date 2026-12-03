@@ -438,7 +438,7 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     bac.window = { _paiRemisesAttendu: { 't_T-Q': { especes: pt.aRemettre, cb: pt.cb } } }; bac.caissesRemises = {}; bac.prompt = () => '200';
     const reponses = ['200', 'Il manque 10 € : ticket perdu']; bac.prompt = () => reponses.shift();
     vm.runInContext(extraireFonction('function paiCalculRemise(attendu, saisie)'), bac);
-    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key)'), bac);
+    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key, mode)'), bac);
     await bac.validerRemiseCaisse('t_T-Q'); const rem = envois.find((e) => /caisse_remises/.test(e.url));
     test('validation du point de caisse : caisse_remises reçoit le RESTE À REMETTRE (210 €), la somme remise et l\'écart', rem && rem.body.especes_attendues === 210 && rem.body.especes_remises === 200 && rem.body.ecart === -10 && rem.body.commentaire === 'Il manque 10 € : ticket perdu', rem && rem.body);
   }
@@ -455,9 +455,32 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     bac.window = { _paiRemisesAttendu: { 't_T-Q': { especes: 210, cb: 0, tournee: 'T-Q', livreur: 'RANOU' } } }; bac.caissesRemises = {};
     const rep = ['210']; bac.prompt = () => rep.shift();
     vm.runInContext(extraireFonction('function paiCalculRemise(attendu, saisie)'), bac);
-    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key)'), bac);
+    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key, mode)'), bac);
     await bac.validerRemiseCaisse('t_T-Q'); const rem = envois.find((e) => /caisse_remises/.test(e.url));
     test('validation : caisse_remises.livreur = « RANOU » et periode = « T-Q » (plus de « t »)', rem && rem.body.livreur === 'RANOU' && rem.body.periode === 'T-Q' && rem.body.ecart === 0, rem && rem.body);
+  }
+  { // v7.5.213 (PR 34, c) : jour choisi sur la page Encaissements simple — montants attendus lus dans sa table (finRender a vidé la sienne)
+    const { bac, envois } = nouveauBac('admin');
+    bac.tournees = [{ id: 'T-E', livreur: 'RANOU', date: '2026-11-20', statut: 'terminée', stops: [] }];
+    bac.window = { _paiRemisesAttendu: {}, _encAttendu: { 't_T-E': { especes: 50, cb: 0, tournee: 'T-E', livreur: 'RANOU', aRembourser: 0 } } }; bac.caissesRemises = {};
+    bac.sbLoadDepenses = async () => true; bac.finRender = () => { bac.window._paiRemisesAttendu = {}; };   // finRender vide SA table
+    const rep = ['50']; bac.prompt = () => rep.shift();
+    vm.runInContext(extraireFonction('function paiCalculRemise(attendu, saisie)'), bac);
+    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key, mode)'), bac);
+    await bac.validerRemiseCaisse('t_T-E');
+    const remE = envois.find((e) => /caisse_remises/.test(e.url));
+    test('jour choisi hors période : la validation trouve le point de caisse (plus de « Point de caisse introuvable »)', remE && remE.body.especes_attendues === 50 && remE.body.key_remise === 't_T-E', bac._toasts);
+    // (PR 34, a) « C'est réglé (je l'ai remboursé) » : remboursement ENREGISTRÉ (espèces attendues et remises négatives, écart nul)
+    const { bac: b2, envois: env2 } = nouveauBac('admin');
+    b2.tournees = [{ id: 'T-R', livreur: 'RANOU', date: '2026-11-20', statut: 'terminée', stops: [] }];
+    b2.window = { _encAttendu: { 't_T-R': { especes: 0, cb: 0, tournee: 'T-R', livreur: 'RANOU', aRembourser: 40 } } }; b2.caissesRemises = {};
+    b2.prompt = () => { throw new Error('aucune saisie attendue'); }; b2._confirm = true;
+    vm.runInContext(extraireFonction('function paiCalculRemise(attendu, saisie)'), b2);
+    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key, mode)'), b2);
+    await b2.validerRemiseCaisse('t_T-R', 'remboursement');
+    const remR = env2.find((e) => /caisse_remises/.test(e.url));
+    test('remboursement au livreur : enregistré (−40 attendus, −40 remis, écart 0, motif), la tournée est réglée', remR && remR.body.especes_attendues === -40
+      && remR.body.especes_remises === -40 && remR.body.ecart === 0 && /Remboursement/.test(remR.body.commentaire) && b2.caissesRemises['t_T-R'] && b2.caissesRemises['t_T-R'].attendu === -40, remR && remR.body);
   }
   { // v7.5.131 : centimes dans la carte Retour de tournée
     const k = html.indexOf('var eur = function(n){', html.indexOf('window._paiRemisesAttendu = {};'));
@@ -1014,7 +1037,7 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
   { // validation / annulation de la remise : un échec de la base n'est plus caché par la copie locale
     const { bac } = nouveauBac('admin');
     vm.runInContext(extraireFonction('function paiCalculRemise(attendu, saisie)'), bac);
-    for (const f of ['async function validerRemiseCaisse(key)', 'async function annulerRemiseCaisse(key)']) vm.runInContext(extraireFonction(f), bac);
+    for (const f of ['async function validerRemiseCaisse(key, mode)', 'async function annulerRemiseCaisse(key)']) vm.runInContext(extraireFonction(f), bac);
     bac.tournees = [{ id: 'T-Q', livreur: 'RANOU', date: '2026-11-24', statut: 'terminée', stops: [] }];
     bac.window = { _paiRemisesAttendu: { 't_T-Q': { especes: 100, cb: 0 } } }; bac.caissesRemises = {};
     let rep = ['100']; bac.prompt = () => rep.shift();
@@ -1060,7 +1083,7 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
 
     const { bac } = nouveauBac('admin');
     vm.runInContext(extraireFonction('function paiCalculRemise(attendu, saisie)'), bac);
-    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key)'), bac);
+    vm.runInContext(extraireFonction('async function validerRemiseCaisse(key, mode)'), bac);
     bac.tournees = [{ id: 'T-Q', livreur: 'RANOU', date: '2026-11-24', statut: 'terminée', stops: [] }];
     const arrets = [{ cmdId: '#9', client: null, statut: 'livré', paie: 'Espèces', stpaie: 'Payé', encAvant: null, encTournee: null, paie_especes: null, paie_cb: null, enc: null }];
     let relus = { dep: 0, tour: [] };
@@ -1088,7 +1111,7 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
   test('signature : boutons Espèces / Carte bleue / Déjà payé', /id="sig-lv-esp"[\s\S]{0,200}Espèces[\s\S]{0,300}id="sig-lv-cb"[\s\S]{0,200}Carte bleue[\s\S]{0,300}id="sig-paie-deja"[\s\S]{0,200}Déjà payé/.test(html));
   test('fenêtre « Reporté » avec date facultative', /id="m-report"[\s\S]{0,1500}type="date" id="report-date"/.test(html));
   test('Retour de tournée : bouton « Valider le point de caisse » branché sur validerRemiseCaisse (caisse_remises)', /validerRemiseCaisse\(\\'' \+ r\.caisseKey \+ '\\'\)"[^>]*>✅ Valider le point de caisse/.test(html));
-  test('validerRemiseCaisse écrit toujours dans caisse_remises (mécanisme existant)', /rest\/v1\/caisse_remises', \{\s*method: 'POST'/.test(extraireFonction('async function validerRemiseCaisse(key)')));
+  test('validerRemiseCaisse écrit toujours dans caisse_remises (mécanisme existant)', /rest\/v1\/caisse_remises', \{\s*method: 'POST'/.test(extraireFonction('async function validerRemiseCaisse(key, mode)')));
   test('ancre JARVIS (bloc JVUE) présente', html.indexOf('// JVUE-DEBUT') > 0 && html.indexOf('// JVUE-FIN') > html.indexOf('// JVUE-DEBUT'));
   test('CACHE_VERSION augmentée (v7-5-195 ou plus)', /CACHE_VERSION = 'maxiconfort-v7-5-(19[5-9]|[2-9]\d\d)'/.test(fs.readFileSync(path.join(__dirname, '..', 'service-worker.js'), 'utf8')));
 

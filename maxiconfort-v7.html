@@ -1510,6 +1510,11 @@ html .nav-plus .ni{font-size:14.5px}
 
     <!-- Section Encaissements -->
     <div id="fin-section-enc">
+    <!-- v7.5.213 : page Encaissements SIMPLE (maquette validée par Borhen le 03/12, mobile d'abord) : bénéfice net du jour, un bloc
+         par livreur (je lui dois / il me doit / il manque), « J'ai reçu l'argent » ; tout le reste sous « Voir le détail » -->
+    <div id="enc-simple"></div>
+    <details id="fin-detail" class="fin-detail" open>
+    <summary id="fin-detail-titre" style="cursor:pointer;font-size:14px;font-weight:800;padding:12px 4px;color:var(--t2)">Voir le détail (tableaux, achats automatiques, analyse, journal)</summary>
     <!-- Boutons export -->
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-bottom:12px">
       <button class="btn" onclick="exporterCommandes()" style="background:var(--green);color:var(--sur-vert);font-size:12px;padding:7px 14px">📊 Export commandes CSV</button>
@@ -1709,6 +1714,7 @@ html .nav-plus .ni{font-size:14.5px}
       <div id="hf-count" style="font-size:12px;color:var(--t3);margin-bottom:8px"></div>
       <div class="tw" id="hf-liste" style="overflow-x:auto"></div>
     </div><!-- /fin-sub-historique -->
+    </details><!-- /fin-detail (v7.5.213) -->
   </div>
 
   <!-- MODAL MODIFIER PAIEMENT -->
@@ -6383,10 +6389,13 @@ function dropBeneficeHtmlDe(b) {
   if (b.reglage_manquant) h += '<div style="font-size:12px;font-weight:700;color:var(--orange)">Taux de charges non renseigné (page Dropshipping, Réglages) : bénéfice non calculé.</div>';
   h += '<div style="font-size:12px;color:var(--t2)">' + b.commandes_comptees + ' commande(s) comptée(s)' + (b.commandes_incompletes ? ' · <strong style="color:var(--orange)">' + b.commandes_incompletes + ' incomplète(s) (coût inconnu), non comptée(s)</strong>' : '') +
     ((b.province_non_calculee || []).length ? ' · ' + b.province_non_calculee.length + ' province (GLS) non calculée(s)' : '') + '</div>';
-  var cmds = b.commandes || [];
+  // v7.5.213 (045) : commandes GLS du jour (livraison confirmée par le suivi, ou retour / litige appris ce jour : bénéfice négatif)
+  var cmds = (b.commandes || []).concat((b.gls || []).map(function(g) { return Object.assign({}, g, { note_gls: g.gls === 'retour' ? ' (GLS, retour)' : ' (GLS)' }); }));
+  // (PR 34, 6e avis, 3) la lecture n'écrit rien : les livraisons GLS aux valeurs manquantes se régularisent par ce bouton (administrateur, journalisé)
+  if ((b.gls || []).some(function(g) { return g.benefice == null; })) h += '<button class="btn btn-sm" style="margin-top:8px" onclick="dropGlsRegulariser()">Régulariser les livraisons GLS incomplètes</button>';
   if (cmds.length) h += '<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:8px"><tr style="text-align:left;color:var(--t3)"><th>Commande</th><th>Vente HT</th><th>Coût HT</th><th>Bénéfice</th></tr>' +
     cmds.map(function(c) {
-      return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a></td><td>' + dropEur(c.vente_ht) + '</td><td>' +
+      return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a>' + (c.note_gls ? '<small>' + dropEchap(c.note_gls) + '</small>' : '') + '</td><td>' + dropEur(c.vente_ht) + '</td><td>' +
         (c.cout_inconnu ? '<span style="color:var(--orange)">' + c.cout_inconnu + ' inconnu(s)</span>' : dropEur(c.cout_ht)) + '</td><td>' + (c.benefice == null ? '—' : dropEur(c.benefice)) + (ETAT[c.etat] || '') + '</td></tr>';
     }).join('') + '</table>';
   return h;
@@ -6414,6 +6423,7 @@ function dropBeneficeCarte() {
       // (relecture sur df3004e, b) date changée pendant la lecture : la réponse de l'ancienne date est ignorée et la date COURANTE
       // est relue (sinon la carte restait sur « Chargement… »)
       if (dDem !== dropBenef.date || dropBenef.corps) dropBeneficeCarte();
+      try { if (typeof encSimpleRendre === 'function') encSimpleRendre(); } catch(e) {}
     });
   }
 }
@@ -6433,7 +6443,7 @@ function dropAchatsAutoHtmlDe(A) {
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Aucun achat automatique ce jour.</div>';
   if (al.length) h += '<div class="card-t" style="margin:10px 0 6px;color:var(--orange)">⚠️ Anomalies à régulariser (' + al.length + ')</div>' + al.map(function(x) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--brd);font-size:12px"><span style="flex:1">' + dropEchap(x.message) + '</span>' +
-      (x.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(x.cmd_id) + '\')">Voir</button>' : '') + '<button class="btn btn-sm" onclick="dropAnomalieVue(' + x.id + ')">Vu</button></div>';
+      (x.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(x.cmd_id) + '\')">Voir</button>' : '') + (/^gls_suivi:/.test(x.cle || '') && x.cmd_id ? '<button class="btn btn-sm" onclick="dropGlsReprendre(\'' + dropEchap(x.cmd_id) + '\')">↻ Reprendre</button>' : '') + '<button class="btn btn-sm" onclick="dropAnomalieVue(' + x.id + ')">Vu</button></div>';
   }).join('');
   return h;
 }
@@ -6458,6 +6468,109 @@ function dropRelireDepensesApres() {
     });
   }, 500);
 }
+// v7.5.213 — PAGE ENCAISSEMENTS SIMPLE (administrateur). Point de caisse d'UNE tournée (rtInfosTournee : mêmes calculs que le Retour
+// de tournée) ramené à ce que chacun doit. Pure. Tournée non validée : il me doit ce qui reste à remettre, ou je lui dois si ses
+// dépenses dépassent ses espèces ; tournée validée : écart de la remise (manque en rouge) ; REMBOURSEMENT enregistré (PR 34, a :
+// remise validée avec des espèces attendues NÉGATIVES = ce que je lui ai rendu) : réglé, plus rien dû.
+function encVerdictTournee(x) {
+  var r2 = function(n) { return Math.round(n * 100) / 100; };
+  var rembourser = (x.point && x.point.aRembourser) || 0, ilDoit = 0, jeDois = 0, manque = 0;
+  if (x.remiseInfo) {
+    var att = parseFloat(x.remiseInfo.attendu != null ? x.remiseInfo.attendu : x.aRemettre) || 0;
+    var ecart = x.remiseInfo.remis != null ? r2((parseFloat(x.remiseInfo.remis) || 0) - att) : 0;
+    if (ecart < 0) manque += -ecart; else jeDois += ecart;
+    if (att >= 0) jeDois += rembourser;   // remise d'espèces (pas un remboursement) : ce qu'il a avancé reste dû
+  } else { ilDoit += x.aRemettre || 0; jeDois += rembourser; }
+  var net = r2(ilDoit - jeDois);
+  // (PR 34, 4e avis, d) bouton proposé seulement si la tournée est ÉLIGIBLE : non validée, une somme est due, pas une tournée à venir
+  var auj = (function() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+  var eligible = !x.remiseInfo && Math.abs(net) > 0.004 && String((x.t && (x.t.date || x.t.date_tournee)) || '') <= auj;
+  return { key: x.caisseKey, tournee: x.t && x.t.id, valide: !!x.remiseInfo, eligible: eligible, manque: r2(manque), net: net,
+           type: manque > 0.004 ? 'il_manque' : net > 0.004 ? 'il_doit' : net < -0.004 ? 'je_dois' : 'regle',
+           montant: manque > 0.004 ? r2(manque) : Math.abs(net) };
+}
+// Verdict d'UN livreur pour le jour (PR 34, f : plusieurs tournées → montant et bouton PAR tournée ; un manque ne masque pas ce
+// qui reste dû ailleurs). Pure.
+function encVerdictLivreur(lv, infos) {
+  var r2 = function(n) { return Math.round(n * 100) / 100; };
+  var a = { especes: 0, cb: 0, virement: 0, achats: 0, depEsp: 0 }, ts = [], manque = 0, net = 0;
+  (infos || []).forEach(function(x) {
+    a.especes += x.especes || 0; a.cb += x.cb || 0; a.virement += x.virement || 0; a.depEsp += x.depEspLv || 0;
+    a.achats += (x.depEspDetail || []).filter(function(d) { return typeof rtDepenseAchat === 'function' && rtDepenseAchat(d); }).reduce(function(s, d) { return s + (d.montant || 0); }, 0);
+    var v = encVerdictTournee(x); ts.push(v); manque += v.manque; net += v.net;
+  });
+  manque = r2(manque); net = r2(net);
+  var phrases = [];
+  if (manque > 0.004) phrases.push({ type: 'il_manque', montant: manque });
+  if (net > 0.004) phrases.push({ type: 'il_doit', montant: net });
+  if (net < -0.004) phrases.push({ type: 'je_dois', montant: r2(-net) });
+  var v = phrases[0] || { type: 'regle', montant: 0 };
+  return { livreur: lv, verdict: v, phrases: phrases, tournees: ts, especes: r2(a.especes), cb: r2(a.cb), virement: r2(a.virement), achats: r2(a.achats), depEsp: r2(a.depEsp),
+           aValider: ts.filter(function(t) { return t.eligible; }).map(function(t) { return t.key; }) };
+}
+// En-tête et blocs par livreur. Pure : b = liv_benefice_jour (ou null), blocs = encVerdictLivreur[], jour = 'AAAA-MM-JJ'.
+function encSimpleHtmlDe(b, blocs, jour) {
+  var eur = function(n) { return dropEur(n); };
+  var dire = function(p) { return p.type === 'il_manque' ? 'il manque ' + eur(p.montant) : p.type === 'je_dois' ? 'je lui dois ' + eur(p.montant) : p.type === 'il_doit' ? 'il me doit ' + eur(p.montant) : 'réglé'; };
+  var couleur = function(t) { return t === 'il_manque' ? 'var(--red)' : (t === 'je_dois' ? 'var(--orange)' : (t === 'il_doit' ? 'var(--blue)' : 'var(--green)')); };
+  var h = '<div class="enc-simple" style="display:flex;flex-direction:column;gap:12px;margin-bottom:12px">';
+  h += '<div class="card" style="padding:16px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+    '<div style="font-size:13px;font-weight:800;color:var(--t2);text-transform:uppercase">Bénéfice net</div>' +
+    '<input type="date" aria-label="Jour" value="' + dropEchap(jour) + '" onchange="dropBenef.date=this.value;dropBenef.corps=null;dropBenef.achats=null;dropBenef.at=0;finRender()" style="padding:8px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text);font-size:15px"></div>';
+  if (!b) h += '<div style="font-size:15px;color:var(--t3);margin-top:8px">Chargement…</div>';
+  else if (!b.ok) h += '<div style="font-size:15px;color:var(--t3);margin-top:8px">Bénéfice indisponible</div>';
+  else {
+    h += '<div style="font-size:40px;font-weight:900;line-height:1.1;margin-top:6px;color:' + (b.benefice == null ? 'var(--t3)' : (b.benefice >= 0 ? 'var(--green)' : 'var(--red)')) + '">' +
+      (b.benefice == null ? 'non calculé' : eur(b.benefice)) + '</div>' +
+      '<div style="font-size:14px;color:var(--t2);margin-top:4px">' + (b.charges_ht != null ? 'charges déduites : ' + eur(b.charges_ht) + ' · ' : '') +
+      (b.livraisons || 0) + ' livraison' + ((b.livraisons || 0) > 1 ? 's' : '') + '</div>';
+    if (b.benefice_partiel && b.benefice != null) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">⚠️ Bénéfice PARTIEL : une part n\'est pas calculée (réglage manquant ou coût inconnu)</div>';
+    if (b.reglage_manquant) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Taux de charges non renseigné (page Dropshipping, Réglages)</div>';
+    if (b.reglage_gls_manquant && (b.gls || []).length) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Réglages GLS (taux de charges GLS, coût par colis) non renseignés (page Dropshipping, Réglages)</div>';
+    if (b.commandes_incompletes) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">' + b.commandes_incompletes + ' commande(s) au coût inconnu ou au réglage manquant, non comptée(s) — voir le détail</div>';
+    if (b.gls_en_route && b.gls_en_route.nombre) h += '<div style="font-size:13px;color:var(--t2);margin-top:6px">🚚 En route GLS : ' + b.gls_en_route.nombre + ' commande(s)' + (b.gls_en_route.colis != null ? ', ' + b.gls_en_route.colis + ' colis' : '') + (b.gls_en_route.colis_inconnus ? ' (+ ' + b.gls_en_route.colis_inconnus + ' à colis inconnus)' : '') + ' — ' + eur(b.gls_en_route.vente_ttc) + ' (hors bénéfice)</div>';
+  }
+  h += '</div>';
+  if (!(blocs || []).length) h += '<div class="card" style="padding:16px;font-size:14px;color:var(--t3)">Aucune tournée ce jour-là.</div>';
+  (blocs || []).forEach(function(x) {
+    var phrases = (x.phrases && x.phrases.length) ? x.phrases : [x.verdict];
+    var coul = couleur(phrases[0].type);
+    var ligne = function(lib, val, note) { return '<div style="display:flex;justify-content:space-between;gap:8px;font-size:15px;padding:4px 0"><span>' + lib + (note ? ' <small style="color:var(--t3)">' + note + '</small>' : '') + '</span><strong>' + val + '</strong></div>'; };
+    var plusieurs = (x.tournees || []).length > 1;
+    var bouton = function(t) {
+      return '<button class="btn btn-p" style="width:100%;margin-top:10px;padding:14px;font-size:16px" onclick="validerRemiseCaisse(\'' + dropEchap(t.key) + '\'' + (t.type === 'je_dois' ? ', \'remboursement\'' : '') + ')">' +
+        (t.type === 'je_dois' ? 'C\'est réglé (je l\'ai remboursé)' : 'J\'ai reçu l\'argent') + (plusieurs ? ' — ' + dropEchap(t.tournee || '') : '') + '</button>';
+    };
+    h += '<div class="card enc-livreur" style="padding:16px;border-left:6px solid ' + coul + '">' +
+      '<div style="font-size:20px;font-weight:900;color:' + coul + '">' + dropEchap(x.livreur || '?') + ' : ' +
+        phrases.map(function(p) { return '<span style="color:' + couleur(p.type) + '">' + dire(p) + '</span>'; }).join(' · ') + '</div>' +
+      '<div style="margin-top:8px">' + ligne('💵 Espèces', eur(x.especes)) + ligne('💳 CB', eur(x.cb), 'terminal du livreur → compte') +
+      ligne('🏦 Virement à vérifier', eur(x.virement), '→ compte') + ligne('🏭 Achats fournisseurs', (x.achats ? '− ' : '') + eur(x.achats), 'payés en espèces') + '</div>' +
+      (plusieurs ? (x.tournees || []).map(function(t) {
+        return '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--brd);font-size:14px"><strong>Tournée ' + dropEchap(t.tournee || '') + '</strong> : <span style="color:' + couleur(t.type) + '">' + dire(t) + '</span>' +
+          (t.eligible ? bouton(t) : '') + '</div>';
+      }).join('') : (x.tournees || []).filter(function(t) { return t.eligible; }).map(bouton).join('')) +
+      '</div>';
+  });
+  return h + '</div>';
+}
+function encSimpleRendre() {
+  var el = document.getElementById('enc-simple'), det = document.getElementById('fin-detail');
+  if (!el) return;
+  if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; if (det) det.open = true; return; }
+  if (det && !det._encInit) { det.open = false; det._encInit = true; }   // fermé par défaut (l'administrateur peut l'ouvrir)
+  var jour = dropBenef.date || (function() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+  var ts = (typeof tournees !== 'undefined' ? tournees : []).filter(function(t) { return t && (t.date || t.date_tournee) === jour; });
+  var infos = (typeof rtInfosTournee === 'function') ? ts.map(rtInfosTournee) : [];
+  // (PR 34, c) montants attendus du jour choisi dans une table À PART (finRender réinitialise la sienne) : validerRemiseCaisse lit
+  // les deux ; aRembourser = ce qu'il a avancé (remboursement)
+  window._encAttendu = {};
+  infos.forEach(function(x) { window._encAttendu[x.caisseKey] = { especes: x.aRemettre, cb: x.cb, tournee: x.t.id, livreur: x.lv, depEsp: rtArrondi(x.depEspLv), arrets: rtArretsCaisse(x.t.stops), aRembourser: (x.point && x.point.aRembourser) || 0 }; });
+  var parLv = {};
+  infos.forEach(function(x) { var k = String(x.lv || '?').toUpperCase(); (parLv[k] = parLv[k] || { lv: x.lv, l: [] }).l.push(x); });
+  var blocs = Object.keys(parLv).sort().map(function(k) { return encVerdictLivreur(parLv[k].lv, parLv[k].l); });
+  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour);
+}
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {
   var m = dropMontant(prompt('Montant RÉELLEMENT payé TTC (€) :'), 'le montant payé TTC');
@@ -6473,6 +6586,20 @@ async function dropAchatAutoAnnuler(id) {
   var r = await dropRpc('liv_achat_auto_annuler', { p_achat: id, p_motif: motif });
   if (r.httpOk && r.corps && r.corps.ok) { toast('✅ Achat automatique annulé', 'ok'); dropBeneficeRelire(); }
   else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+}
+async function dropGlsRegulariser() {
+  var r = await dropRpc('liv_gls_regulariser', { p_date: dropBenef.date });
+  if (r.httpOk && r.corps && r.corps.ok) { toast(r.corps.restantes ? '⚠️ ' + r.corps.restantes + ' livraison(s) GLS encore incomplète(s) (coût, colis ou réglage manquant)' : '✅ Livraisons GLS régularisées', r.corps.restantes ? 'err' : 'ok'); dropBeneficeRelire(); }
+  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+}
+// (PR 34, 10e avis, 2) livraison GLS dont l'inscription a échoué (alerte gls_suivi:…) : reprise EXPLICITE, journalisée par la base
+async function dropGlsReprendre(cmdId) {
+  if (!confirm('Reprendre l\'inscription de la livraison GLS ' + cmdId + ' dans le bénéfice ?')) return;
+  var r = await dropRpc('liv_gls_reprendre', { p_cmd: cmdId });
+  if (r.httpOk && r.corps && r.corps.ok) toast(r.corps.deja ? '✅ Livraison GLS déjà inscrite' : '✅ Livraison GLS inscrite' + (r.corps.etat === 'incomplet' ? ' (incomplète : bouton « Régulariser »)' : ''), 'ok');
+  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+  dropBeneficeRelire();
+  if (document.getElementById('drop-contenu')) dropPageInit();
 }
 async function dropAnomalieVue(id) { var r = await dropRpc('drop_alerte_vue', { p_id: id }); if (r.httpOk) dropBeneficeRelire(); }
 // (relecture sur bf1368b, c) tournée clôturée HORS LIGNE avec un montant NON CONFIRMÉ : signalée au bureau dès le retour du réseau
@@ -6501,7 +6628,12 @@ async function dropCloturesNcEnvoyer() {
     // une clôture ajoutée PENDANT l'envoi est gardée
     dropCloturesNcEcrire(dropCloturesNcLire().filter(function(x) { return !acquis.some(function(y) { return y && x && y.tid === x.tid && y.montant === x.montant; }); }));
     return !dropCloturesNcLire().length;
-  } finally { _dropNcEnCours = false; }
+  } finally {
+    _dropNcEnCours = false;
+    // (relecture sur 98a73aa) clôture ajoutée PENDANT cet envoi : jamais envoyée par lui → nouvel envoi aussitôt
+    try { var _neuves = dropCloturesNcLire().filter(function(x) { return !l.some(function(y) { return y && x && y.tid === x.tid && y.montant === x.montant; }); });
+          if (_neuves.length) setTimeout(function() { dropCloturesNcEnvoyer(); }, 0); } catch(e) {}
+  }
 }
 async function dropVerifier() {
   try { dropAutoVerifier(); } catch(e) {}
@@ -7068,12 +7200,14 @@ async function dropPageInit() {
   if (!(await dropVerifier())) { el.innerHTML = '<div class="card">⏳ Module non disponible : la migration 041 n\'est pas encore appliquée sur la base.</div>'; return; }
   if (!dropAdm.date) { var d = new Date(); dropAdm.date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   var res = await Promise.all([dropLire('fournisseurs', 'select=*&order=nom'), dropLire('fournisseur_prix', 'select=*'), dropLire('drop_produits', 'select=*'),
-    dropRpc('drop_controler', {}), dropRpc('drop_bilan_jour', { p_date: dropAdm.date }), dropLire('parametres', 'select=cle,valeur&or=(cle.like.drop_*,cle.in.(livreur_auto_actif,benefice_taux_charges_pct))'),
-    dropRpc('drop_tampon_etat', {})]);
+    dropRpc('drop_controler', {}), dropRpc('drop_bilan_jour', { p_date: dropAdm.date }), dropLire('parametres', 'select=cle,valeur&or=(cle.like.drop_*,cle.in.(livreur_auto_actif,benefice_taux_charges_pct,benefice_taux_charges_gls_pct,gls_cout_colis_ht))'),
+    dropRpc('drop_tampon_etat', {}), dropRpc('liv_libelles_a_relier', {}), dropLire('produits_alias', 'select=id,libelle,produit_id,source&order=libelle')]);
   dropAdm.fournisseurs = res[0] || []; dropAdm.prix = res[1] || []; dropAdm.actifs = res[2] || [];
   dropAdm.alertes = (res[3].corps && res[3].corps.alertes) || []; dropAdm.bilan = res[4].corps && res[4].corps.ok ? res[4].corps : null;
   dropAdm.reglages = {}; (res[5] || []).forEach(function(r) { dropAdm.reglages[r.cle] = r.valeur; });
   dropAdm.tampon = (res[6].corps && res[6].corps.ok) ? res[6].corps : null;
+  dropAdm.aRelier = (res[7] && res[7].corps && res[7].corps.ok) ? res[7].corps.libelles : null;   // v7.5.213 (045) : null = 045 absente
+  dropAdm.alias = Array.isArray(res[8]) ? res[8] : [];
   dropPageRendre();
 }
 function dropBilanHtml(b) {
@@ -7099,7 +7233,7 @@ function dropPageRendre() {
     '<input type="date" value="' + A.date + '" onchange="dropAdm.date=this.value;dropPageInit()" style="padding:6px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"></div><div style="margin-top:10px">' + dropBilanHtml(A.bilan) + '</div></div>';
   h += '<div class="card" style="margin-bottom:14px"><div class="card-t">🔔 Alertes (' + A.alertes.length + ')</div>' + (A.alertes.length ? A.alertes.map(function(a) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--brd);font-size:13px"><span style="flex:1">' + dropEchap(a.message) + ' <small style="color:var(--t3)">' + new Date(a.cree_at).toLocaleString('fr-FR') + '</small></span>' +
-      (a.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\')">Voir</button>' : '') + '<button class="btn btn-sm" onclick="dropAlerteVue(' + a.id + ')">Vu</button></div>';
+      (a.cmd_id ? '<button class="btn btn-sm" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\')">Voir</button>' : '') + (/^gls_suivi:/.test(a.cle || '') && a.cmd_id ? '<button class="btn btn-sm" onclick="dropGlsReprendre(\'' + dropEchap(a.cmd_id) + '\')">↻ Reprendre</button>' : '') + '<button class="btn btn-sm" onclick="dropAlerteVue(' + a.id + ')">Vu</button></div>';
   }).join('') : '<div style="font-size:13px;color:var(--t3)">Aucune alerte.</div>') + '</div>';
   h += '<div class="card" style="margin-bottom:14px"><div class="card-t">🏭 Fournisseurs</div>' + A.fournisseurs.map(function(f) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--brd);font-size:13px;opacity:' + (f.actif ? 1 : .5) + '"><span style="flex:1"><strong>' + dropEchap(f.nom) + '</strong> — ' + dropEchap(f.adresse) + (f.telephone ? ' · ' + dropEchap(f.telephone) : '') + '</span>' +
@@ -7109,6 +7243,7 @@ function dropPageRendre() {
     '<input id="drop-f-adresse" placeholder="Adresse" style="flex:2 1 220px;padding:8px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)">' +
     '<input id="drop-f-tel" placeholder="Téléphone (facultatif)" style="flex:1 1 140px;padding:8px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)">' +
     '<button class="btn btn-p" onclick="dropAjouterFournisseur()">+ Ajouter</button></div></div>';
+  h += dropAliasHtml(A);
   h += dropTamponHtml(A);
   // références : activation + prix par fournisseur (2 ou 3), recherche
   var rech = String(A.recherche || '').toLowerCase();
@@ -7138,7 +7273,9 @@ function dropPageRendre() {
       '<button class="btn btn-sm' + (_autoOn ? ' btn-p' : '') + '" onclick="dropBasculerAuto(' + (!_autoOn) + ')">' + (_autoOn ? '✅ Allumé' : '⏸ Éteint') + '</button></div>') +
     [['drop_camion_alerte_jours', 'Alerte : pièce achetée dans le camion depuis plus de (jours)'], ['drop_tampon_alerte_jours', 'Alerte : lot du stock tampon non écoulé depuis plus de (jours)'], ['drop_gls_cout_commande_ht', 'Coût GLS HT par commande (vide = non renseigné)'],
      ['drop_charges_fixes_jour_ht', 'Charges fixes du jour HT (vide = non comptées)'], ['drop_tva_pct', 'TVA (%) : ventes passées en HT, TTC attendu chez le fournisseur, coût HT des achats'],
-     ['benefice_taux_charges_pct', 'Taux de charges (%) du bénéfice du jour (vide = bénéfice non calculé)']].map(function(r) {
+     ['benefice_taux_charges_pct', 'Taux de charges (%) du bénéfice du jour (vide = bénéfice non calculé)'],
+     ['benefice_taux_charges_gls_pct', 'Taux de charges (%) des ventes GLS (sans livreur ni gazole ; vide = GLS non calculé)'],
+     ['gls_cout_colis_ht', 'Coût GLS HT par colis (vide = GLS non calculé)']].map(function(r) {
       return '<div style="display:flex;gap:8px;align-items:center;padding:4px 0;font-size:13px"><span style="flex:1">' + r[1] + '</span><input id="drop-rg-' + r[0] + '" value="' + dropEchap(rg[r[0]] || '') + '" inputmode="decimal" style="width:90px;padding:6px;border-radius:6px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"></div>';
     }).join('') + '<button class="btn btn-p" style="margin-top:8px" onclick="dropSauverReglages()">Enregistrer les réglages</button></div>';
   el.innerHTML = h;
@@ -7182,8 +7319,43 @@ async function dropBasculerAuto(on) {
     dropPageInit();
   }
 }
+// v7.5.213 (045) : LIBELLÉS DE VENTE → FICHE (table produits_alias, administrateur) : libellés des commandes du site, TikTok, LBC
+// sans correspondance sûre (« Relier » mémorise le libellé pour toutes les commandes suivantes), libellés déjà reliés (retirer).
+function dropAliasHtml(A) {
+  if (A.aRelier == null) return '';
+  var prods = (typeof produits !== 'undefined' ? produits : []).filter(function(p) { return p && p.id; })
+    .slice().sort(function(a, b) { return String(a.nom || '').localeCompare(String(b.nom || '')); });
+  var choix = function(id) { return '<select id="' + id + '" style="flex:1 1 200px;padding:6px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"><option value="">Fiche produit…</option>' +
+    prods.map(function(p) { return '<option value="' + dropEchap(p.id) + '">' + dropEchap(p.nom) + '</option>'; }).join('') + '</select>'; };
+  var nomP = function(id) { var p = prods.find(function(x) { return x.id === id; }); return p ? p.nom : id; };
+  var h = '<div class="card" style="margin-bottom:14px"><div class="card-t">🏷️ Libellés de vente → fiche produit</div>' +
+    '<div style="font-size:12px;color:var(--t3);margin-bottom:6px">Une commande dont le libellé n\'est relié à aucune fiche est « à régulariser » (ni achat, ni sortie de stock). Relier une fois suffit pour toutes les suivantes.</div>';
+  h += (A.aRelier.length ? A.aRelier.map(function(x, i) {
+    return '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0;border-top:1px solid var(--brd);font-size:13px"><span style="flex:2 1 220px"><strong>' + dropEchap(x.libelle) + '</strong> <small style="color:var(--t3)">' + x.commandes + ' commande(s)</small></span>' +
+      choix('drop-al-' + i) + '<button class="btn btn-sm btn-p" onclick="dropAliasRelier(' + i + ')">Relier</button></div>';
+  }).join('') : '<div style="font-size:13px;color:var(--t3)">Aucun libellé à relier.</div>');
+  if ((A.alias || []).length) h += '<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;font-weight:700">Libellés déjà reliés (' + A.alias.length + ')</summary>' +
+    A.alias.map(function(a) { return '<div style="display:flex;gap:6px;align-items:center;padding:4px 0;font-size:12px;border-top:1px solid var(--brd)"><span style="flex:1">' + dropEchap(a.libelle) + ' → ' + dropEchap(nomP(a.produit_id)) + (a.source ? ' <small>(' + dropEchap(a.source) + ')</small>' : '') + '</span>' +
+      '<button class="btn btn-sm" onclick="dropAliasRetirer(' + a.id + ')">Retirer</button></div>'; }).join('') + '</details>';
+  return h + '</div>';
+}
+async function dropAliasRelier(i) {
+  var x = (dropAdm.aRelier || [])[i], sel = document.getElementById('drop-al-' + i);
+  if (!x || !sel || !sel.value) { toast('Choisissez la fiche produit', 'err'); return; }
+  var r = await dropRpc('liv_alias_enregistrer', { p_libelle: x.libelle, p_produit_id: sel.value, p_source: null });
+  if (r.httpOk && r.corps && r.corps.ok) { toast('✅ Libellé relié : les prochaines commandes seront reconnues', 'ok'); dropPageInit(); }
+  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+}
+async function dropAliasRetirer(id) {
+  if (!confirm('Retirer ce libellé ? Les prochaines commandes portant ce libellé seront « à régulariser ».')) return;
+  try {
+    var r = await fetch(SUPABASE_URL + '/rest/v1/produits_alias?id=eq.' + encodeURIComponent(id), { method: 'DELETE', headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } });
+    if (!r.ok) { toast('⛔ Non retiré (HTTP ' + r.status + ')', 'err'); return; }
+    toast('Libellé retiré', 'ok'); dropPageInit();
+  } catch(e) { toast('📵 Pas de réseau : non retiré', 'err'); }
+}
 async function dropSauverReglages() {
-  var cles = ['drop_camion_alerte_jours', 'drop_tampon_alerte_jours', 'drop_gls_cout_commande_ht', 'drop_charges_fixes_jour_ht', 'drop_tva_pct', 'benefice_taux_charges_pct'], tout = true;
+  var cles = ['drop_camion_alerte_jours', 'drop_tampon_alerte_jours', 'drop_gls_cout_commande_ht', 'drop_charges_fixes_jour_ht', 'drop_tva_pct', 'benefice_taux_charges_pct', 'benefice_taux_charges_gls_pct', 'gls_cout_colis_ht'], tout = true;
   for (var i = 0; i < cles.length; i++) {
     var v = String((document.getElementById('drop-rg-' + cles[i]) || {}).value || '').trim();
     if (v && isNaN(parseFloat(v.replace(',', '.')))) { toast('Valeur invalide : ' + v, 'err'); return; }
@@ -16914,6 +17086,7 @@ function getCmdsLivresParTournee(t) {
 function finRender() {
   // Guard allégé : continuer même si page finance pas visible
   try { if (typeof dropBeneficeCarte === 'function') dropBeneficeCarte(); } catch(e) {} // v7.5.212 : bénéfice du jour (administrateur)
+  try { if (typeof encSimpleRendre === 'function') encSimpleRendre(); } catch(e) { console.warn('[encaissements] page simple :', e && e.message); } // v7.5.213
 
   const { du, au } = finGetRange();
   const cmds = finFiltrer(du, au);
@@ -17376,38 +17549,13 @@ function finRender() {
       // 1 bouton valider), tournées déjà validées repliées en bas. Les CALCULS sont IDENTIQUES
       // (getMontantEspecesCmd/CB, dépenses espèces déduites, aRemettre) — seule la présentation
       // et l'organisation changent. validerRemiseCaisse/annulerRemiseCaisse inchangés.
-      var retInfos = tourneesLv.map(function(t) {
-        var lv = t.livreur || '';
-        var cmdsLv = getCmdsLivresParTournee(t) || [];
-        // v7.5.132 (revue Codex P1) : encaissé PENDANT la tournée (acompte exclu), même calcul que le point de caisse
-        var _pt0 = rtPointCaisse(t, cmdsLv, [], rtOutilsPage());
-        var especes  = _pt0.especes;
-        var cb       = _pt0.cb;
-        var virement = cmdsLv.filter(function(c){ return c.paie==='Virement' && c.stpaie==='Payé'; }).reduce(function(s,c){ return s+(c.montantEnc||c.prix); },0);
-        var prepaye  = cmdsLv.filter(function(c){ return MODES_PAIE.filter(function(m){return m.cat==='prepaye';}).map(function(m){ return m.id; }).includes(c.paie) && c.stpaie==='Payé'; }).reduce(function(s,c){ return s+(c.montantEnc||c.prix); },0);
-        var nonEnc   = cmdsLv.filter(function(c){ return c.stpaie!=='Payé'; }).reduce(function(s,c){ return s+c.prix; },0);
-        var tExact = t.date || '';
-        // v7.5.195 (revue Codex PR 24 sur 59f3a26, point 1) : TOUTES les dépenses de la tournée (et non celles de la période
-        // affichée) : même total que celui que la base recalcule à la validation (interne.l038b_depenses_especes)
-        var depEspDetail = depenses.filter(function(d){
-          var matchTournee = rtDepenseDeTournee(d, t, tournees); // v7.5.135 : attribution unique
-          return (d.livreur||'').toLowerCase() === lv.toLowerCase() && (d.livreur||'').toUpperCase() !== 'CAISSE' && d.modePaie !== 'CB' && matchTournee;
-        });
-        var depEspLv = depEspDetail.reduce(function(s,d){ return s + d.montant; }, 0);
-        var caisseKey = 't_' + t.id;
-        var remiseInfo = caissesRemises[caisseKey] || null;
-        var aRemettre = Math.max(0, especes - depEspLv);
-        return { t:t, lv:lv, cmdsLv:cmdsLv, especes:especes, cb:cb, virement:virement, prepaye:prepaye, nonEnc:nonEnc,
-                 depEspDetail:depEspDetail, depEspLv:depEspLv, caisseKey:caisseKey, remiseInfo:remiseInfo,
-                 dejaRemis:!!remiseInfo, aRemettre:aRemettre, totalLv: cmdsLv.reduce(function(s,c){ return s+c.prix; },0),
-                 point: rtPointCaisse(t, cmdsLv, depEspDetail, rtOutilsPage()) }; // v7.5.129 : point de caisse complet
-      });
+      var retInfos = tourneesLv.map(rtInfosTournee); // v7.5.213 : calcul extrait tel quel (page Encaissements simple)
 
       // v7.5.114 : montants attendus par tournée, repris à la validation de la remise
       window._paiRemisesAttendu = {};
       // v7.5.195 (revue Codex PR 24 sur 59f3a26) : + ce sur quoi le montant est calculé (dépenses en espèces déduites, relevé
       // des arrêts) : la base le recontrôle dans la transaction de la validation et refuse s'il a changé
-      retInfos.forEach(function(r){ window._paiRemisesAttendu[r.caisseKey] = { especes: r.aRemettre, cb: r.cb, tournee: r.t.id, livreur: r.lv, depEsp: rtArrondi(r.depEspLv), arrets: rtArretsCaisse(r.t.stops) }; });
+      retInfos.forEach(function(r){ window._paiRemisesAttendu[r.caisseKey] = { especes: r.aRemettre, cb: r.cb, tournee: r.t.id, livreur: r.lv, depEsp: rtArrondi(r.depEspLv), arrets: rtArretsCaisse(r.t.stops), aRembourser: (r.point && r.point.aRembourser) || 0 }; }); // v7.5.213 : + ce qu'il a avancé (remboursement)
       // v7.5.129 : toute tournée passée ou du jour non validée a son point de caisse (même sans espèces :
       // carte bleue, déjà payés, reportés, absents à vérifier) ; les tournées à venir restent en ligne compacte.
       var _rtAuj = (function(){ var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
@@ -17577,6 +17725,33 @@ function finRender() {
 
 } // fin finRender
 
+// v7.5.213 : point de caisse d'une tournée (Retour de tournée ET page Encaissements simple) — calcul IDENTIQUE à celui de finRender
+function rtInfosTournee(t) {
+        var lv = t.livreur || '';
+        var cmdsLv = getCmdsLivresParTournee(t) || [];
+        // v7.5.132 (revue Codex P1) : encaissé PENDANT la tournée (acompte exclu), même calcul que le point de caisse
+        var _pt0 = rtPointCaisse(t, cmdsLv, [], rtOutilsPage());
+        var especes  = _pt0.especes;
+        var cb       = _pt0.cb;
+        var virement = cmdsLv.filter(function(c){ return c.paie==='Virement' && c.stpaie==='Payé'; }).reduce(function(s,c){ return s+(c.montantEnc||c.prix); },0);
+        var prepaye  = cmdsLv.filter(function(c){ return MODES_PAIE.filter(function(m){return m.cat==='prepaye';}).map(function(m){ return m.id; }).includes(c.paie) && c.stpaie==='Payé'; }).reduce(function(s,c){ return s+(c.montantEnc||c.prix); },0);
+        var nonEnc   = cmdsLv.filter(function(c){ return c.stpaie!=='Payé'; }).reduce(function(s,c){ return s+c.prix; },0);
+        var tExact = t.date || '';
+        // v7.5.195 (revue Codex PR 24 sur 59f3a26, point 1) : TOUTES les dépenses de la tournée (et non celles de la période
+        // affichée) : même total que celui que la base recalcule à la validation (interne.l038b_depenses_especes)
+        var depEspDetail = depenses.filter(function(d){
+          var matchTournee = rtDepenseDeTournee(d, t, tournees); // v7.5.135 : attribution unique
+          return (d.livreur||'').toLowerCase() === lv.toLowerCase() && (d.livreur||'').toUpperCase() !== 'CAISSE' && d.modePaie !== 'CB' && matchTournee;
+        });
+        var depEspLv = depEspDetail.reduce(function(s,d){ return s + d.montant; }, 0);
+        var caisseKey = 't_' + t.id;
+        var remiseInfo = caissesRemises[caisseKey] || null;
+        var aRemettre = Math.max(0, especes - depEspLv);
+        return { t:t, lv:lv, cmdsLv:cmdsLv, especes:especes, cb:cb, virement:virement, prepaye:prepaye, nonEnc:nonEnc,
+                 depEspDetail:depEspDetail, depEspLv:depEspLv, caisseKey:caisseKey, remiseInfo:remiseInfo,
+                 dejaRemis:!!remiseInfo, aRemettre:aRemettre, totalLv: cmdsLv.reduce(function(s,c){ return s+c.prix; },0),
+                 point: rtPointCaisse(t, cmdsLv, depEspDetail, rtOutilsPage()) }; // v7.5.129 : point de caisse complet
+}
 // v7.5.114 : la remise de caisse enregistre les espèces ATTENDUES, les espèces RÉELLEMENT
 // REMISES (montant compté, saisi), l'ÉCART (explication obligatoire s'il n'est pas nul) et le
 // total CB encaissé par le livreur.
@@ -17659,7 +17834,7 @@ function paiCalculRemise(attendu, saisie) {
   var a = Math.round((parseFloat(attendu) || 0) * 100) / 100;
   return { attendu: a, remis: Math.round(remis * 100) / 100, ecart: Math.round((remis - a) * 100) / 100 };
 }
-async function validerRemiseCaisse(key) {
+async function validerRemiseCaisse(key, mode) {
   // v7.5.184 (revue Codex PR 24 sur 639f2f5, point 2) : dépenses relues JUSTE AVANT la validation (une dépense ajoutée par le
   // livreur depuis le dernier affichage est comptée dans le reste à remettre) ; la base sérialise ensuite la validation et
   // l'écriture des dépenses (verrou consultatif de la 038b).
@@ -17669,14 +17844,26 @@ async function validerRemiseCaisse(key) {
   var _tidRem = /^t_/.test(String(key || '')) ? String(key).slice(2) : '';
   if (_tidRem && typeof sbRechargerTournee === 'function') { try { await sbRechargerTournee(_tidRem); } catch (e) {} }
   if (typeof sbLoadDepenses === 'function') { try { await sbLoadDepenses(); finRender(); _relu = true; } catch (e) {} }
-  if (_relu && !(window._paiRemisesAttendu || {})[key]) { toast('Point de caisse introuvable après relecture des dépenses : remise non validée', 'err'); return; }
-  var att = (window._paiRemisesAttendu || {})[key] || { especes: 0, cb: 0 };
+  // v7.5.213 (PR 34, c) : montants attendus de la période (finRender) OU du jour choisi sur la page Encaissements simple
+  var _attDe = function() { return (window._paiRemisesAttendu || {})[key] || (window._encAttendu || {})[key]; };
+  if (_relu && !_attDe()) { toast('Point de caisse introuvable après relecture des dépenses : remise non validée', 'err'); return; }
+  var att = _attDe() || { especes: 0, cb: 0 };
   var attendu = Math.round((parseFloat(att.especes) || 0) * 100) / 100;
-  var saisie = prompt('ESPÈCES ATTENDUES : ' + paiEur(attendu) + '\nCB ENCAISSÉ LIVREUR : ' + paiEur(att.cb || 0) + '\n\nMontant d\'espèces RÉELLEMENT REMIS par le livreur (en €) :', String(attendu));
+  var calc = null, commentaire = '';
+  // (PR 34, a) REMBOURSEMENT au livreur (ses dépenses dépassaient ses espèces) : enregistré comme une remise validée aux espèces
+  // attendues et remises NÉGATIVES (− montant rendu), écart nul ; la tournée est alors réglée (plus de dette affichée, plus de
+  // bouton : aucun second paiement par l'appli ; un nouvel essai réécrit la même ligne, clé unique de la tournée)
+  if (mode === 'remboursement') {
+    var _rb = Math.round((parseFloat(att.aRembourser) || 0) * 100) / 100;
+    if (!(_rb > 0)) { toast('Rien à rembourser sur cette tournée (dépenses relues)', 'err'); return; }
+    if (!confirm('Vous avez remboursé ' + paiEur(_rb) + ' au livreur (ses dépenses dépassaient ses espèces) ?\nLa tournée sera réglée.')) return;
+    calc = { attendu: -_rb, remis: -_rb, ecart: 0 };
+    commentaire = 'Remboursement au livreur : ' + paiEur(_rb);
+  }
+  var saisie = calc ? '' : prompt('ESPÈCES ATTENDUES : ' + paiEur(attendu) + '\nCB ENCAISSÉ LIVREUR : ' + paiEur(att.cb || 0) + '\n\nMontant d\'espèces RÉELLEMENT REMIS par le livreur (en €) :', String(attendu));
   if (saisie === null) return;
-  var calc = paiCalculRemise(attendu, saisie);
+  if (!calc) calc = paiCalculRemise(attendu, saisie);
   if (!calc) { toast('Montant invalide : remise non validée', 'err'); return; }
-  var commentaire = '';
   if (calc.ecart !== 0) {
     commentaire = String(prompt('⚠️ ÉCART : ' + (calc.ecart > 0 ? '+' : '') + paiEur(calc.ecart) + '\n(attendu ' + paiEur(calc.attendu) + ', remis ' + paiEur(calc.remis) + ')\n\nExplication de l\'écart (obligatoire) :', '') || '').trim();
     if (!commentaire) { toast('Écart sans explication : remise non validée', 'err'); return; }

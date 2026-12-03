@@ -147,3 +147,67 @@ test('remise à GLS directement au dépôt de destination (Metz) puis livré →
     ev('2026-09-15T11:08:00+02:00', 'DELIVERED', 'The parcel has been delivered.', 'FR0057', 'Metz FR0057')];
   assert.equal(analyserColis('00TEST18', colis('57280', H)).etat, 'livre');
 });
+
+// 03/12/2026 (045) : surveillance après livraison — un retour est constaté, jamais le statut ni un message
+import { doitSurveillerApresLivraison, majApresLivraison } from '../functions/_shared/gls-analyse.ts';
+test('après livraison : surveillée 30 jours, seulement livrée et suivi « livre »', () => {
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-12-01' }, '2026-12-03'), true);
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-10-01' }, '2026-12-03'), false);
+  assert.equal(doitSurveillerApresLivraison({ statut: 'en-route', gls_livraison_etat: 'transit', date_livraison: '2026-12-01' }, '2026-12-03'), false);
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'retour', date_livraison: '2026-12-01' }, '2026-12-03'), false);
+});
+test('après livraison : seul un RETOUR est écrit (état du suivi), jamais le statut', () => {
+  const m = majApresLivraison('livre', { etat: 'retour', detail: 'colis retourné' }, '2026-12-03T10:00:00Z');
+  assert.deepEqual(m, { gls_livraison_etat: 'retour', gls_livraison_detail: 'colis retourné', gls_livraison_verif_at: '2026-12-03T10:00:00Z' });
+  assert.equal('statut' in m, false);
+  assert.equal(majApresLivraison('livre', { etat: 'livre' }, 'x'), null);
+  assert.equal(majApresLivraison('livre', { etat: 'transit' }, 'x'), null);
+});
+test('après livraison : fenêtre comptée depuis la CONFIRMATION par le suivi, pas la date de livraison prévue', () => {
+  // livraison prévue il y a longtemps, confirmée par le suivi hier : surveillée
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-09-01', gls_livraison_verif_at: '2026-12-02T09:00:00Z' }, '2026-12-03'), true);
+  // date prévue récente mais confirmation ancienne : plus surveillée
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-12-01', gls_livraison_verif_at: '2026-10-01T09:00:00Z' }, '2026-12-03'), false);
+});
+import { readFileSync } from 'node:fs';
+test('gls-sync : surveillance aussi sans confirmation datée (date de livraison) ; erreur de lecture contrôlée et journalisée', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.match(src, /gls_livraison_verif_at\.is\.null,date_livraison\.gte\./);
+  assert.match(src, /if \(errLivrees\) \{[\s\S]*surveillance_apres_livraison_lecture_echec/);
+});
+test('gls-sync : la mise à jour « retour » ne vise qu\'une commande encore « livré » au suivi encore « livre »', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.match(src, /\.update\(maj\)\.eq\('id', cmd\.id\)\.eq\('statut', 'livré'\)\.eq\('gls_livraison_etat', 'livre'\)/);
+});
+test('gls-sync : surveillance après livraison — erreur d\'UNE commande isolée et journalisée, boucle poursuivie', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  const i = src.indexOf('for (const cmd of (livrees || []))');
+  const bloc = src.slice(i, src.indexOf('surveillance_apres_livraison_echec\'', i));
+  assert.ok(i > 0 && /try \{[\s\S]*suivreCommande[\s\S]*\} catch \(eCmd: any\) \{[\s\S]*surveillance_apres_livraison_echec_commande/.test(bloc));
+});
+import { retourParEtiquette, lirePages } from '../functions/_shared/gls-analyse.ts';
+test('étiquette retour : retour constaté dès la prise en charge par GLS (jamais sur une étiquette seulement créée), jamais le statut', () => {
+  assert.equal(retourParEtiquette({ etat: 'non_pris_en_charge' }), false);
+  assert.equal(retourParEtiquette({ etat: 'transit' }), true);
+  const m = majApresLivraison('livre', { etat: 'livre' }, '2026-12-03T10:00:00Z', { etat: 'transit' });
+  assert.equal(m.gls_livraison_etat, 'retour'); assert.equal('statut' in m, false);
+  assert.equal(majApresLivraison('livre', { etat: 'livre' }, 'x', { etat: 'non_pris_en_charge' }), null);
+  assert.equal(majApresLivraison('livre', { etat: 'livre' }, 'x', null), null);
+});
+test('lecture paginée : 2 500 lignes lues en 3 pages, rien d\'oublié ; erreur remontée', async () => {
+  const toutes = Array.from({ length: 2500 }, (_, i) => ({ id: i }));
+  const pages = [];
+  const r = await lirePages(async (de, a) => { pages.push([de, a]); return { data: toutes.slice(de, a + 1), error: null }; });
+  assert.equal(r.data.length, 2500); assert.equal(r.error, null); assert.deepEqual(pages, [[0, 999], [1000, 1999], [2000, 2999]]);
+  const e = await lirePages(async () => ({ data: null, error: { message: 'panne' } }));
+  assert.equal(e.error.message, 'panne');
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.equal((src.match(/lirePages\(\(de, a\) => sb/g) || []).length, 2);
+});
+test('gls-sync : suivi aller en échec → l\'étiquette retour est quand même consultée (et inversement), chaque échec journalisé', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.match(src, /try \{ analyse = \(await suivreCommande\(cmd\.tracking_transporteur, opts\)\)\.analyse; \}\s*catch \(eA: any\) \{[^}]*suivi_aller_echec/);
+  assert.match(src, /try \{ analyseRetour = \(await suivreCommande\(cmd\.gls_retour_tracking, opts\)\)\.analyse; \}\s*catch \(eR: any\) \{[^}]*suivi_retour_echec/);
+  // aller inconnu + retour pris en charge : le retour est constaté
+  assert.equal(majApresLivraison('livre', null, 'x', { etat: 'transit' }).gls_livraison_etat, 'retour');
+});
