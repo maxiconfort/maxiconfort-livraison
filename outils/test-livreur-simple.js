@@ -181,6 +181,29 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   relacher(); await pEnv; await attendre();
   const reste = JSON.parse(bac.localStorage.getItem('mx_clotures_nc') || '[]');
   test('file des clôtures : l\'entrée accusée est retirée, celle ajoutée PENDANT l\'envoi est gardée', reste.length === 1 && reste[0].tid === 'T-B', reste);
+  // (relecture sur 98a73aa) … et RELANCÉE aussitôt après la fin du premier envoi
+  let relacher2; const bloque2 = new Promise((res) => { relacher2 = res; });
+  ({ bac } = nouveauBac({ stock: { mx_clotures_nc: JSON.stringify([{ tid: 'T-A', montant: 10 }]) } }));
+  bac.setTimeout = (fn) => { fn(); return 1; };
+  bac.fetch = async (url, opt) => { bac._envois.push({ url, body: JSON.parse(opt.body) }); await bloque2; return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }; };
+  const pEnv2 = bac.dropCloturesNcEnvoyer();
+  await attendre();
+  const l3 = JSON.parse(bac.localStorage.getItem('mx_clotures_nc')); l3.push({ tid: 'T-B', montant: 20 }); bac.localStorage.setItem('mx_clotures_nc', JSON.stringify(l3));
+  relacher2(); await pEnv2; await attendre(20);
+  test('clôture ajoutée pendant l\'envoi : envoyée par un NOUVEL envoi lancé aussitôt, file vide ensuite',
+    bac._envois.map((x) => x.body.p_tournee_id).join(',') === 'T-A,T-B' && bac.localStorage.getItem('mx_clotures_nc') === null, bac._envois.map((x) => x.body));
+
+  console.log('\n8. PAGE ENCAISSEMENTS SIMPLE (v7.5.213)');
+  const X = (o) => Object.assign({ especes: 0, cb: 0, virement: 0, depEspLv: 0, depEspDetail: [], aRemettre: 0, point: { aRembourser: 0 }, remiseInfo: null, caisseKey: 't_T1' }, o);
+  test('tournée non validée, 100 € à remettre → « il me doit 100 € »', JSON.stringify(p.encVerdictLivreur('Ranou', [X({ especes: 130, depEspLv: 30, aRemettre: 100 })]).verdict) === JSON.stringify({ type: 'il_doit', montant: 100 }));
+  test('dépenses plus élevées que les espèces → « je lui dois 20 € »', JSON.stringify(p.encVerdictLivreur('Ranou', [X({ point: { aRembourser: 20 } })]).verdict) === JSON.stringify({ type: 'je_dois', montant: 20 }));
+  test('remise validée avec 10 € de moins → « il manque 10 € » (rouge)', JSON.stringify(p.encVerdictLivreur('Ranou', [X({ aRemettre: 100, remiseInfo: { attendu: 100, remis: 90 } })]).verdict) === JSON.stringify({ type: 'il_manque', montant: 10 }));
+  test('remise validée exacte → « réglé », plus de bouton', (() => { const v = p.encVerdictLivreur('Ranou', [X({ aRemettre: 100, remiseInfo: { attendu: 100, remis: 100 } })]); return v.verdict.type === 'regle' && v.aValider.length === 0; })());
+  const bl = p.encVerdictLivreur('Ranou', [X({ especes: 300, cb: 200, virement: 50, depEspLv: 40, aRemettre: 260, depEspDetail: [{ id: 'auto-1', cat: 'Achat fournisseur', montant: 40 }] })]);
+  const hE = p.encSimpleHtmlDe({ ok: true, benefice: 812.5, charges_ht: 95, livraisons: 7, gls_en_route: { nombre: 2, vente_ttc: 900 } }, [bl], '2026-12-03');
+  test('page simple : bénéfice net en grand, charges déduites, livraisons, bloc « Ranou : il me doit 260 € », lignes Espèces / CB / Virement / Achats, bouton « J\'ai reçu l\'argent »',
+    /Bénéfice net/.test(hE) && /812,50/.test(hE) && /charges déduites : 95/.test(hE) && /7 livraisons/.test(hE) && /Ranou : il me doit 260/.test(hE)
+    && /Espèces/.test(hE) && /CB/.test(hE) && /Virement à vérifier/.test(hE) && /Achats fournisseurs/.test(hE) && /validerRemiseCaisse\('t_T1'\)/.test(hE) && /En route GLS : 2 colis/.test(hE), hE);
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
   bac.dropPageInit = async () => {};
   await bac.dropParDefaut('p-m', 5);
