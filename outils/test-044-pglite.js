@@ -475,6 +475,31 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('libellé ambigu : la ligne du camion n\'est PAS reprise (achat), alerte « à rattacher »', e === null && (await pieces('#DB'))[0].provenance === 'fournisseur'
     && (await nb("public.drop_alertes where type = 'a_regulariser' and cle like 'camion_ambigu:%'")) === 1, e);
 
+  console.log('\n13 nonies. RELECTURE SUR a9535a9 : tournée de la dépense, pièce déclarée « Dépôt » plus loin dans la tournée');
+  // 1) la commande n'est que dans la tournée d'un AUTRE livreur : dépense sans tournée + alerte
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pn3', 'Article fictif N3', 'Accessoire', 30, 0), ('po', 'Article fictif O', 'Accessoire', 30, 1)");
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 10)', ['pn3', F1]);
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 10)', ['po', F1]);
+  await cmd('#NT', [{ produitId: 'pn3', qte: 1 }], 36);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T9', 'Livreur-B', $1, 'en cours', $2::jsonb)", [AUJ, JSON.stringify([{ cmdId: '#NT', client: 'Client fictif' }])]);
+  e = await livrer('livreur', '#NT');
+  const aNT = await un(P, "select * from public.achats_fournisseur where cmd_id = '#NT'");
+  test('commande seulement dans la tournée d\'un AUTRE livreur : achat sans tournée (jamais T9), alerte explicite', e === null && aNT && aNT.tournee_id === null
+    && (await nb("public.depenses where id = $1 and coalesce(tournee_id, '') = 'T9'", ['auto-' + aNT.id])) === 0
+    && (await nb("public.drop_alertes where type = 'a_regulariser' and cle like 'sans_tournee:%' and cmd_id = '#NT'")) === 1, { e, aNT });
+  // 2) liste : pièce non déclarée AVANT une pièce déjà déclarée « Dépôt » du même produit (une seule unité)
+  await cmd('#O1', [{ produitId: 'po', qte: 1 }], 36); await cmd('#O2', [{ produitId: 'po', qte: 1 }], 36);
+  await interrupteur('0');
+  const pO2 = (await rpc('livreur', 'public.drop_pieces($1)', ['#O2'])).pieces[0];
+  await rpc('livreur', 'public.drop_declarer($1, $2, null, null)', [pO2.id, 'depot']);
+  await interrupteur('1');
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T10', 'Livreur-A', $1, 'en cours', $2::jsonb)",
+    [AUJ, JSON.stringify([{ cmdId: '#O1', client: 'Client fictif' }, { cmdId: '#O2', client: 'Client fictif' }])]);
+  L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T10']);
+  const auDepot = (L.depot || []).reduce((n, x) => n + (x.commandes.includes('#O1') ? 1 : 0) + (x.commandes.includes('#O2') ? 1 : 0), 0);
+  test('liste : la dernière unité déjà déclarée « Dépôt » pour #O2 n\'est pas redonnée à #O1 (#O1 « À acheter »)', auDepot === 1
+    && (L.depot || []).some((x) => x.commandes.includes('#O2')) && (L.acheter || []).some((f) => f.articles.some((a) => a.commandes.includes('#O1'))), L);
+
   // =========================================================================================================================
   console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
   await interrupteur('0');

@@ -391,11 +391,16 @@ begin
   end if;
   -- (relecture sur df3004e, e) tournée de la dépense : celle de CE livreur au JOUR de livraison de la commande ; à défaut, la plus
   -- récente qui contient la commande
+  -- (relecture sur a9535a9, point 1) seulement une tournée du LIVREUR DE LA COMMANDE qui la contient (celle du jour de livraison
+  -- d'abord) ; aucune : achat et dépense sans tournée, alerte explicite (jamais la tournée d'un autre livreur)
   select t.id into v_tournee from public.tournees t
    where t.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', p.cmd_id))
-   order by (upper(coalesce(t.livreur, '')) = upper(coalesce(p_livreur, ''))
-             and t.date_tournee = (select date_livraison from public.commandes where id = p.cmd_id)) desc,
-            (upper(coalesce(t.livreur, '')) = upper(coalesce(p_livreur, ''))) desc, t.date_tournee desc, t.id limit 1;
+     and coalesce(btrim(p_livreur), '') <> '' and upper(coalesce(t.livreur, '')) = upper(p_livreur)
+   order by (t.date_tournee = (select date_livraison from public.commandes where id = p.cmd_id)) desc, t.date_tournee desc, t.id limit 1;
+  if v_tournee is null then
+    perform interne.l041_alerte('a_regulariser', 'sans_tournee:' || p.id || ':' || p.cycle, p.cmd_id, p.id, null,
+      'À régulariser : achat automatique ' || p.cmd_id || ' (' || p.libelle || ') sans tournée de son livreur — dépense à rattacher à la bonne tournée', null);
+  end if;
   update public.achats_fournisseur set statut = 'annule' where id = p.achat_id and statut = 'prevu';
   insert into public.achats_fournisseur (piece_id, cmd_id, fournisseur_id, livreur, tournee_id, prix_prevu_ht)
   values (p.id, p.cmd_id, fr.fournisseur_id, p_livreur, v_tournee, fr.prix_ht) returning id into v_achat;
@@ -766,7 +771,8 @@ declare t record; s record; c record; p record; ch record; a record; v_cmds text
   v_cam jsonb := '{}'::jsonb;        -- unités du camion attribuées par la liste (pas encore réservées en base), par produit
   v_dep jsonb := '{}'::jsonb;        -- unités du dépôt attribuées aux ARRÊTS PRÉCÉDENTS (calculées ou déjà déclarées)
   v_depc jsonb;                      -- unités du dépôt calculées pour la commande en cours (non déclarées)
-  v_depd jsonb;                      -- pièces de la commande en cours déjà déclarées « Dépôt » (comptées par l044_dispo)
+  v_depd jsonb;                      -- (gardée pour compatibilité de lecture ; plus ajoutée à v_dep)
+  v_decl jsonb := '{}'::jsonb;       -- (relecture sur a9535a9, point 2) pièces DÉCLARÉES « Dépôt » non livrées de TOUTE la tournée, par produit
 begin
   if v_role is null or v_role not in ('admin', 'collab', 'livreur') then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
   select id, livreur, date_tournee, stops into t from public.tournees where id = p_tournee_id;
@@ -778,6 +784,10 @@ begin
   select coalesce(array_agg(x.value ->> 'cmdId'), '{}') into v_cmds
     from jsonb_array_elements(case when jsonb_typeof(t.stops::jsonb) = 'array' then t.stops::jsonb else '[]'::jsonb end) x
    where coalesce(x.value ->> 'statut', '') not in ('reporté', 'reporte', 'absent', 'annulé', 'annule', 'livré', 'livre');
+  select coalesce(jsonb_object_agg(z.produit_id, z.n), '{}'::jsonb) into v_decl
+    from (select q.produit_id, count(*) as n from public.commande_pieces q
+           where q.cmd_id = any (v_cmds) and q.livraison is null and q.provenance in ('depot', 'tampon') and q.produit_id is not null
+           group by q.produit_id) z;
   -- (relecture sur df3004e, d) arrêts reportés / absents / annulés ignorés ; mêmes commandes que le déclencheur (concernées)
   for s in select x.value ->> 'cmdId' as cmd_id, x.value ->> 'statut' as statut, x.o
              from jsonb_array_elements(case when jsonb_typeof(t.stops::jsonb) = 'array' then t.stops::jsonb else '[]'::jsonb end)
@@ -807,7 +817,10 @@ begin
         if v_src is null then                                        -- non déclarée : même choix que la préparation
           select * into ch from interne.l044_choix(p.produit_id, p.libelle, c.id, c.livreur,
             coalesce((v_cam ->> coalesce(p.produit_id, ''))::integer, 0),
-            coalesce((v_dep ->> coalesce(p.produit_id, ''))::integer, 0) + coalesce((v_depc ->> coalesce(p.produit_id, ''))::integer, 0), v_cmds);
+            coalesce((v_dep ->> coalesce(p.produit_id, ''))::integer, 0) + coalesce((v_depc ->> coalesce(p.produit_id, ''))::integer, 0)
+            + coalesce((v_decl ->> coalesce(p.produit_id, ''))::integer, 0)
+            - (select count(*) from public.commande_pieces q2 where q2.cmd_id = c.id and q2.produit_id = p.produit_id
+                 and q2.livraison is null and q2.provenance in ('depot', 'tampon'))::integer, v_cmds);   -- celles de c : déjà dans l044_dispo
           v_src := ch.source; v_fid := ch.fournisseur_id; v_fnom := ch.nom; v_fadr := ch.adresse;
           if v_src = 'camion' then v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1); end if;
           if v_src = 'depot' then v_depc := v_depc || jsonb_build_object(p.produit_id, coalesce((v_depc ->> p.produit_id)::integer, 0) + 1); end if;
@@ -823,7 +836,10 @@ begin
       for p in select d.produit_id, d.libelle from interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d loop
         select * into ch from interne.l044_choix(p.produit_id, p.libelle, c.id, c.livreur,
           coalesce((v_cam ->> coalesce(p.produit_id, ''))::integer, 0),
-          coalesce((v_dep ->> coalesce(p.produit_id, ''))::integer, 0) + coalesce((v_depc ->> coalesce(p.produit_id, ''))::integer, 0), v_cmds);
+          coalesce((v_dep ->> coalesce(p.produit_id, ''))::integer, 0) + coalesce((v_depc ->> coalesce(p.produit_id, ''))::integer, 0)
+            + coalesce((v_decl ->> coalesce(p.produit_id, ''))::integer, 0)
+            - (select count(*) from public.commande_pieces q2 where q2.cmd_id = c.id and q2.produit_id = p.produit_id
+                 and q2.livraison is null and q2.provenance in ('depot', 'tampon'))::integer, v_cmds);   -- celles de c : déjà dans l044_dispo
         if ch.source = 'camion' then v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1); end if;
         if ch.source = 'depot' then v_depc := v_depc || jsonb_build_object(p.produit_id, coalesce((v_depc ->> p.produit_id)::integer, 0) + 1); end if;
         v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
@@ -832,7 +848,7 @@ begin
     end if;
     -- unités du dépôt de cette commande (calculées et déclarées) : retirées pour les arrêts suivants
     for v_k in select k from jsonb_object_keys(v_depc || v_depd) k loop
-      v_dep := v_dep || jsonb_build_object(v_k, coalesce((v_dep ->> v_k)::integer, 0) + coalesce((v_depc ->> v_k)::integer, 0) + coalesce((v_depd ->> v_k)::integer, 0));
+      v_dep := v_dep || jsonb_build_object(v_k, coalesce((v_dep ->> v_k)::integer, 0) + coalesce((v_depc ->> v_k)::integer, 0));   -- déclarées : déjà dans v_decl
     end loop;
   end loop;
   return json_build_object('ok', true, 'tournee_id', t.id, 'livreur', t.livreur, 'date', t.date_tournee,
