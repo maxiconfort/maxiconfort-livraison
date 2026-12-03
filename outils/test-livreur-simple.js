@@ -171,6 +171,16 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   const envoi = bac._envois.filter((x) => rpcVers(x) === 'liv_cloture_non_confirmee').pop();
   test('clôture non confirmée : gardée sans réseau, envoyée au bureau au retour du réseau puis effacée', garde.length === 1 && envoi && envoi.body.p_tournee_id === 'T-NC'
     && envoi.body.p_montant === 130 && bac.localStorage.getItem('mx_clotures_nc') === null, { garde, envoi });
+  // (10e retour, point 2) clôture ajoutée PENDANT un envoi : jamais effacée par la réécriture de la file
+  let relacher; const bloque = new Promise((res) => { relacher = res; });
+  ({ bac } = nouveauBac({ stock: { mx_clotures_nc: JSON.stringify([{ tid: 'T-A', montant: 10 }]) } }));
+  bac.fetch = async (url) => { await bloque; return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }; };
+  const pEnv = bac.dropCloturesNcEnvoyer();
+  await attendre();
+  const l2 = JSON.parse(bac.localStorage.getItem('mx_clotures_nc')); l2.push({ tid: 'T-B', montant: 20 }); bac.localStorage.setItem('mx_clotures_nc', JSON.stringify(l2));
+  relacher(); await pEnv; await attendre();
+  const reste = JSON.parse(bac.localStorage.getItem('mx_clotures_nc') || '[]');
+  test('file des clôtures : l\'entrée accusée est retirée, celle ajoutée PENDANT l\'envoi est gardée', reste.length === 1 && reste[0].tid === 'T-B', reste);
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
   bac.dropPageInit = async () => {};
   await bac.dropParDefaut('p-m', 5);

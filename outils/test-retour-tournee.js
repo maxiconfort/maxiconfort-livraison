@@ -763,6 +763,18 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     test('clôture SANS relecture des dépenses (pas de réseau) : possible, montant annoncé « NON CONFIRMÉ » (message et bloc)', tourneesSauvees.length === 1
       && /NON CONFIRMÉ/.test(dern) && /NON CONFIRMÉ/.test(bac.lvClotureHtml(bac.tournees[0])), { dern });
   }
+  // (10e retour, point 3) clôture pendant qu'un « livré » de la tournée est encore en file : montant « NON CONFIRMÉ »
+  { const { bac, tourneesSauvees } = nouveauBac();
+    bac.commandes = [LBC({ id: '#K7', statut: 'livré', stpaie: 'Payé', montantEnc: 180 })];
+    bac.tournees = [{ id: 'T-K7', livreur: 'RANOU', date: '2026-11-25', statut: 'en cours', stops: [{ cmdId: '#K7', client: 'A', statut: 'livré' }] }];
+    bac.offlineQueue = [{ type: 'commande', data: { id: '#K7', statut: 'livré' } }];
+    bac.sbLoadDepenses = async () => true;   // lecture réussie… mais le « livré » n'est pas encore enregistré
+    bac._confirm = true; bac.lvCloturerTournee('T-K7');
+    for (let k = 0; k < 10; k++) await new Promise((res) => setImmediate(res));
+    const dern = (bac._toasts[bac._toasts.length - 1] || [''])[0];
+    test('clôture avec un « livré » de la tournée encore en file : possible, montant « NON CONFIRMÉ » (enregistrement en cours)', tourneesSauvees.length === 1
+      && /NON CONFIRMÉ/.test(dern) && /en cours d.enregistrement/.test(dern), { dern });
+  }
   { const { bac } = nouveauBac('admin');
     const appels = []; bac.dropAchatAutoCorriger = (id) => appels.push(['corriger', id]); bac.dropAchatAutoAnnuler = (id) => appels.push(['annuler', id]);
     bac.depenses = [{ id: 'auto-12', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', tourneeId: 'T-Q' }];

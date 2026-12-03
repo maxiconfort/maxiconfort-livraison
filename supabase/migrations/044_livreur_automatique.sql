@@ -163,8 +163,11 @@ language sql stable security definer set search_path = public, pg_catalog as $$
         where q.cmd_id = p_cmd and q.produit_id = p_produit and q.livraison is null and q.provenance in ('depot', 'tampon'))
     - (select coalesce(sum(greatest(coalesce(s.quantite, 1), 0)), 0) from public.stock_camion s
         where s.status = 'en_camion' and s.achat_id is null
+          -- (10e retour, point 1) MÊME règle que l044_camion_libres : une ligne sans produit ne compte que si son libellé désigne UNE
+          -- seule fiche ; libellé ambigu = ni repris ni décompté, signalé (alerte « camion_ambigu », liste du matin)
           and (s.produit_id = p_produit or (s.produit_id is null
-               and btrim(coalesce(s.produit_libelle, '')) = btrim(coalesce((select nom from public.produits where id = p_produit), ''))))
+               and btrim(coalesce(s.produit_libelle, '')) = btrim(coalesce((select nom from public.produits where id = p_produit), ''))
+               and (select count(*) from public.produits x where btrim(coalesce(x.nom, '')) = btrim(coalesce(s.produit_libelle, ''))) = 1))
           and not (coalesce(s.source_cmd_id = any (coalesce(p_exclure, '{}'::text[])), false) and s.utilise_par_piece is null
                    and s.charge_at::timestamptz >= date_trunc('day', now()))))::integer $$;
 revoke all on function interne.l044_dispo(text, text, text[]) from public, anon, authenticated;
@@ -873,6 +876,13 @@ begin
     -- (relecture sur bf1368b, b) l'attribution suit l'ORDRE DES ARRÊTS ; la base attribue au « livré » réel. Un article demandé plus
     -- de fois qu'il n'en reste (camion + dépôt) est signalé « partagé » : si l'ordre change, l'unité va à un autre client et le
     -- manque est à acheter (rien n'est réservé en base)
+    -- (10e retour, point 1) lignes du camion de ce livreur sans produit au libellé AMBIGU (plusieurs fiches) : à rattacher, jamais
+    -- reprises ni décomptées
+    'camion_ambigus', coalesce((select json_agg(json_build_object('libelle', ska.produit_libelle, 'qte', coalesce(ska.quantite, 1)) order by ska.produit_libelle)
+                from public.stock_camion ska
+               where ska.status = 'en_camion' and ska.produit_id is null and ska.utilise_par_piece is null
+                 and upper(coalesce(ska.livreur, '')) = upper(coalesce(t.livreur, ''))
+                 and (select count(*) from public.produits x where btrim(coalesce(x.nom, '')) = btrim(coalesce(ska.produit_libelle, ''))) > 1), '[]'::json),
     'partages', coalesce((select json_agg(json_build_object('libelle', g.libelle, 'demande', g.dem, 'disponible', g.dispo, 'manque', g.dem - g.dispo,
                     'commandes', g.cmds) order by g.libelle)
                 from (select x ->> 'produit_id' as pid, min(x ->> 'libelle') as libelle, count(*) as dem,

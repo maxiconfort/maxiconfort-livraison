@@ -500,6 +500,20 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('liste : la dernière unité déjà déclarée « Dépôt » pour #O2 n\'est pas redonnée à #O1 (#O1 « À acheter »)', auDepot === 1
     && (L.depot || []).some((x) => x.commandes.includes('#O2')) && (L.acheter || []).some((f) => f.articles.some((a) => a.commandes.includes('#O1'))), L);
 
+  console.log('\n13 decies. 10e RETOUR : ligne du camion au libellé ambigu ni reprise ni décomptée (même règle), signalée');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pd3', 'Article double B', 'Accessoire', 30, 1), ('pd4', 'Article double B', 'Accessoire', 30, 1)");
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 10)', ['pd3', F1]);
+  await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, charge_at, status) values ('Livreur-A', 'Article double B', 1, '#DX', now() - interval '1 day', 'en_camion')");
+  await cmd('#DB2', [{ produitId: 'pd3', qte: 1 }], 36);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T11', 'Livreur-A', $1, 'en cours', $2::jsonb)", [AUJ, JSON.stringify([{ cmdId: '#DB2', client: 'Client fictif' }])]);
+  L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T11']);
+  test('liste : stock disponible malgré la ligne ambiguë → « Au dépôt » ; ligne signalée « à rattacher »', (L.depot || []).some((x) => x.commandes.includes('#DB2'))
+    && (L.camion_ambigus || []).some((x) => x.libelle === 'Article double B'), L);
+  e = await livrer('livreur', '#DB2');
+  test('« livré » : même règle — Dépôt (ligne ambiguë ni reprise ni décomptée), stock 1 → 0, alerte « camion_ambigu »', e === null
+    && (await pieces('#DB2'))[0].provenance === 'depot' && (await stock('pd3')) === 0
+    && (await nb("public.drop_alertes where cle like 'camion_ambigu:%' and cmd_id = '#DB2'")) === 1, e);
+
   // =========================================================================================================================
   console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
   await interrupteur('0');

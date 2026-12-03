@@ -6306,13 +6306,15 @@ var _dropVerifEchecA = 0; // v7.5.211 : dernière vérification sans réponse ex
 // (relecture sur df3004e, c) l'état n'est JAMAIS repris d'un enregistrement de l'appareil : il ne vaut que s'il a été LU dans la
 // base, dans cette session, il y a moins de DROP_AUTO_VALIDE_MS ; sinon (premier démarrage, hors ligne, lecture trop ancienne)
 // il est INCONNU = comportement d'avant (contrôles pièce par pièce), jamais masqués sur une information périmée.
-var dropAutoEtat = null, _dropAutoLuA = 0, _dropAutoOkA = 0, DROP_AUTO_VALIDE_MS = 900000;
+var dropAutoEtat = null, _dropAutoLuA = 0, _dropAutoOkA = 0, DROP_AUTO_VALIDE_MS = 900000, _dropAutoSeq = 0;
 try { localStorage.removeItem('mx_liv_auto'); } catch(e) {}   // ancien enregistrement (v7.5.212 de travail) : plus lu
 function dropAutoConnu() { return dropAutoEtat === true && _dropAutoOkA > 0 && Date.now() - _dropAutoOkA < DROP_AUTO_VALIDE_MS; }
 function dropAutoVerifier(force) {
   if (!force && _dropAutoLuA && Date.now() - _dropAutoLuA < 300000) return Promise.resolve(dropAutoConnu());
   _dropAutoLuA = Date.now();
+  var _seq = ++_dropAutoSeq;
   return dropRpc('liv_auto_actif', {}).then(function(r) {
+    if (_seq !== _dropAutoSeq) return dropAutoConnu();   // (10e retour) réponse dépassée par une lecture plus récente : ignorée
     if (r.absente) { dropAutoEtat = false; _dropAutoOkA = Date.now(); }
     else if (r.httpOk && typeof r.corps === 'boolean') { dropAutoEtat = r.corps; _dropAutoOkA = Date.now(); }
     return dropAutoConnu();   // pas de réponse exploitable (réseau, session) : dernière lecture gardée jusqu'à son échéance
@@ -6330,7 +6332,7 @@ function dropAutoPour(cmdId) {
 function dropListeMatinHtmlDe(L) {
   if (!L || !L.ok) return '';
   var dep = L.depot || [], ach = L.acheter || [], reg = L.a_regulariser || [], cam = L.camion || [];
-  if (!dep.length && !ach.length && !reg.length && !cam.length && !(L.partages || []).length) return '';
+  if (!dep.length && !ach.length && !reg.length && !cam.length && !(L.partages || []).length && !(L.camion_ambigus || []).length) return '';
   var art = function(a) { return '<div style="padding:2px 0">• <strong>' + dropEchap(a.qte) + ' ×</strong> ' + dropEchap(a.libelle) + '</div>'; };
   var h = '<div class="lv-card" id="lv-liste-matin" style="border:2px solid var(--blue)"><div style="font-size:13px;font-weight:900;color:var(--blue);text-transform:uppercase;margin-bottom:6px">📋 Liste du matin</div>';
   if (cam.length) h += '<div style="font-size:14px;font-weight:800;margin-top:4px">🚚 Déjà dans le camion :</div><div style="font-size:14px;padding-left:6px">' + cam.map(art).join('') + '</div>';
@@ -6342,6 +6344,9 @@ function dropListeMatinHtmlDe(L) {
   });
   // (relecture sur bf1368b, b) dernière(s) unité(s) demandée(s) par plusieurs clients : si l'ordre des livraisons change, l'unité va
   // à un autre client et le manque est à acheter
+  (L.camion_ambigus || []).forEach(function(x) {
+    h += '<div style="font-size:13px;font-weight:800;margin-top:8px;color:var(--orange)">⚠️ Dans le camion sans fiche précise : ' + dropEchap(x.qte) + ' × ' + dropEchap(x.libelle) + ' — à faire rattacher par le bureau</div>';
+  });
   (L.partages || []).forEach(function(x) {
     h += '<div style="font-size:13px;font-weight:800;margin-top:8px;color:var(--orange)">⚠️ Article partagé : ' + dropEchap(x.libelle) + ' — ' + dropEchap(x.demande) + ' demandés, ' +
       dropEchap(x.disponible) + ' disponible(s) : si l\'ordre des livraisons change, ' + dropEchap(x.manque) + ' à acheter</div>';
@@ -6447,6 +6452,7 @@ function dropRelireDepensesApres() {
   _dropDepRelire = setTimeout(function() {
     _dropDepRelire = null;
     Promise.resolve().then(function() { return sbLoadDepenses(); }).catch(function() {}).then(function() {
+      dropListesMatin = {};   // (10e retour) liste du matin relue APRÈS l'écriture (unités prises, achats faits)
       try { if (typeof renderLivreur === 'function' && typeof role !== 'undefined' && role === 'livreur') renderLivreur(); } catch(e) {}
       try { if (typeof finRender === 'function' && typeof role !== 'undefined' && role === 'admin') finRender(); } catch(e) {}
     });
@@ -6485,12 +6491,15 @@ async function dropCloturesNcEnvoyer() {
   var l = dropCloturesNcLire(); if (!l.length) return true;
   _dropNcEnCours = true;
   try {
+    var acquis = [];
     for (var i = 0; i < l.length; i++) {
       var r = await dropRpc('liv_cloture_non_confirmee', { p_tournee_id: l[i].tid, p_montant: l[i].montant });
       // accusé de la base (ou refus définitif : fonction absente, tournée d'un autre) : retirée ; sinon gardée pour plus tard
-      if (r.absente || (r.httpOk && r.corps && (r.corps.ok || r.corps.erreur === 'tournee_introuvable'))) l[i] = null;
+      if (r.absente || (r.httpOk && r.corps && (r.corps.ok || r.corps.erreur === 'tournee_introuvable'))) acquis.push(l[i]);
     }
-    dropCloturesNcEcrire(l.filter(Boolean));
+    // (10e retour, point 2) file RELUE après les envois : seules les entrées accusées (même tournée, même montant) sont retirées ;
+    // une clôture ajoutée PENDANT l'envoi est gardée
+    dropCloturesNcEcrire(dropCloturesNcLire().filter(function(x) { return !acquis.some(function(y) { return y && x && y.tid === x.tid && y.montant === x.montant; }); }));
     return !dropCloturesNcLire().length;
   } finally { _dropNcEnCours = false; }
 }
@@ -14788,8 +14797,17 @@ function lvCloturerTournee(tid, _relu) {
       .then(function(ok) { lvCloturerTournee(tid, ok ? 'confirme' : 'non_confirme'); });
     return;
   }
-  var _nonConf = _relu === 'non_confirme';
-  var _avert = _nonConf ? ' (MONTANT NON CONFIRMÉ : dépenses non relues, pas de réseau — le bureau confirmera)' : '';
+  // (10e retour, point 3) un « livré » (ou sa déduction, ou la confirmation de ses pièces) de CETTE tournée encore en cours
+  // d'enregistrement ou en file : les dépenses relues peuvent ne pas contenir son achat automatique → « non confirmé »
+  var _enAttente = !!_relu && (t.stops || []).some(function(st) {
+    var id = st && st.cmdId; if (!id) return false;
+    try { if (typeof _livEnCours !== 'undefined' && _livEnCours[id]) return true; } catch(e) {}
+    try { if (typeof offlineQueue !== 'undefined' && offlineQueue.some(function(it) { return it && it.data && it.data.id === id && (it.type === 'commande' || it.type === 'deduction'); })) return true; } catch(e) {}
+    return false;
+  });
+  var _nonConf = _relu === 'non_confirme' || _enAttente;
+  var _avert = _nonConf ? (_enAttente ? ' (MONTANT NON CONFIRMÉ : livraison(s) encore en cours d\'enregistrement — le bureau confirmera)'
+                                      : ' (MONTANT NON CONFIRMÉ : dépenses non relues, pas de réseau — le bureau confirmera)') : '';
   var p = rtPointCaisse(t, getCmdsLivresParTournee(t), rtDepensesEspecesTournee(t, depenses), rtOutilsPage());
   if (!confirm('Clôturer la tournée ' + t.id + ' ?\n\n' + p.livres + ' livré(s), ' + p.reportes.length + ' reporté(s), ' + p.absents.length + ' absent(s).\nEspèces à remettre : ' + paiEur(p.aRemettre) + _avert + '\nCarte bleue : ' + paiEur(p.cb))) return;
   t.statut = 'terminée';
