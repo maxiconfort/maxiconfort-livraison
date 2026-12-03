@@ -3842,7 +3842,8 @@ async function stkDeductionEnvoyer(id, cmdV) {
 }
 // demande complète : posée en file, puis envoyée APRÈS l'enregistrement du « livré » (pAvant) ; ne rejette jamais
 function stkDemanderDeduction(cmd, pAvant) {
-  try { if (cmd && cmd.id && typeof dropApresLivreAuto === 'function') dropApresLivreAuto(cmd.id); } catch(e) {} // v7.5.212 : dépense créée par la base
+  // v7.5.212 (relecture sur 90d6c81, point 3) : dépenses relues APRÈS la fin de l'enregistrement du « livré » et de la déduction
+  var _pRes = (function() {
   if (!cmd || !cmd.id || cmd.stockDeduit) return Promise.resolve('deja');
   try { stkDeductionPoser(cmd); } catch(e) { console.warn('[stock] demande de déduction :', e && e.message); }
   return Promise.resolve(pAvant).catch(function() {}).then(function() {
@@ -3852,6 +3853,9 @@ function stkDemanderDeduction(cmd, pAvant) {
       if (typeof dropDeductionPermise === 'function' && !dropDeductionPermise(cmd.id)) return 'reessayer';
       return stkDeductionEnvoyer(cmd.id, cmd); })
     .catch(function(e) { console.warn('[stock] déduction :', e && e.message); return 'reessayer'; });
+})();
+  try { if (cmd && cmd.id && typeof dropApresLivreAuto === 'function') dropApresLivreAuto(cmd.id, Promise.resolve(pAvant).catch(function() {}).then(function() { return _pRes; })); } catch(e) {}
+  return _pRes;
 }
 // reprise (chargement, relève) des demandes restées en file : toujours RENVOYÉES à la base, même si la commande est déjà
 // marquée déduite (v7.5.199, réserve Codex sur 6de49a2) : la fonction est idempotente et restitue le résultat COMPLET de
@@ -6426,8 +6430,13 @@ function dropAchatsAutoHtmlDe(A) {
 // automatique n'existe que dans la base : les dépenses du téléphone sont relues (regroupées, 4 s après le dernier « Livré ») puis
 // la caisse et le bloc de clôture sont redessinés.
 var _dropDepRelire = null;
-function dropApresLivreAuto(cmdId) {
+function dropApresLivreAuto(cmdId, pFin) {
   if (!dropAutoPour(cmdId) || typeof sbLoadDepenses !== 'function') return false;
+  // (relecture sur 90d6c81, point 3) relecture APRÈS la confirmation de l'écriture (pFin : « livré » puis déduction), regroupée
+  Promise.resolve(pFin).catch(function() {}).then(function() { dropRelireDepensesApres(); });
+  return true;
+}
+function dropRelireDepensesApres() {
   if (_dropDepRelire) clearTimeout(_dropDepRelire);
   _dropDepRelire = setTimeout(function() {
     _dropDepRelire = null;
@@ -6435,8 +6444,7 @@ function dropApresLivreAuto(cmdId) {
       try { if (typeof renderLivreur === 'function' && typeof role !== 'undefined' && role === 'livreur') renderLivreur(); } catch(e) {}
       try { if (typeof finRender === 'function' && typeof role !== 'undefined' && role === 'admin') finRender(); } catch(e) {}
     });
-  }, 4000);
-  return true;
+  }, 500);
 }
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {

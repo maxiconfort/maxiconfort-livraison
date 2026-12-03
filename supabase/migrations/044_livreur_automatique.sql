@@ -160,7 +160,7 @@ language sql stable security definer set search_path = public, pg_catalog as $$
         where s.status = 'en_camion' and s.achat_id is null
           and (s.produit_id = p_produit or (s.produit_id is null
                and btrim(coalesce(s.produit_libelle, '')) = btrim(coalesce((select nom from public.produits where id = p_produit), ''))))
-          and not (s.source_cmd_id = any (coalesce(p_exclure, '{}'::text[])) and s.utilise_par_piece is null
+          and not (coalesce(s.source_cmd_id = any (coalesce(p_exclure, '{}'::text[])), false) and s.utilise_par_piece is null
                    and s.charge_at::timestamptz >= date_trunc('day', now()))))::integer $$;
 revoke all on function interne.l044_dispo(text, text, text[]) from public, anon, authenticated;
 
@@ -649,7 +649,7 @@ grant execute on function public.liv_achats_auto(text) to anon;   -- rôle admin
 
 create or replace function public.liv_achat_auto_corriger(p_achat bigint, p_montant_ttc numeric, p_motif text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare a record; v_tva numeric; v_ttc numeric; v_ht numeric; v_motif text := btrim(coalesce(p_motif, ''));
+declare a record; v_tva numeric; v_ttc numeric; v_ht numeric; v_motif text := btrim(coalesce(p_motif, '')); v_dep text;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if length(v_motif) < 5 or length(v_motif) > 500 then return json_build_object('ok', false, 'erreur', 'motif_requis'); end if;
@@ -663,7 +663,17 @@ begin
   begin
     update public.achats_fournisseur set montant_paye_ttc = v_ttc, montant_paye_ht = v_ht where id = a.id;
     perform interne.l044_marque(true);
-    if a.depense_id is not null then update public.depenses set montant = v_ttc where id = a.depense_id; end if;
+    if a.depense_id is not null then update public.depenses set montant = v_ttc where id = a.depense_id;
+    else
+      -- (relecture sur 90d6c81, point 2) achat payé SANS dépense (insertion en échec au « livré ») : la dépense de la tournée est
+      -- CRÉÉE ici, au montant corrigé (point de caisse validé : refusé plus haut)
+      v_dep := 'auto-' || a.id;
+      insert into public.depenses (id, date_depense, cat, montant, livreur, comment, mode_paie, tournee_id)
+      values (v_dep, to_char(coalesce(a.paye_at, now()), 'YYYY-MM-DD'), 'Achat fournisseur', v_ttc, coalesce(a.livreur, ''),
+              '[AUTO] Achat ' || a.cmd_id || ' — dépense créée à la correction (' || v_motif || ')', 'Espèces', a.tournee_id);
+      update public.achats_fournisseur set depense_id = v_dep where id = a.id;
+      update public.drop_alertes set vue_par = interne.l041_acteur(), vue_at = now() where type = 'a_regulariser' and cle = 'depense:' || a.id;
+    end if;
     perform interne.l044_marque(false);
   exception when others then
     perform interne.l044_marque(false);
@@ -671,8 +681,9 @@ begin
                              'detail', left(sqlerrm, 200));
   end;
   perform interne.l041_journal('auto_achat_corrige', a.cmd_id, a.piece_id, a.id, v_ht,
-    jsonb_build_object('motif', v_motif, 'avant_ttc', a.montant_paye_ttc, 'avant_ht', a.montant_paye_ht, 'apres_ttc', v_ttc, 'apres_ht', v_ht, 'depense_id', a.depense_id));
-  return json_build_object('ok', true, 'montant_paye_ttc', v_ttc, 'montant_paye_ht', v_ht);
+    jsonb_build_object('motif', v_motif, 'avant_ttc', a.montant_paye_ttc, 'avant_ht', a.montant_paye_ht, 'apres_ttc', v_ttc, 'apres_ht', v_ht,
+                       'depense_id', coalesce(a.depense_id, v_dep), 'depense_creee', v_dep is not null));
+  return json_build_object('ok', true, 'montant_paye_ttc', v_ttc, 'montant_paye_ht', v_ht, 'depense_creee', v_dep is not null);
 end $$;
 revoke all on function public.liv_achat_auto_corriger(bigint, numeric, text) from public, anon, authenticated;
 grant execute on function public.liv_achat_auto_corriger(bigint, numeric, text) to anon;   -- rôle administrateur vérifié DANS la fonction

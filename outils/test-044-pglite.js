@@ -429,6 +429,20 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('fournisseur par défaut changé en UNE transaction : exactement un, le nouveau ; refusé au livreur', rD && rD.ok === true && defs.length === 1
     && Number(defs[0].fournisseur_id) === Number(F1) && rDl && rDl.erreur === 'admin_requis', { rD, defs, rDl });
 
+  console.log('\n13 septies. RELECTURE SUR 90d6c81 : ligne du camion sans commande d\'origine ; achat payé sans dépense');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pv', 'Article fictif V', 'Accessoire', 30, 1)");
+  await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, charge_at, status, produit_id) values ('Livreur-A', 'Article fictif V', 1, null, now(), 'en_camion', 'pv')");
+  test('unité du dépôt dans le camion SANS commande d\'origine (source_cmd_id vide) : décomptée du dépôt (plus d\'unité libre)',
+    Number((await un(P, "select interne.l044_dispo('pv', '#VX', array['#VX']) as d")).d) === 0);
+  await q(P, "delete from public.caisse_remises where key_remise = 't_T2'");   // l'administrateur annule la validation de T2
+  r = await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [aC1b.id, Number(aC1b.montant_paye_ttc), 'dépense manquante, créée par le bureau (fictif)']);
+  const dC1 = await un(P, 'select * from public.depenses where id = $1', ['auto-' + aC1b.id]);
+  test('achat payé SANS dépense : la correction CRÉE la dépense de la tournée (journalisée), l\'alerte est marquée vue', r.ok && r.depense_creee === true
+    && dC1 && dC1.tournee_id === 'T2' && Number(dC1.montant) === Number(aC1b.montant_paye_ttc)
+    && (await un(P, 'select depense_id from public.achats_fournisseur where id = $1', [aC1b.id])).depense_id === dC1.id
+    && (await nb("public.drop_journal where action = 'auto_achat_corrige' and (details ->> 'depense_creee')::boolean")) === 1
+    && (await nb("public.drop_alertes where cle = $1 and vue_at is not null", ['depense:' + aC1b.id])) === 1, { r, dC1 });
+
   // =========================================================================================================================
   console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
   await interrupteur('0');

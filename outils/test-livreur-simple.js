@@ -151,6 +151,14 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   const lance = bac.dropApresLivreAuto ? bac.dropApresLivreAuto('#D1') : false;
   await attendre();
   test('« Livré » traité par la base : dépenses relues puis caisse redessinée', lance === true && relus === 1 && bac._rendus > rendus0, { lance, relus });
+  // (relecture sur 90d6c81, point 3) réponse RETARDÉE de l'enregistrement : aucune relecture avant sa confirmation
+  let finir; const pLent = new Promise((res) => { finir = res; });
+  relus = 0;
+  bac.dropApresLivreAuto('#D1', pLent);
+  await attendre();
+  const avant = relus;
+  finir('ok'); await attendre();
+  test('enregistrement « livré » / déduction encore en cours : pas de relecture ; relecture juste après sa confirmation', avant === 0 && relus === 1, { avant, relus });
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
   bac.dropPageInit = async () => {};
   await bac.dropParDefaut('p-m', 5);
