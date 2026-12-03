@@ -6322,10 +6322,11 @@ function dropAutoPour(cmdId) {
 // quand l'interrupteur est allumé ; relue au plus toutes les 2 min. Pure : L = réponse de la base.
 function dropListeMatinHtmlDe(L) {
   if (!L || !L.ok) return '';
-  var dep = L.depot || [], ach = L.acheter || [], reg = L.a_regulariser || [];
-  if (!dep.length && !ach.length && !reg.length) return '';
+  var dep = L.depot || [], ach = L.acheter || [], reg = L.a_regulariser || [], cam = L.camion || [];
+  if (!dep.length && !ach.length && !reg.length && !cam.length) return '';
   var art = function(a) { return '<div style="padding:2px 0">• <strong>' + dropEchap(a.qte) + ' ×</strong> ' + dropEchap(a.libelle) + '</div>'; };
   var h = '<div class="lv-card" id="lv-liste-matin" style="border:2px solid var(--blue)"><div style="font-size:13px;font-weight:900;color:var(--blue);text-transform:uppercase;margin-bottom:6px">📋 Liste du matin</div>';
+  if (cam.length) h += '<div style="font-size:14px;font-weight:800;margin-top:4px">🚚 Déjà dans le camion :</div><div style="font-size:14px;padding-left:6px">' + cam.map(art).join('') + '</div>';
   if (dep.length) h += '<div style="font-size:14px;font-weight:800;margin-top:4px">🏠 Au dépôt :</div><div style="font-size:14px;padding-left:6px">' + dep.map(art).join('') + '</div>';
   ach.forEach(function(f) {
     h += '<div style="font-size:14px;font-weight:800;margin-top:8px">🏭 À acheter chez ' + dropEchap(f.fournisseur || 'fournisseur') + ' :</div>' +

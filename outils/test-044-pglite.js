@@ -238,6 +238,30 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('l\'administrateur peut corriger la dépense automatique', (await echec('admin', 'update public.depenses set montant = 190 where id = $1', ['auto-' + a2.id])) === null);
 
   // =========================================================================================================================
+  console.log('\n12 bis. RELIVRAISON APRÈS ANNULATION : l\'unité achetée, passée dans le camion, est reprise (aucun 2e achat)');
+  await q('admin', "update public.commandes set statut = 'annulé', annulation_motif = 'autre' where id = '#A3'");
+  r = await rpc('admin', 'public.recrediter_stock_livraison($1, false)', ['#A3']);
+  test('#A3 annulée après livraison : l\'article acheté est dans le camion', r.ok && (await nb("public.stock_camion where achat_id = $1 and status = 'en_camion'", [a3.id])) === 1, r);
+  await q('admin', "update public.commandes set statut = 'en-route' where id = '#A3'");
+  const depAvant = await nb("public.depenses where id like 'auto-%'");
+  L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T1']);
+  test('liste du matin : #A3 « Déjà dans le camion », pas « À acheter »', (L.camion || []).some((x) => x.commandes.includes('#A3'))
+    && !(L.acheter || []).some((f) => f.articles.some((a) => a.commandes.includes('#A3'))), L);
+  e = await livrer('livreur', '#A3');
+  const p3 = (await pieces('#A3'))[0];
+  test('#A3 relivrée : « Déjà dans le camion » (l\'unité achetée), AUCUN nouvel achat ni nouvelle dépense', e === null && p3.provenance === 'camion'
+    && (await nb("public.achats_fournisseur where cmd_id = '#A3'")) === 1 && (await nb("public.depenses where id like 'auto-%'")) === depAvant
+    && (await nb("public.stock_camion where achat_id = $1 and status = 'livre'", [a3.id])) === 1, { e, p3 });
+
+  console.log('\n12 ter. LIGNES CHANGÉES ET « LIVRÉ » DANS LA MÊME ÉCRITURE (administrateur) : préparation sur les lignes enregistrées');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pq', 'Coussin fictif A', 'Accessoire', 20, 3), ('pr', 'Coussin fictif B', 'Accessoire', 20, 3)");
+  await cmd('#M1', [{ produitId: 'pq', qte: 1 }], 24);
+  e = await echec('admin', "update public.commandes set lignes = $1::jsonb, statut = 'livré' where id = '#M1'", [JSON.stringify([{ produitId: 'pr', qte: 1 }])]);
+  const pM1 = await pieces('#M1');
+  test('#M1 : pièces = NOUVEL article, son stock retiré (3 → 2), l\'ancien intact (3)', e === null && pM1.length === 1 && pM1[0].produit_id === 'pr'
+    && pM1[0].livraison === 'livree' && (await stock('pr')) === 2 && (await stock('pq')) === 3, { e, pM1, pr: await stock('pr'), pq: await stock('pq') });
+
+  // =========================================================================================================================
   console.log('\n13. BÉNÉFICE DU JOUR (administrateur seulement)');
   for (const qui of ['livreur', 'collab', 'aucune']) test('bénéfice refusé à la session « ' + qui + ' »', (await rpc(qui, 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis');
   let B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);

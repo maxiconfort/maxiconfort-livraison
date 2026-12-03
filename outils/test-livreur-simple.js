@@ -98,8 +98,9 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
 
   console.log('\n5. LISTE DU MATIN ET BÉNÉFICE DU JOUR (affichage)');
   const L = { ok: true, depot: [{ libelle: 'Matelas fictif', qte: 1 }], acheter: [{ fournisseur: 'Fournisseur fictif', adresse: '1 rue Fictive', articles: [{ libelle: 'Lit fictif', qte: 2 }] }],
-    a_regulariser: [{ libelle: 'Article hors catalogue', cmd_id: '#A5' }] };
+    a_regulariser: [{ libelle: 'Article hors catalogue', cmd_id: '#A5' }], camion: [{ libelle: 'Sommier fictif', qte: 1 }] };
   const hL = p.dropListeMatinHtmlDe(L);
+  test('liste du matin : « Déjà dans le camion » (article acheté non livré, jamais racheté)', /Déjà dans le camion :<\/div>(<div[^>]*>){2}• <strong>1 ×<\/strong> Sommier fictif/.test(hL));
   test('liste du matin : « Au dépôt », « À acheter chez … », « À voir avec le bureau »', /Au dépôt/.test(hL) && /À acheter chez Fournisseur fictif/.test(hL) && /2 ×<\/strong> Lit fictif/.test(hL) && /À voir avec le bureau/.test(hL));
   test('liste du matin : aucun montant affiché', !/€/.test(hL));
   test('liste du matin vide ou refusée : rien affiché', p.dropListeMatinHtmlDe({ ok: true, depot: [], acheter: [], a_regulariser: [] }) === '' && p.dropListeMatinHtmlDe({ ok: false }) === '');
