@@ -393,6 +393,32 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('un achat saisi à la main (041) ne se corrige pas par cet écran', (await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)',
     [(await un(P, "select id from public.achats_fournisseur where cmd_id = '#Y2'")).id, 10, 'essai fictif'])).erreur === 'pas_automatique');
 
+  console.log('\n13 sexies. RELECTURE SUR 1f67490 : point de caisse validé, chargé d\'un arrêt reporté, fournisseur par défaut');
+  // #C1 : tournée T2 au point de caisse VALIDÉ, achat automatique SANS dépense (aucun déclencheur de depenses ne le protège)
+  const aC1b = await un(P, "select * from public.achats_fournisseur where cmd_id = '#C1'");
+  r = await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [aC1b.id, 50, 'essai fictif de correction']);
+  const r2 = await rpc('admin', 'public.liv_achat_auto_annuler($1, $2)', [aC1b.id, 'essai fictif d\'annulation']);
+  const aC1c = await un(P, 'select * from public.achats_fournisseur where id = $1', [aC1b.id]);
+  test('point de caisse VALIDÉ, achat sans dépense : correction ET annulation refusées (« point_caisse_valide »), achat inchangé',
+    r.erreur === 'point_caisse_valide' && r2.erreur === 'point_caisse_valide' && aC1c.statut === 'paye' && Number(aC1c.montant_paye_ttc) === Number(aC1b.montant_paye_ttc), { r, r2, aC1c });
+  // article chargé AUJOURD'HUI pour un arrêt reporté : il reste dans le camion, il ne libère pas le dépôt pour une autre commande
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pw', 'Article fictif W', 'Accessoire', 30, 1)");
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 10)', ['pw', F1]);
+  await cmd('#WR', [{ produitId: 'pw', qte: 1 }], 36);
+  await cmd('#WA', [{ produitId: 'pw', qte: 1 }], 36);
+  await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, source_tournee_id, charge_at, status, produit_id) values ('Livreur-A', 'Article fictif W', 1, '#WR', 'T7', now(), 'en_camion', 'pw')");
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T7', 'Livreur-A', $1, 'en cours', $2::jsonb)",
+    [AUJ, JSON.stringify([{ cmdId: '#WR', client: 'Client fictif', statut: 'reporté' }, { cmdId: '#WA', client: 'Client fictif' }])]);
+  L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T7']);
+  test('liste : l\'unité chargée pour l\'arrêt REPORTÉ reste comptée hors dépôt → #WA « À acheter », pas « Au dépôt »',
+    (L.acheter || []).some((f) => f.articles.some((a) => a.commandes.includes('#WA'))) && !(L.depot || []).some((x) => x.commandes.includes('#WA')), L);
+  // fournisseur par défaut : changé en une seule transaction par la base
+  let rD = null; try { rD = await rpc('admin', 'public.liv_fournisseur_par_defaut($1)', [(await un(P, "select id from public.fournisseur_prix where produit_id = 'pm' and fournisseur_id = $1", [F1])).id]); } catch (err) { rD = { erreur: String(err.message) }; }
+  const defs = await q(P, "select fournisseur_id from public.fournisseur_prix where produit_id = 'pm' and par_defaut");
+  let rDl = null; try { rDl = await rpc('livreur', 'public.liv_fournisseur_par_defaut($1)', [1]); } catch (err) { rDl = { erreur: String(err.message) }; }
+  test('fournisseur par défaut changé en UNE transaction : exactement un, le nouveau ; refusé au livreur', rD && rD.ok === true && defs.length === 1
+    && Number(defs[0].fournisseur_id) === Number(F1) && rDl && rDl.erreur === 'admin_requis', { rD, defs, rDl });
+
   // =========================================================================================================================
   console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
   await interrupteur('0');

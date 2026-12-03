@@ -3842,6 +3842,7 @@ async function stkDeductionEnvoyer(id, cmdV) {
 }
 // demande complète : posée en file, puis envoyée APRÈS l'enregistrement du « livré » (pAvant) ; ne rejette jamais
 function stkDemanderDeduction(cmd, pAvant) {
+  try { if (cmd && cmd.id && typeof dropApresLivreAuto === 'function') dropApresLivreAuto(cmd.id); } catch(e) {} // v7.5.212 : dépense créée par la base
   if (!cmd || !cmd.id || cmd.stockDeduit) return Promise.resolve('deja');
   try { stkDeductionPoser(cmd); } catch(e) { console.warn('[stock] demande de déduction :', e && e.message); }
   return Promise.resolve(pAvant).catch(function() {}).then(function() {
@@ -6421,6 +6422,22 @@ function dropAchatsAutoHtmlDe(A) {
   }).join('');
   return h;
 }
+// v7.5.212 (relecture sur 1f67490, point 5) : après un « Livré » traité par la base (livreur simplifié), la dépense d'un achat
+// automatique n'existe que dans la base : les dépenses du téléphone sont relues (regroupées, 4 s après le dernier « Livré ») puis
+// la caisse et le bloc de clôture sont redessinés.
+var _dropDepRelire = null;
+function dropApresLivreAuto(cmdId) {
+  if (!dropAutoPour(cmdId) || typeof sbLoadDepenses !== 'function') return false;
+  if (_dropDepRelire) clearTimeout(_dropDepRelire);
+  _dropDepRelire = setTimeout(function() {
+    _dropDepRelire = null;
+    Promise.resolve().then(function() { return sbLoadDepenses(); }).catch(function() {}).then(function() {
+      try { if (typeof renderLivreur === 'function' && typeof role !== 'undefined' && role === 'livreur') renderLivreur(); } catch(e) {}
+      try { if (typeof finRender === 'function' && typeof role !== 'undefined' && role === 'admin') finRender(); } catch(e) {}
+    });
+  }, 4000);
+  return true;
+}
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {
   var m = dropMontant(prompt('Montant RÉELLEMENT payé TTC (€) :'), 'le montant payé TTC');
@@ -7102,8 +7119,10 @@ async function dropPrixActif(id, actif) { if (await dropEcrire('fournisseur_prix
 async function dropAlerteVue(id) { var r = await dropRpc('drop_alerte_vue', { p_id: id }); if (r.httpOk) dropPageInit(); }
 // v7.5.212 : fournisseur par défaut d'une référence (un seul : l'ancien est retiré d'abord)
 async function dropParDefaut(produitId, prixId) {
-  if (!(await dropEcrire('fournisseur_prix', { par_defaut: false }, 'produit_id=eq.' + encodeURIComponent(produitId) + '&par_defaut=is.true'))) return;
-  if (await dropEcrire('fournisseur_prix', { par_defaut: true }, 'id=eq.' + prixId)) { toast('✅ Fournisseur par défaut enregistré', 'ok'); dropPageInit(); }
+  // (relecture sur 1f67490, point 4) changement en UNE transaction par la base (jamais « aucun » ni « deux » par défaut)
+  var r = await dropRpc('liv_fournisseur_par_defaut', { p_prix_id: prixId });
+  if (r.httpOk && r.corps && r.corps.ok) { toast('✅ Fournisseur par défaut enregistré', 'ok'); dropPageInit(); }
+  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
 }
 async function dropBasculerAuto(on) {
   if (!confirm(on ? 'ALLUMER le livreur simplifié ?\n\nAu « Livré », la base déclarera seule la provenance de chaque article (dépôt, sinon achat payé en espèces chez le fournisseur par défaut, avec la dépense de la tournée).'
@@ -14714,11 +14733,17 @@ function lvClotureHtml(t) {
     (c.ok ? '' : '<div style="font-size:14px;color:var(--rd);font-weight:600;margin-bottom:8px">' + c.raison + '</div>' + (liste ? '<ul style="margin:0 0 10px 18px;padding:0;font-size:13px;color:var(--rd)">' + liste + '</ul>' : '')) +
     '<button class="lv-cloture-btn" ' + (c.ok ? '' : 'disabled ') + 'onclick="lvCloturerTournee(\'' + t.id + '\')">' + (c.ok ? '<i class="icd icd-drapeau"></i> Clôturer ma tournée' : 'Clôture impossible : un résultat par arrêt') + '</button></div>';
 }
-function lvCloturerTournee(tid) {
+function lvCloturerTournee(tid, _relu) {
   var t = tournees.find(function(x){ return x.id === tid; });
   if (!t) return;
   var c = rtPeutCloturer(t);
   if (!c.ok) { toast('Clôture impossible : ' + c.raison, 'err'); renderLivreur(); return; }
+  // v7.5.212 (relecture sur 1f67490, point 5) : les achats automatiques créent leur dépense DANS LA BASE (pas sur le téléphone) :
+  // les dépenses sont relues AVANT de calculer les espèces à remettre (sans réseau : la liste du téléphone, comme avant)
+  if (!_relu && typeof sbLoadDepenses === 'function') {
+    Promise.resolve().then(function() { return sbLoadDepenses(); }).catch(function() {}).then(function() { lvCloturerTournee(tid, true); });
+    return;
+  }
   var p = rtPointCaisse(t, getCmdsLivresParTournee(t), rtDepensesEspecesTournee(t, depenses), rtOutilsPage());
   if (!confirm('Clôturer la tournée ' + t.id + ' ?\n\n' + p.livres + ' livré(s), ' + p.reportes.length + ' reporté(s), ' + p.absents.length + ' absent(s).\nEspèces à remettre : ' + paiEur(p.aRemettre) + '\nCarte bleue : ' + paiEur(p.cb))) return;
   t.statut = 'terminée';
@@ -17495,6 +17520,18 @@ function rtEchapper(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;'
 // saisi à la main = dépense d'achat qui n'est pas automatique. Les deux sur la même tournée : avertissement (double compte ?). Pures.
 function rtDepenseAuto(d) { return !!(d && String(d.id || '').indexOf('auto-') === 0); }
 function rtDepenseAchat(d) { var c = String((d && d.cat) || '').toLowerCase(); return c.indexOf('achat') > -1 || c.indexOf('fournisseur') > -1; }
+// (relecture sur 1f67490, point 2) une dépense AUTOMATIQUE n'est jamais corrigée ni supprimée comme une dépense ordinaire (achat,
+// coût et bénéfice resteraient à l'ancien montant) : administrateur → correction / annulation de son ACHAT (liv_achat_auto_corriger /
+// liv_achat_auto_annuler, qui mettent la dépense à jour) ; autres rôles → refus clair. Rend vrai si la dépense a été prise en charge ici.
+function rtDepenseAutoRedirigee(d, action) {
+  if (!rtDepenseAuto(d)) return false;
+  var achat = parseInt(String(d.id).slice(5), 10);
+  if (typeof role !== 'undefined' && role === 'admin' && achat > 0) {
+    if (action === 'annuler') { if (typeof dropAchatAutoAnnuler === 'function') dropAchatAutoAnnuler(achat); }
+    else if (typeof dropAchatAutoCorriger === 'function') dropAchatAutoCorriger(achat);
+  } else if (typeof toast === 'function') toast('Dépense automatique (achat déclaré au « Livré ») : seul le bureau la corrige, page Encaissements', 'err');
+  return true;
+}
 function rtAchatsMixtes(liste) {
   var l = liste || [];
   return l.some(rtDepenseAuto) && l.some(function(d) { return !rtDepenseAuto(d) && rtDepenseAchat(d); });
@@ -18053,6 +18090,7 @@ function sauvegarderDepense() {
 function modifierDepense(id) {
   var dep = depenses.find(function(d){ return d.id === id; });
   if (!dep) { toast('Dépense introuvable', 'err'); return; }
+  if (rtDepenseAutoRedirigee(dep, 'corriger')) return; // v7.5.212 : dépense automatique → correction de son ACHAT
   var _vrOuv = depVerrouCaisse([dep]); // v7.5.171 : point de caisse validé -> annuler la validation d'abord
   if (!_vrOuv.ok) { toast(_vrOuv.erreur, 'err'); return; }
   // Pré-remplir comme un ajout puis basculer en mode édition
@@ -18237,6 +18275,7 @@ function supprimerCommande(id) {
 }
 
 function supprimerDepense(id) {
+  if (rtDepenseAutoRedirigee(depenses.find(function(d){ return d.id === id; }), 'annuler')) return; // v7.5.212 : annuler l'ACHAT automatique
   // v7.5.171 (revue Codex P2) : point de caisse validé -> annuler la validation d'abord
   var _vrSup = depVerrouCaisse([depenses.find(function(d){ return d.id === id; })]);
   if (!_vrSup.ok) { toast(_vrSup.erreur, 'err'); return; }
@@ -24895,6 +24934,7 @@ function depVerrouCaisse(etats) { return rtDepenseVerrou(etats, tournees, rtRemi
 function depLvAuteur() { return role === 'livreur' ? ('livreur ' + (livNom || '')) : (role === 'admin' ? 'administrateur' : (role || '?')); }
 function depLvQuand() { var d = new Date(); return d.toLocaleDateString('fr-FR') + ' ' + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); }
 function ouvrirDepenseLivreur(cible) {
+  if (cible && cible.depId && rtDepenseAutoRedirigee(depenses.find(function(d){ return d.id === cible.depId; }), 'corriger')) return; // v7.5.212
   var _ctlOuv = depLvControle(depLvTourneeVisee(cible && cible.tid ? cible : null));
   if (!_ctlOuv.ok) { toast(_ctlOuv.erreur, 'err'); return; }
   depLvCible = (cible && cible.tid) ? cible : null;

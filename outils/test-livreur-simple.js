@@ -141,6 +141,22 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   test('achat manuel ET automatique sur la même tournée → avertissement', p.rtAchatsMixtes([{ id: 'auto-1', cat: 'Achat fournisseur' }, { id: 'x1', cat: 'Achat fournisseur' }]) === true);
   test('automatique + gazole : pas d\'avertissement', p.rtAchatsMixtes([{ id: 'auto-1', cat: 'Achat fournisseur' }, { id: 'x2', cat: 'Gazole' }]) === false);
 
+  console.log('\n7. RELECTURE SUR 1f67490 : dépenses de la base relues après un « Livré » automatique ; fournisseur par défaut');
+  ({ bac } = nouveauBac({ reponse: allume, stock: { mx_drop_actif: '041' } }));
+  await bac.dropAutoVerifier(true);
+  bac.commandes.push(CMD('#D1'));
+  let relus = 0, rendus0 = bac._rendus;
+  bac.sbLoadDepenses = async () => { relus++; };
+  bac.setTimeout = (fn) => { fn(); return 1; };
+  const lance = bac.dropApresLivreAuto ? bac.dropApresLivreAuto('#D1') : false;
+  await attendre();
+  test('« Livré » traité par la base : dépenses relues puis caisse redessinée', lance === true && relus === 1 && bac._rendus > rendus0, { lance, relus });
+  ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
+  bac.dropPageInit = async () => {};
+  await bac.dropParDefaut('p-m', 5);
+  test('fournisseur par défaut : UNE seule demande à la base (une transaction), plus de double écriture', bac._envois.length === 1 && rpcVers(bac._envois[0]) === 'liv_fournisseur_par_defaut'
+    && bac._envois[0].body.p_prix_id === 5, bac._envois.map((e) => e.url));
+
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ÉCHEC DU BANC :', e && e.stack || e); process.exit(1); });

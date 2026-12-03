@@ -49,12 +49,12 @@ function nouveauBac(role) {
   vm.runInContext('var MODES_PAIE = ' + JSON.stringify([{ id: 'LeBonCoin', cat: 'prepaye' }, { id: 'Déjà payé', cat: 'prepaye' }, { id: 'Espèces', cat: 'livreur' }]) + ';', bac);
   for (const f of ['function _sigPaieBtns(actif)', 'function sigTogglePaie(encaisse)', 'function sigDejaPaye()', 'function sigSelectMode(mode)', 'function sigCodChoisir(ch)', 'function paiSigPreparer(cmdSig, banner)', 'function validerSig()',
     'function setLvSt(tid, idx, st, _annOk)', 'function getMontantEspecesCmd(c)', 'function getMontantCBCmd(c)', 'function getCmdsLivresParTournee(t)',
-    'function rtOutilsPage()', 'function rtDepensesEspecesTournee(t, liste)', 'function lvClotureHtml(t)', 'function lvCloturerTournee(tid)',
+    'function rtOutilsPage()', 'function rtDepensesEspecesTournee(t, liste)', 'function lvClotureHtml(t)', 'function lvCloturerTournee(tid, _relu)',
     'function lvReporter(tid, idx, statut)', 'function lvFermerReport()', 'function lvValiderReport()', 'function lvAbsent(tid, idx)',
     // v7.5.130 : dépenses du livreur
     'function ouvrirDepenseLivreur(cible)', 'function depLvSelectMode(mode)', 'async function validerDepenseLivreur()', 'function rtLignesDepenses(r)', 'function rtEchapper(s)', 'function renderLivreurCaisse(t)',
     // v7.5.212 : dépenses automatiques (livreur simplifié, migration 044)
-    'function rtDepenseAuto(d)', 'function rtDepenseAchat(d)', 'function rtAchatsMixtes(liste)',
+    'function rtDepenseAuto(d)', 'function rtDepenseAchat(d)', 'function rtAchatsMixtes(liste)', 'function rtDepenseAutoRedirigee(d, action)',
     // v7.5.135 : contrôles des dépenses (tournée clôturée, point de caisse validé, journal)
     'function rtRemiseValideeTournee(t)', 'function depLvTourneeVisee(cible)', 'function depLvControle(t)', 'function depLvAuteur()', 'function depLvQuand()',
     // v7.5.171 : verrou du point de caisse validé (tous les chemins des dépenses)
@@ -741,6 +741,28 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     test('« Clôturer ma tournée » (geste explicite) : tournée « terminée »', t.statut === 'terminée');
     bac.ouvrirDepenseLivreur();
     test('après la clôture explicite : dépense refusée au livreur (« Tournée clôturée »)', /Tournée clôturée/.test(bac._toasts.pop()[0]));
+  }
+  // v7.5.212 (relecture sur 1f67490, point 5) : la dépense d'un achat automatique n'existe que dans la base → relue AVANT la clôture
+  { const { bac, tourneesSauvees } = nouveauBac();
+    bac.commandes = [LBC({ id: '#K9', statut: 'livré', stpaie: 'Payé', montantEnc: 180 })];
+    bac.tournees = [{ id: 'T-K9', livreur: 'RANOU', date: '2026-11-25', statut: 'en cours', stops: [{ cmdId: '#K9', client: 'A', statut: 'livré' }] }];
+    let relu = 0;
+    bac.sbLoadDepenses = async () => { relu++; bac.depenses.push({ id: 'auto-9', date: '2026-11-25', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', comment: '[AUTO] fictif', tourneeId: 'T-K9' }); };
+    bac._confirm = true; bac.lvCloturerTournee('T-K9');
+    for (let k = 0; k < 10; k++) await new Promise((res) => setImmediate(res));
+    const dernier = (bac._toasts[bac._toasts.length - 1] || [''])[0];
+    test('clôture : dépenses relues dans la base AVANT le calcul (achat automatique compté) → « espèces à remettre : 130 € »', relu === 1 && tourneesSauvees.length === 1 && /130/.test(dernier), { relu, dernier });
+  }
+  { const { bac } = nouveauBac('admin');
+    const appels = []; bac.dropAchatAutoCorriger = (id) => appels.push(['corriger', id]); bac.dropAchatAutoAnnuler = (id) => appels.push(['annuler', id]);
+    bac.depenses = [{ id: 'auto-12', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', tourneeId: 'T-Q' }];
+    test('dépense automatique : correction et suppression ordinaires redirigées vers l’ACHAT (administrateur)',
+      bac.rtDepenseAutoRedirigee(bac.depenses[0], 'corriger') === true && bac.rtDepenseAutoRedirigee(bac.depenses[0], 'annuler') === true
+      && JSON.stringify(appels) === JSON.stringify([['corriger', 12], ['annuler', 12]]) && bac.rtDepenseAutoRedirigee({ id: 'x1' }, 'corriger') === false, appels);
+    const { bac: bl } = nouveauBac('livreur');
+    bl.depenses = [{ id: 'auto-12', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', tourneeId: 'T-Q' }];
+    bl.ouvrirDepenseLivreur({ tid: 'T-Q', depId: 'auto-12' });
+    test('livreur : la dépense automatique ne s’ouvre pas en correction (refus clair)', /seul le bureau/.test((bl._toasts.pop() || [''])[0]));
   }
   { const sig = extraireFonction('function validerSig()'), st = extraireFonction('function setLvSt(tid, idx, st, _annOk)'), modif = extraireFonction('function sauvegarderModif()');
     test('code : validerSig et setLvSt ne clôturent plus la tournée d\'office', !/statut\s*=\s*'terminée'/.test(sig) && !/statut\s*=\s*'terminée'/.test(st) && /rtStatutApresArret\(t\)/.test(sig) && /rtStatutApresArret\(t\)/.test(st));

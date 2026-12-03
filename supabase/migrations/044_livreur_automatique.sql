@@ -75,7 +75,8 @@
 --     interne.l044_regulariser(bigint, text, text, boolean), interne.l044_choix(text, text, text, text, integer, integer, text[]),
 --     interne.l044_camion_libres(text, text, text);
 --   drop function if exists public.liv_auto_actif(), public.liv_benefice_jour(text), public.liv_liste_matin(text),
---     public.liv_achats_auto(text), public.liv_achat_auto_corriger(bigint, numeric, text), public.liv_achat_auto_annuler(bigint, text);
+--     public.liv_achats_auto(text), public.liv_achat_auto_corriger(bigint, numeric, text), public.liv_achat_auto_annuler(bigint, text),
+--     public.liv_fournisseur_par_defaut(bigint), interne.l044_caisse_validee(bigint);
 --   -- types d'alerte : les alertes « a_regulariser » / « auto_manuel » déjà créées restent ; la contrainte d'avant est remise
 --   -- sans revérifier les lignes existantes :
 --   alter table public.drop_alertes drop constraint if exists drop_alertes_type_check;
@@ -100,7 +101,8 @@ begin
      or to_regprocedure('interne.l041_decomposer(jsonb, text, jsonb)') is null
      or to_regprocedure('interne.l041_marge(text)') is null
      or to_regprocedure('interne.l042_pieces_jamais_declarees(text)') is null
-     or to_regprocedure('interne.l042_deduire_041(text)') is null then
+     or to_regprocedure('interne.l042_deduire_041(text)') is null
+     or to_regprocedure('interne.l038b_validee(text)') is null then
     raise exception 'Contrôle 044 : migrations 041 et 042 absentes — les appliquer d''abord. Migration annulée.';
   end if;
 end $$;
@@ -569,6 +571,31 @@ grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle adm
 -- automatique SANS écriture SQL (bouton de la carte « Bénéfice du jour », page Encaissements). Un achat saisi à la main (041)
 -- ne passe pas par ici (« pas_automatique »). Point de caisse de la tournée validé (038b) : refus, rien n'est changé.
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- (relecture sur 1f67490, point 1) point de caisse VALIDÉ de la tournée de l'achat ou de sa dépense (038b) : vérifié
+-- explicitement — un achat SANS dépense (caisse déjà validée au « livré ») n'est protégé par aucun déclencheur de depenses
+create or replace function interne.l044_caisse_validee(p_achat bigint) returns boolean
+language sql volatile security definer set search_path = public, interne, pg_catalog as $$
+  select coalesce(interne.l038b_validee(a.tournee_id), false)
+      or coalesce(interne.l038b_validee((select d.tournee_id from public.depenses d where d.id = a.depense_id)), false)
+    from public.achats_fournisseur a where a.id = p_achat $$;
+revoke all on function interne.l044_caisse_validee(bigint) from public, anon, authenticated;
+
+-- (relecture sur 1f67490, point 4) fournisseur par défaut d'une référence changé en UNE transaction (ancien retiré, nouveau posé)
+create or replace function public.liv_fournisseur_par_defaut(p_prix_id bigint) returns json
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare fp record;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  select * into fp from public.fournisseur_prix where id = p_prix_id;
+  if not found then return json_build_object('ok', false, 'erreur', 'prix_fournisseur_absent'); end if;
+  perform 1 from public.fournisseur_prix where produit_id = fp.produit_id order by id for update;
+  update public.fournisseur_prix set par_defaut = false where produit_id = fp.produit_id and par_defaut and id <> fp.id;
+  update public.fournisseur_prix set par_defaut = true where id = fp.id and not par_defaut;
+  return json_build_object('ok', true, 'produit_id', fp.produit_id, 'fournisseur_id', fp.fournisseur_id);
+end $$;
+revoke all on function public.liv_fournisseur_par_defaut(bigint) from public, anon, authenticated;
+grant execute on function public.liv_fournisseur_par_defaut(bigint) to anon;   -- rôle administrateur vérifié DANS la fonction
+
 create or replace function public.liv_achats_auto(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
 begin
@@ -599,6 +626,7 @@ begin
   if not found then return json_build_object('ok', false, 'erreur', 'achat_introuvable'); end if;
   if coalesce(a.paye_par, '') not like 'auto:%' then return json_build_object('ok', false, 'erreur', 'pas_automatique'); end if;
   if a.statut <> 'paye' then return json_build_object('ok', false, 'erreur', 'achat_annule'); end if;
+  if interne.l044_caisse_validee(a.id) then return json_build_object('ok', false, 'erreur', 'point_caisse_valide'); end if;
   v_tva := coalesce(a.tva_pct, interne.l041_tva()); v_ttc := round(p_montant_ttc, 2); v_ht := interne.l041_ht(v_ttc, v_tva);
   begin
     update public.achats_fournisseur set montant_paye_ttc = v_ttc, montant_paye_ht = v_ht where id = a.id;
@@ -624,6 +652,7 @@ begin
   if not found then return json_build_object('ok', false, 'erreur', 'achat_introuvable'); end if;
   if coalesce(a.paye_par, '') not like 'auto:%' then return json_build_object('ok', false, 'erreur', 'pas_automatique'); end if;
   if a.statut <> 'paye' then return json_build_object('ok', true, 'deja', true); end if;
+  if interne.l044_caisse_validee(a.id) then return json_build_object('ok', false, 'erreur', 'point_caisse_valide'); end if;
   select libelle into v_lib from public.commande_pieces where id = a.piece_id;
   begin
     if a.depense_id is not null then delete from public.depenses where id = a.depense_id; end if;
@@ -658,8 +687,11 @@ begin
   if not found or (v_role = 'livreur' and upper(coalesce(t.livreur, '')) is distinct from public.session_livreur()) then
     return json_build_object('ok', false, 'erreur', 'tournee_introuvable'); end if;
   -- commandes de la tournée : leurs lignes chargées aujourd'hui sont leurs propres articles du dépôt (l044_dispo)
+  -- (relecture sur 1f67490, point 3) seulement les arrêts RÉELLEMENT à livrer : l'article chargé aujourd'hui pour un arrêt
+  -- reporté, absent ou annulé reste dans le camion et ne sert pas une autre commande depuis le dépôt
   select coalesce(array_agg(x.value ->> 'cmdId'), '{}') into v_cmds
-    from jsonb_array_elements(case when jsonb_typeof(t.stops::jsonb) = 'array' then t.stops::jsonb else '[]'::jsonb end) x;
+    from jsonb_array_elements(case when jsonb_typeof(t.stops::jsonb) = 'array' then t.stops::jsonb else '[]'::jsonb end) x
+   where coalesce(x.value ->> 'statut', '') not in ('reporté', 'reporte', 'absent', 'annulé', 'annule', 'livré', 'livre');
   -- (relecture sur df3004e, d) arrêts reportés / absents / annulés ignorés ; mêmes commandes que le déclencheur (concernées)
   for s in select x.value ->> 'cmdId' as cmd_id, x.value ->> 'statut' as statut, x.o
              from jsonb_array_elements(case when jsonb_typeof(t.stops::jsonb) = 'array' then t.stops::jsonb else '[]'::jsonb end)
