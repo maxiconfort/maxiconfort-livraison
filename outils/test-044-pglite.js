@@ -303,6 +303,34 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && (await nb("public.drop_alertes where type = 'a_regulariser' and cmd_id = '#H1'")) === 1, e);
 
   // =========================================================================================================================
+  console.log('\n13 ter. MÊME LOGIQUE POUR LA LISTE DU MATIN ET LE « LIVRÉ » : ligne du camion sans identifiant, achat déjà payé');
+  // ligne chargée HIER par l'appli (scEntreeCamion : libellé seul, sans produit_id), restée dans le camion
+  await q(P, "insert into public.stock_camion (livreur, produit_libelle, quantite, source_cmd_id, charge_at, status) values ('Livreur-A', 'Coussin fictif A', 1, '#Y0', now() - interval '1 day', 'en_camion')");
+  await cmd('#Y1', [{ produitId: 'pq', qte: 1 }], 24);
+  await interrupteur('0');
+  await cmd('#Y2', [{ produitId: 'pn', qte: 1 }], 360);
+  const pY2 = (await rpc('livreur', 'public.drop_pieces($1)', ['#Y2'])).pieces[0];
+  await rpc('livreur', 'public.drop_declarer($1, $2, $3, null)', [pY2.id, 'fournisseur', F1]);
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4)', [pY2.id, 108, 'especes', null]);
+  await interrupteur('1');
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T3', 'Livreur-A', $1, 'en cours', $2::jsonb)",
+    [AUJ, JSON.stringify([{ cmdId: '#Y1', client: 'Client fictif' }, { cmdId: '#Y2', client: 'Client fictif' }])]);
+  L = await rpc('livreur', 'public.liv_liste_matin($1)', ['T3']);
+  const dansCamion = (id) => (L.camion || []).some((x) => x.commandes.includes(id));
+  const aAcheter = (id) => (L.acheter || []).some((f) => f.articles.some((a) => a.commandes.includes(id)));
+  test('liste : ligne du camion SANS identifiant reconnue à son libellé → #Y1 « Déjà dans le camion », pas « Au dépôt »', dansCamion('#Y1')
+    && !(L.depot || []).some((x) => x.commandes.includes('#Y1')), L);
+  test('liste : #Y2 dont l\'achat est DÉJÀ PAYÉ (041) → pas « À acheter »', r.ok && dansCamion('#Y2') && !aAcheter('#Y2'), { r, L });
+  const stPq = await stock('pq'), depY = await nb("public.depenses where id like 'auto-%' or id like 'drop-%'");
+  e = await livrer('livreur', '#Y1');
+  const pY1 = (await pieces('#Y1'))[0];
+  test('« livré » #Y1 : même choix que la liste — l\'unité du camion est consommée (fermée « livre », plus jamais reproposée) et retirée UNE fois du dépôt (chargée sans déduction, règle 041)', e === null && pY1.provenance === 'camion'
+    && (await stock('pq')) === stPq - 1 && (await nb("public.stock_camion where source_cmd_id = '#Y0' and status = 'livre'")) === 1, { e, pY1 });
+  e = await livrer('livreur', '#Y2');
+  test('« livré » #Y2 : aucun nouvel achat ni nouvelle dépense', e === null && (await nb("public.achats_fournisseur where cmd_id = '#Y2'")) === 1
+    && (await nb("public.depenses where id like 'auto-%' or id like 'drop-%'")) === depY, e);
+
+  // =========================================================================================================================
   console.log('\n14. INTERRUPTEUR ÉTEINT DE NOUVEAU : retour exact au comportement d\'avant');
   await interrupteur('0');
   await cmd('#Z2', [{ produitId: 'px', qte: 1 }], 60);

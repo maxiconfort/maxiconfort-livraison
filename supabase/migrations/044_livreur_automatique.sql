@@ -14,7 +14,10 @@
 --      changé et que rien n'a été déclaré) ;
 --   2. chaque pièce sans provenance reçoit la sienne, produit par produit (produits verrouillés dans l'ordre) :
 --        0) unité du même produit DÉJÀ DANS LE CAMION de ce livreur (article acheté non livré, annulation après livraison,
---           unité gardée d'un jour précédent) → « Déjà dans le camion » : jamais de second achat (relecture sur 80cc1a7, P1) ;
+--           unité gardée d'un jour précédent, ligne chargée par l'appli sans identifiant de produit reconnue à son libellé)
+--           → « Déjà dans le camion » : jamais de second achat (relectures sur 80cc1a7 et 3d08ddf) ;
+--      ce choix est UNE SEULE fonction (interne.l044_choix), partagée avec la liste du matin (qui part, elle aussi, des
+--      pièces, achats et unités déjà déclarés) ;
 --        a) unité disponible au dépôt (stock − unités déjà promises : pièces livrées dont le stock n'est pas encore retiré,
 --           pièces de cette commande déjà servies par le dépôt) → « Dépôt » (stock tampon d'abord s'il en reste un lot libre,
 --           premier entré premier sorti, sinon stock BMS) ;
@@ -69,7 +72,8 @@
 --   drop function if exists interne.l044_avant_livre(), interne.l044_apres_livre(), interne.l044_preparer(text),
 --     interne.l044_declarer(bigint, text), interne.l044_payer(bigint, text), interne.l044_deroger(text, text),
 --     interne.l044_fournisseur(text), interne.l044_dispo(text, text), interne.l044_tampon(text, text), interne.l044_auto(),
---     interne.l044_regulariser(bigint, text, text, boolean);
+--     interne.l044_regulariser(bigint, text, text, boolean), interne.l044_choix(text, text, text, text, integer, integer),
+--     interne.l044_camion_libres(text, text, text);
 --   drop function if exists public.liv_auto_actif(), public.liv_benefice_jour(text), public.liv_liste_matin(text);
 --   -- types d'alerte : les alertes « a_regulariser » / « auto_manuel » déjà créées restent ; la contrainte d'avant est remise
 --   -- sans revérifier les lignes existantes :
@@ -168,6 +172,45 @@ language sql stable security definer set search_path = public, pg_catalog as $$
    order by fp.par_defaut desc, fp.prix_achat_ht, fp.fournisseur_id limit 1 $$;
 revoke all on function interne.l044_fournisseur(text) from public, anon, authenticated;
 
+-- (relecture sur 3d08ddf) unités LIBRES du camion d'un livreur pour une pièce : même règle que « Déjà dans le camion » de la
+-- 041 (interne.l041_piece_json / drop_declarer) — en camion, non réservée, de CE livreur, même produit OU, pour une ligne
+-- chargée par l'appli sans identifiant de produit, même libellé ; achetée, ou chargée avant aujourd'hui. Ordre de reprise :
+-- unité achetée d'abord, puis la plus ancienne.
+create or replace function interne.l044_camion_libres(p_produit text, p_libelle text, p_livreur text)
+returns setof public.stock_camion language sql stable security definer set search_path = public, pg_catalog as $$
+  select s.* from public.stock_camion s
+   where s.status = 'en_camion' and coalesce(s.quantite, 1) >= 1 and s.utilise_par_piece is null
+     and upper(coalesce(s.livreur, '')) = upper(coalesce(p_livreur, ''))
+     and (s.produit_id = p_produit or (s.produit_id is null and btrim(coalesce(s.produit_libelle, '')) = btrim(coalesce(p_libelle, ''))))
+     and (s.achat_id is not null or s.charge_at::timestamptz < date_trunc('day', now()))
+   order by (s.achat_id is null), s.charge_at, s.id $$;
+revoke all on function interne.l044_camion_libres(text, text, text) from public, anon, authenticated;
+
+-- (relecture sur 3d08ddf) CHOIX D'UNE PIÈCE NON DÉCLARÉE — UNE SEULE LOGIQUE pour la préparation au « livré »
+-- (interne.l044_declarer) et pour la liste du matin (public.liv_liste_matin). Ordre : 1. unité libre du camion de ce livreur ;
+-- 2. unité libre au dépôt ; 3. achat chez le fournisseur par défaut ; 4. « à régulariser ». p_pris_camion / p_pris_depot =
+-- unités déjà attribuées et PAS ENCORE ÉCRITES par l'appelant (liste du matin : arrêts précédents ; préparation : 0, chaque
+-- choix étant écrit tout de suite). Lecture seule.
+create or replace function interne.l044_choix(p_produit text, p_libelle text, p_cmd text, p_livreur text, p_pris_camion integer, p_pris_depot integer,
+  out source text, out raison text, out stock_camion_id uuid, out fournisseur_id bigint, out prix_ht numeric, out nom text, out adresse text)
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare fr record;
+begin
+  if p_produit is null or not exists (select 1 from public.produits where id = p_produit) then
+    source := 'a_regulariser'; raison := 'hors_catalogue'; return;
+  end if;
+  if (select coalesce(sum(coalesce(c.quantite, 1)), 0) from interne.l044_camion_libres(p_produit, p_libelle, p_livreur) c) - coalesce(p_pris_camion, 0) >= 1 then
+    source := 'camion';
+    select c.id into stock_camion_id from interne.l044_camion_libres(p_produit, p_libelle, p_livreur) c limit 1;
+    return;
+  end if;
+  if interne.l044_dispo(p_produit, p_cmd) - coalesce(p_pris_depot, 0) >= 1 then source := 'depot'; return; end if;
+  select * into fr from interne.l044_fournisseur(p_produit);
+  if fr.fournisseur_id is null then source := 'a_regulariser'; raison := 'sans_fournisseur'; return; end if;
+  source := 'acheter'; fournisseur_id := fr.fournisseur_id; prix_ht := fr.prix_ht; nom := fr.nom; adresse := fr.adresse;
+end $$;
+revoke all on function interne.l044_choix(text, text, text, text, integer, integer) from public, anon, authenticated;
+
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- 3. Déclaration automatique d'une pièce (provenance, achat payé, dépense de la tournée)
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -230,23 +273,28 @@ revoke all on function interne.l044_payer(bigint, text) from public, anon, authe
 
 create or replace function interne.l044_declarer(p_piece bigint, p_livreur text) returns text
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare p record; v_f bigint; fr record; v_tournee text; v_achat bigint; sc record; v_unite uuid;
+declare p record; v_f bigint; fr record; v_tournee text; v_achat bigint; sc record; v_unite uuid; ch record; v_essai integer := 0;
 begin
   select * into p from public.commande_pieces where id = p_piece for update;
-  if p.produit_id is null or not exists (select 1 from public.produits where id = p.produit_id) then
+  -- choix par la logique PARTAGÉE avec la liste du matin (interne.l044_choix) ; l'unité du camion choisie est verrouillée puis
+  -- revérifiée (prise entre-temps par une autre pièce : nouveau choix, trois essais au plus)
+  loop
+    v_essai := v_essai + 1;
+    select * into ch from interne.l044_choix(p.produit_id, p.libelle, p.cmd_id, p_livreur, 0, 0);
+    exit when ch.source <> 'camion';
+    select * into sc from public.stock_camion where id = ch.stock_camion_id for update;
+    exit when found and sc.status = 'en_camion' and sc.utilise_par_piece is null and coalesce(sc.quantite, 1) >= 1;
+    if v_essai >= 3 then ch.source := 'depot_ou_achat'; exit; end if;
+  end loop;
+  if ch.source = 'a_regulariser' and ch.raison = 'hors_catalogue' then
     perform interne.l044_regulariser(p.id, 'hors_catalogue', 'article non relié au catalogue : provenance et coût inconnus', false);
     return 'a_regulariser';
   end if;
-  -- (relecture sur 80cc1a7, P1) une unité du même produit DÉJÀ DANS LE CAMION de ce livreur (article acheté non livré —
-  -- report, annulation après livraison — ou unité gardée d'un jour précédent) est reprise EN PREMIER : jamais de second achat
-  -- ni de seconde dépense pour un article déjà payé (même règle que « Déjà dans le camion » de la 041 : unité libre, de ce
-  -- livreur, achetée ou chargée avant aujourd'hui ; une ligne de plusieurs unités est découpée, une unité réservée)
-  select * into sc from public.stock_camion s
-   where s.status = 'en_camion' and coalesce(s.quantite, 1) >= 1 and s.utilise_par_piece is null
-     and upper(coalesce(s.livreur, '')) = upper(coalesce(p_livreur, '')) and s.produit_id = p.produit_id
-     and (s.achat_id is not null or s.charge_at::timestamptz < date_trunc('day', now()))
-   order by (s.achat_id is null), s.charge_at, s.id limit 1 for update;
-  if found then
+  -- (relecture sur 80cc1a7, P1) une unité DÉJÀ DANS LE CAMION de ce livreur (article acheté non livré — report, annulation après
+  -- livraison — ou unité gardée d'un jour précédent, y compris une ligne chargée par l'appli sans identifiant de produit) est
+  -- reprise EN PREMIER : jamais de second achat ni de seconde dépense pour un article déjà payé ; une ligne de plusieurs unités
+  -- est découpée, une unité réservée (comme drop_declarer)
+  if ch.source = 'camion' then
     perform interne.l041_camion_fonction(true);
     if sc.achat_id is null and coalesce(sc.quantite, 1) > 1 then
       update public.stock_camion set quantite = quantite - 1 where id = sc.id;
@@ -489,8 +537,12 @@ grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle adm
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 create or replace function public.liv_liste_matin(p_tournee_id text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare t record; s record; c record; p record; v_pris jsonb := '{}'::jsonb; v_k integer; fr record; v_src text; v_fid bigint;
-  v_fnom text; v_fadr text; v_lignes jsonb := '[]'::jsonb; v_role text := public.session_role();
+declare t record; s record; c record; p record; ch record; a record; v_src text; v_fid bigint; v_fnom text; v_fadr text;
+  v_lignes jsonb := '[]'::jsonb; v_role text := public.session_role(); v_emp text; v_k text;
+  v_cam jsonb := '{}'::jsonb;        -- unités du camion attribuées par la liste (pas encore réservées en base), par produit
+  v_dep jsonb := '{}'::jsonb;        -- unités du dépôt attribuées aux ARRÊTS PRÉCÉDENTS (calculées ou déjà déclarées)
+  v_depc jsonb;                      -- unités du dépôt calculées pour la commande en cours (non déclarées)
+  v_depd jsonb;                      -- pièces de la commande en cours déjà déclarées « Dépôt » (comptées par l044_dispo)
 begin
   if v_role is null or v_role not in ('admin', 'collab', 'livreur') then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
   select id, livreur, date_tournee, stops into t from public.tournees where id = p_tournee_id;
@@ -500,36 +552,53 @@ begin
              with ordinality as x(value, o) where coalesce(x.value ->> 'cmdId', '') <> '' order by x.o loop
     select id, client, lignes, produit, qte, statut into c from public.commandes where id = s.cmd_id;
     if not found or coalesce(c.statut, '') in ('livré', 'livre', 'annulé', 'annule') then continue; end if;
-    if interne.l041_hors_borne(c.lignes, c.produit, to_jsonb(c.qte)) is not null then
-      v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'libelle', 'commande trop grande', 'source', 'a_regulariser'));
-      continue;
-    end if;
-    for p in select d.produit_id, d.libelle from interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d loop
-      v_fid := null; v_fnom := null; v_fadr := null;
-      if p.produit_id is null or not exists (select 1 from public.produits where id = p.produit_id) then
-        v_src := 'a_regulariser';
-      else
-        v_k := coalesce((v_pris ->> ('camion:' || p.produit_id))::integer, 0);
-        -- même ordre que la préparation : unité déjà dans le camion de ce livreur d'abord (jamais rachetée)
-        if (select count(*) from public.stock_camion sk where sk.status = 'en_camion' and sk.utilise_par_piece is null
-              and upper(coalesce(sk.livreur, '')) = upper(coalesce(t.livreur, '')) and sk.produit_id = p.produit_id
-              and (sk.achat_id is not null or sk.charge_at::timestamptz < date_trunc('day', now()))) - v_k >= 1 then
-          v_src := 'camion'; v_pris := v_pris || jsonb_build_object('camion:' || p.produit_id, v_k + 1);
-          v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
-            'libelle', p.libelle, 'source', v_src));
-          continue;
+    v_depc := '{}'::jsonb; v_depd := '{}'::jsonb;
+    v_emp := interne.l041_empreinte(c.lignes, c.produit, c.qte);
+    -- (relecture sur 3d08ddf, P2) pièces DÉJÀ découpées d'après les lignes actuelles : leurs déclarations, achats et unités
+    -- réservées font foi (comme la préparation) ; sinon, découpage théorique des lignes
+    if exists (select 1 from public.commande_pieces q where q.cmd_id = c.id) and not exists (select 1 from public.commande_pieces q where q.cmd_id = c.id and q.empreinte <> v_emp) then
+      for p in select q.id, q.produit_id, q.libelle, q.provenance, q.achat_id, q.livraison from public.commande_pieces q
+                where q.cmd_id = c.id and q.livraison is null order by q.id loop
+        v_fid := null; v_fnom := null; v_fadr := null; v_src := null;
+        select x.id, x.statut, x.fournisseur_id, f.nom, f.adresse into a
+          from public.achats_fournisseur x left join public.fournisseurs f on f.id = x.fournisseur_id where x.id = p.achat_id;
+        if p.provenance = 'camion' or (p.provenance = 'fournisseur' and a.id is not null and a.statut = 'paye') then
+          v_src := 'camion';                                         -- unité réservée, ou article déjà acheté et payé
+        elsif p.provenance = 'fournisseur' and a.id is not null and a.statut = 'prevu' then
+          v_src := 'acheter'; v_fid := a.fournisseur_id; v_fnom := a.nom; v_fadr := a.adresse;   -- payé au « livré » (préparation)
+        elsif p.provenance in ('depot', 'tampon') then
+          v_src := 'depot';
+          if p.produit_id is not null then v_depd := v_depd || jsonb_build_object(p.produit_id, coalesce((v_depd ->> p.produit_id)::integer, 0) + 1); end if;
         end if;
-        v_k := coalesce((v_pris ->> p.produit_id)::integer, 0);
-        if interne.l044_dispo(p.produit_id, c.id) - v_k >= 1 then
-          v_src := 'depot'; v_pris := v_pris || jsonb_build_object(p.produit_id, v_k + 1);
-        else
-          select * into fr from interne.l044_fournisseur(p.produit_id);
-          if fr.fournisseur_id is null then v_src := 'a_regulariser'; else v_src := 'acheter'; v_fid := fr.fournisseur_id; v_fnom := fr.nom; v_fadr := fr.adresse; end if;
+        if v_src is null then                                        -- non déclarée : même choix que la préparation
+          select * into ch from interne.l044_choix(p.produit_id, p.libelle, c.id, t.livreur,
+            coalesce((v_cam ->> coalesce(p.produit_id, ''))::integer, 0),
+            coalesce((v_dep ->> coalesce(p.produit_id, ''))::integer, 0) + coalesce((v_depc ->> coalesce(p.produit_id, ''))::integer, 0));
+          v_src := ch.source; v_fid := ch.fournisseur_id; v_fnom := ch.nom; v_fadr := ch.adresse;
+          if v_src = 'camion' then v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1); end if;
+          if v_src = 'depot' then v_depc := v_depc || jsonb_build_object(p.produit_id, coalesce((v_depc ->> p.produit_id)::integer, 0) + 1); end if;
         end if;
+        v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
+          'libelle', p.libelle, 'source', v_src, 'fournisseur_id', v_fid, 'fournisseur', v_fnom, 'adresse', v_fadr));
+      end loop;
+    else
+      if interne.l041_hors_borne(c.lignes, c.produit, to_jsonb(c.qte)) is not null then
+        v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'libelle', 'commande trop grande', 'source', 'a_regulariser'));
+        continue;
       end if;
-      v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
-        'libelle', p.libelle, 'source', v_src, 'fournisseur_id', v_fid,
-        'fournisseur', v_fnom, 'adresse', v_fadr));
+      for p in select d.produit_id, d.libelle from interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d loop
+        select * into ch from interne.l044_choix(p.produit_id, p.libelle, c.id, t.livreur,
+          coalesce((v_cam ->> coalesce(p.produit_id, ''))::integer, 0),
+          coalesce((v_dep ->> coalesce(p.produit_id, ''))::integer, 0) + coalesce((v_depc ->> coalesce(p.produit_id, ''))::integer, 0));
+        if ch.source = 'camion' then v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1); end if;
+        if ch.source = 'depot' then v_depc := v_depc || jsonb_build_object(p.produit_id, coalesce((v_depc ->> p.produit_id)::integer, 0) + 1); end if;
+        v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
+          'libelle', p.libelle, 'source', ch.source, 'fournisseur_id', ch.fournisseur_id, 'fournisseur', ch.nom, 'adresse', ch.adresse));
+      end loop;
+    end if;
+    -- unités du dépôt de cette commande (calculées et déclarées) : retirées pour les arrêts suivants
+    for v_k in select k from jsonb_object_keys(v_depc || v_depd) k loop
+      v_dep := v_dep || jsonb_build_object(v_k, coalesce((v_dep ->> v_k)::integer, 0) + coalesce((v_depc ->> v_k)::integer, 0) + coalesce((v_depd ->> v_k)::integer, 0));
     end loop;
   end loop;
   return json_build_object('ok', true, 'tournee_id', t.id, 'livreur', t.livreur, 'date', t.date_tournee,
