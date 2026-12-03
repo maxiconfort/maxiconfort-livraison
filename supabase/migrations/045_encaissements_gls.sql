@@ -35,7 +35,8 @@
 --   drop function if exists interne.l045_produit_ligne(text, text), interne.l045_colis(jsonb, text, integer), interne.l045_benefice_cmd(text, numeric, numeric);
 --   drop function if exists public.liv_alias_enregistrer(text, text, text), public.liv_libelles_a_relier(), interne.l045_produit_sur(text, text);
 --   drop trigger if exists produits_alias_norm on public.produits_alias;
---   drop function if exists interne.l045_alias_norm(), interne.l045_norm(text);
+--   drop trigger if exists produits_alias_journal on public.produits_alias;
+--   drop function if exists interne.l045_alias_norm(), interne.l045_alias_journal(), interne.l045_norm(text);
 --   -- la table produits_alias (correspondances saisies) peut rester
 --   -- la table gls_benefice_evenements et le réglage gls_cout_colis_ht peuvent rester (lus par rien d'autre)
 --   commit;
@@ -101,6 +102,17 @@ end $$;
 revoke all on function interne.l045_alias_norm() from public, anon, authenticated;
 drop trigger if exists produits_alias_norm on public.produits_alias;
 create trigger produits_alias_norm before insert or update on public.produits_alias for each row execute function interne.l045_alias_norm();
+-- (PR 34, h) TOUTE écriture d'un libellé (écran, fonction ou écriture directe : ajout, modification, suppression) est journalisée
+create or replace function interne.l045_alias_journal() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+begin
+  perform interne.l041_journal('alias_' || lower(tg_op), null, null, null, null,
+    jsonb_build_object('nouveau', case when tg_op <> 'DELETE' then to_jsonb(new) end, 'ancien', case when tg_op <> 'INSERT' then to_jsonb(old) end));
+  return null;
+end $$;
+revoke all on function interne.l045_alias_journal() from public, anon, authenticated;
+drop trigger if exists produits_alias_journal on public.produits_alias;
+create trigger produits_alias_journal after insert or update or delete on public.produits_alias for each row execute function interne.l045_alias_journal();
 
 -- correspondance SÛRE (sans approximation) : identifiant, sinon libellé de vente connu, sinon nom (normalisé) d'UNE seule fiche active
 create or replace function interne.l045_produit_sur(p_id text, p_nom text) returns text
@@ -145,7 +157,6 @@ begin
   values (p_libelle, interne.l045_norm(p_libelle), p_produit_id, case when p_source in ('site', 'tiktok', 'lbc', 'autre') then p_source end)
   on conflict (libelle_norm) do update set produit_id = excluded.produit_id, libelle = excluded.libelle, source = coalesce(excluded.source, produits_alias.source)
   returning id into v_id;
-  perform interne.l041_journal('alias_enregistre', null, null, null, null, jsonb_build_object('alias_id', v_id, 'libelle', p_libelle, 'produit_id', p_produit_id));
   return json_build_object('ok', true, 'id', v_id);
 end $$;
 revoke all on function public.liv_alias_enregistrer(text, text, text) from public, anon, authenticated;
@@ -246,6 +257,17 @@ create table if not exists public.gls_benefice_evenements (
   jour date not null,
   cree_at timestamptz not null default now()
 );
+-- (PR 34, e) valeurs FIGÉES à la livraison (vente, coût, colis, taux, bénéfice) ; un retour reprend celles de SA livraison
+alter table public.gls_benefice_evenements add column if not exists vente_ttc numeric(12,2);
+alter table public.gls_benefice_evenements add column if not exists vente_ht numeric(12,2);
+alter table public.gls_benefice_evenements add column if not exists cout_ht numeric(12,2);
+alter table public.gls_benefice_evenements add column if not exists cout_inconnu integer;
+alter table public.gls_benefice_evenements add column if not exists colis integer;
+alter table public.gls_benefice_evenements add column if not exists gls_ht numeric(12,2);
+alter table public.gls_benefice_evenements add column if not exists taux_pct numeric(6,2);
+alter table public.gls_benefice_evenements add column if not exists colis_ht numeric(12,2);
+alter table public.gls_benefice_evenements add column if not exists benefice numeric(12,2);
+alter table public.gls_benefice_evenements add column if not exists etat text;
 create index if not exists gls_benefice_evenements_jour_idx on public.gls_benefice_evenements (jour);
 alter table public.gls_benefice_evenements enable row level security;
 revoke all on public.gls_benefice_evenements from public, anon, authenticated;
@@ -255,21 +277,29 @@ create policy sess_admin_lecture on public.gls_benefice_evenements for select to
 
 create or replace function interne.l045_gls_suivi() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare v_der text; v_jour date := (now() at time zone 'Europe/Paris')::date;
+declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date; b jsonb; v_taux numeric; v_colis numeric;
+  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
-  select nature into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
-  -- livraison CONFIRMÉE par le suivi
-  if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' and v_der is distinct from 'livre' then
-    insert into public.gls_benefice_evenements (cmd_id, nature, jour) values (new.id, 'livre', v_jour);
+  select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
+  -- livraison CONFIRMÉE par le suivi : prix, coût, colis et taux FIGÉS ce jour-là (PR 34, e)
+  if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' and v_der.nature is distinct from 'livre' then
+    v_taux := interne.l041_reglage('benefice_taux_charges_gls_pct'); if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
+    v_colis := interne.l041_reglage('gls_cout_colis_ht'); if v_colis is not null and v_colis < 0 then v_colis := null; end if;
+    b := interne.l045_benefice_cmd(new.id, v_taux, v_colis);
+    insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+    values (new.id, 'livre', v_jour, (b ->> 'vente_ttc')::numeric, (b ->> 'vente_ht')::numeric, (b ->> 'cout_ht')::numeric, (b ->> 'cout_inconnu')::integer,
+            (b ->> 'colis')::integer, (b ->> 'gls_ht')::numeric, v_taux, v_colis, (b ->> 'benefice')::numeric, b ->> 'etat');
     return null;
   end if;
-  -- retour, ou litige ouvert, APRÈS une livraison comptée : retirée le jour où on l'apprend
-  if v_der = 'livre' and ((coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour')
-       or (coalesce(new.litige_statut, '') <> '' and coalesce(old.litige_statut, '') = ''
-           and lower(new.litige_statut) <> all (array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']))
+  -- retour, litige OUVERT (ou ROUVERT après clôture — PR 34, g), annulation, APRÈS une livraison comptée : retirée le jour où on
+  -- l'apprend, avec les valeurs FIGÉES de sa livraison
+  if v_der.nature = 'livre' and ((coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour')
+       or (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)
+           and (coalesce(old.litige_statut, '') = '' or lower(old.litige_statut) = any (v_fermes)))
        or (coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule'))) then
-    insert into public.gls_benefice_evenements (cmd_id, nature, jour) values (new.id, 'retour', v_jour);
+    insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+    values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
   end if;
   return null;
 end $$;
@@ -335,7 +365,7 @@ declare v_tva numeric := interne.l041_tva(); v_taux numeric := interne.l041_regl
   v_colis_ht numeric := interne.l041_reglage('gls_cout_colis_ht');
   v_taux_gls numeric := interne.l041_reglage('benefice_taux_charges_gls_pct');   -- taux DISTINCT des ventes GLS (jamais celui de nos livreurs)
   r record; b jsonb; v_cmds jsonb := '[]'::jsonb; v_gls jsonb := '[]'::jsonb; v_total numeric := 0; v_n integer := 0; v_inc integer := 0;
-  v_ventes numeric := 0; v_couts numeric := 0; v_charges numeric := 0; v_livraisons integer := 0; v_signe integer;
+  v_ventes numeric := 0; v_couts numeric := 0; v_charges numeric := 0; v_livraisons integer := 0; v_signe integer; v_tx numeric;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if p_date is null or p_date !~ '^\d{4}-\d{2}-\d{2}$' then return json_build_object('ok', false, 'erreur', 'date_invalide'); end if;
@@ -357,16 +387,34 @@ begin
     v_cmds := v_cmds || jsonb_build_array(b);
   end loop;
   -- GLS : livraison confirmée par le suivi ce jour-là (+), retour / litige appris ce jour-là (−)
-  for r in select e.cmd_id, e.nature from public.gls_benefice_evenements e
+  for r in select e.* from public.gls_benefice_evenements e
             where e.jour = p_date::date and e.cmd_id not like '#TEST%' order by e.id loop
     v_signe := case when r.nature = 'retour' then -1 else 1 end;
-    b := interne.l045_benefice_cmd(r.cmd_id, v_taux_gls, v_colis_ht) || jsonb_build_object('gls', r.nature);
+    -- (PR 34, e) valeurs FIGÉES à la livraison ; réglage absent à ce moment-là : taux et coût par colis ACTUELS sur les montants
+    -- figés (« taux_courant ») ; coût inconnu à ce moment-là : recalculé maintenant ; événement antérieur sans valeurs : calcul actuel
+    if r.etat is null or r.etat = 'incomplet' then
+      b := interne.l045_benefice_cmd(r.cmd_id, v_taux_gls, v_colis_ht) || jsonb_build_object('fige', false);
+      v_tx := v_taux_gls;
+    elsif r.benefice is null then
+      v_tx := v_taux_gls;
+      b := jsonb_build_object('cmd_id', r.cmd_id, 'client', (select client from public.commandes where id = r.cmd_id), 'vente_ttc', r.vente_ttc, 'vente_ht', r.vente_ht,
+             'cout_ht', r.cout_ht, 'cout_inconnu', r.cout_inconnu, 'colis', r.colis, 'gls_ht', case when v_colis_ht is not null then round(r.colis * v_colis_ht, 2) end,
+             'fige', true, 'taux_courant', true, 'transporteur', 'GLS');
+      if v_tx is null then b := b || jsonb_build_object('benefice', null, 'etat', 'reglage_manquant');
+      elsif v_colis_ht is null then b := b || jsonb_build_object('benefice', null, 'etat', 'reglage_gls_manquant');
+      else b := b || jsonb_build_object('benefice', round(r.vente_ht * (1 - v_tx / 100) - r.cout_ht - r.colis * v_colis_ht, 2), 'etat', 'complet'); end if;
+    else
+      v_tx := r.taux_pct;
+      b := jsonb_build_object('cmd_id', r.cmd_id, 'client', (select client from public.commandes where id = r.cmd_id), 'vente_ttc', r.vente_ttc, 'vente_ht', r.vente_ht,
+             'cout_ht', r.cout_ht, 'cout_inconnu', r.cout_inconnu, 'colis', r.colis, 'gls_ht', r.gls_ht, 'benefice', r.benefice, 'etat', r.etat, 'fige', true, 'transporteur', 'GLS');
+    end if;
+    b := b || jsonb_build_object('gls', r.nature);
     if r.nature = 'livre' then v_livraisons := v_livraisons + 1; end if;
     if b ->> 'benefice' is not null then
       b := b || jsonb_build_object('benefice', v_signe * (b ->> 'benefice')::numeric);
       v_total := v_total + (b ->> 'benefice')::numeric; v_n := v_n + 1;
       v_ventes := v_ventes + v_signe * (b ->> 'vente_ht')::numeric; v_couts := v_couts + v_signe * ((b ->> 'cout_ht')::numeric + coalesce((b ->> 'gls_ht')::numeric, 0));
-      v_charges := v_charges + v_signe * round((b ->> 'vente_ht')::numeric * v_taux_gls / 100, 2);
+      v_charges := v_charges + v_signe * round((b ->> 'vente_ht')::numeric * v_tx / 100, 2);
     end if;
     if b ->> 'etat' in ('incomplet', 'reglage_manquant', 'reglage_gls_manquant') then v_inc := v_inc + 1; end if;
     v_gls := v_gls || jsonb_build_array(b);

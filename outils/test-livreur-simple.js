@@ -198,11 +198,20 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   test('tournée non validée, 100 € à remettre → « il me doit 100 € »', JSON.stringify(p.encVerdictLivreur('Ranou', [X({ especes: 130, depEspLv: 30, aRemettre: 100 })]).verdict) === JSON.stringify({ type: 'il_doit', montant: 100 }));
   test('dépenses plus élevées que les espèces → « je lui dois 20 € »', JSON.stringify(p.encVerdictLivreur('Ranou', [X({ point: { aRembourser: 20 } })]).verdict) === JSON.stringify({ type: 'je_dois', montant: 20 }));
   test('remise validée avec 10 € de moins → « il manque 10 € » (rouge)', JSON.stringify(p.encVerdictLivreur('Ranou', [X({ aRemettre: 100, remiseInfo: { attendu: 100, remis: 90 } })]).verdict) === JSON.stringify({ type: 'il_manque', montant: 10 }));
+  // (PR 34, a) remboursement enregistré : la dette ne réapparaît pas
+  test('remboursement enregistré (−40 attendus, −40 remis) : « réglé », plus de bouton', (() => { const v = p.encVerdictLivreur('Ranou', [X({ point: { aRembourser: 40 }, remiseInfo: { attendu: -40, remis: -40 } })]); return v.verdict.type === 'regle' && v.aValider.length === 0; })());
+  // (PR 34, f) deux tournées : montant et bouton PAR tournée, un manque ne masque pas ce qui reste dû
+  const v2 = p.encVerdictLivreur('Ranou', [X({ caisseKey: 't_T1', t: { id: 'T1' }, aRemettre: 100, remiseInfo: { attendu: 100, remis: 90 } }), X({ caisseKey: 't_T2', t: { id: 'T2' }, aRemettre: 100 })]);
+  const h2 = p.encSimpleHtmlDe({ ok: true, benefice: 1, livraisons: 1 }, [v2], '2026-12-03');
+  test('deux tournées : « il manque 10 € » ET « il me doit 100 € », bouton seulement sur la tournée non validée (T2)',
+    /il manque 10/.test(h2) && /il me doit 100/.test(h2) && /Tournée T1/.test(h2) && /Tournée T2/.test(h2) && /validerRemiseCaisse\('t_T2'\)/.test(h2) && !/validerRemiseCaisse\('t_T1'/.test(h2), h2);
+  const h3 = p.encSimpleHtmlDe({ ok: true }, [p.encVerdictLivreur('Ranou', [X({ point: { aRembourser: 20 } })])], '2026-12-03');
+  test('« C\'est réglé (je l\'ai remboursé) » enregistre un remboursement (mode « remboursement »)', /validerRemiseCaisse\('t_T1', 'remboursement'\)/.test(h3), h3);
   test('remise validée exacte → « réglé », plus de bouton', (() => { const v = p.encVerdictLivreur('Ranou', [X({ aRemettre: 100, remiseInfo: { attendu: 100, remis: 100 } })]); return v.verdict.type === 'regle' && v.aValider.length === 0; })());
   const bl = p.encVerdictLivreur('Ranou', [X({ especes: 300, cb: 200, virement: 50, depEspLv: 40, aRemettre: 260, depEspDetail: [{ id: 'auto-1', cat: 'Achat fournisseur', montant: 40 }] })]);
   const hE = p.encSimpleHtmlDe({ ok: true, benefice: 812.5, charges_ht: 95, livraisons: 7, gls_en_route: { nombre: 2, vente_ttc: 900 } }, [bl], '2026-12-03');
   test('page simple : bénéfice net en grand, charges déduites, livraisons, bloc « Ranou : il me doit 260 € », lignes Espèces / CB / Virement / Achats, bouton « J\'ai reçu l\'argent »',
-    /Bénéfice net/.test(hE) && /812,50/.test(hE) && /charges déduites : 95/.test(hE) && /7 livraisons/.test(hE) && /Ranou : il me doit 260/.test(hE)
+    /Bénéfice net/.test(hE) && /812,50/.test(hE) && /charges déduites : 95/.test(hE) && /7 livraisons/.test(hE) && /Ranou : <span[^>]*>il me doit 260/.test(hE)
     && /Espèces/.test(hE) && /CB/.test(hE) && /Virement à vérifier/.test(hE) && /Achats fournisseurs/.test(hE) && /validerRemiseCaisse\('t_T1'\)/.test(hE) && /En route GLS : 2 colis/.test(hE), hE);
 
   console.log('\n9. LIBELLÉS DE VENTE → FICHE (écran administrateur, 045)');
@@ -218,6 +227,13 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   await bac.dropAliasRelier(0);
   const envA = bac._envois.find((x) => rpcVers(x) === 'liv_alias_enregistrer');
   test('« Relier » : une seule demande à la base (liv_alias_enregistrer : libellé, fiche)', envA && envA.body.p_libelle === 'Matelas fictif TikTok' && envA.body.p_produit_id === 'p-m', bac._envois);
+
+  console.log('\n10. PR 34 : réglages GLS dans l\'écran, identifiant de commande intact');
+  test('réglages GLS (taux de charges GLS, coût par colis) affichés, enregistrés et relus par l\'écran d\'administration',
+    /\['benefice_taux_charges_gls_pct', 'Taux de charges/.test(html) && /\['gls_cout_colis_ht', 'Coût GLS HT par colis/.test(html)
+    && /'benefice_taux_charges_gls_pct', 'gls_cout_colis_ht'\], tout = true;/.test(html) && /benefice_taux_charges_gls_pct,gls_cout_colis_ht\)\)/.test(html));
+  const hG = p.dropBeneficeHtmlDe({ ok: true, benefice: 10, commandes_comptees: 1, commandes: [], gls: [{ cmd_id: '#G1', gls: 'retour', vente_ht: 1, cout_ht: 1, benefice: -5, etat: 'complet' }], province_non_calculee: [] });
+  test('détail du bénéfice : ouvrirCmd reçoit l\'identifiant EXACT (« (GLS, retour) » affiché à part)', /ouvrirCmd\('#G1'\)/.test(hG) && /\(GLS, retour\)/.test(hG), hG);
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
   bac.dropPageInit = async () => {};
   await bac.dropParDefaut('p-m', 5);

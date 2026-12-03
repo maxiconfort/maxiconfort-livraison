@@ -116,7 +116,14 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && (await q('livreur', 'select * from public.produits_alias')).length === 0
     && /row-level security|violates/.test((await echec('collab', "insert into public.produits_alias (libelle, libelle_norm, produit_id) values ('x', 'x', 'pm2')")) || ''));
   rA = await rpc('admin', 'public.liv_alias_enregistrer($1, $2, $3)', ['Matelas fictif LBC 160x200', 'pm2', 'lbc']);
-  test('administrateur : libellé enregistré (sans SQL, par la fonction de l\'écran), journalisé', rA.ok && (await nb("public.drop_journal where action = 'alias_enregistre'")) === 1);
+  test('administrateur : libellé enregistré (sans SQL, par la fonction de l\'écran), journalisé', rA.ok && (await nb("public.drop_journal where action = 'alias_insert'")) === 1);
+  // (PR 34, h) écriture et suppression DIRECTES par l'administrateur : journalisées aussi
+  const idAl = (await un(P, "select id from public.produits_alias where libelle = 'Matelas fictif LBC 160x200'")).id;
+  await q('admin', "update public.produits_alias set source = 'site' where id = $1", [idAl]);
+  await q('admin', "insert into public.produits_alias (libelle, libelle_norm, produit_id) values ('Libellé fictif à retirer', 'x', 'pm2')");
+  await q('admin', "delete from public.produits_alias where libelle = 'Libellé fictif à retirer'");
+  test('écriture et suppression DIRECTES d\'un libellé : journalisées (qui, avant, après)', (await nb("public.drop_journal where action = 'alias_update'")) === 1
+    && (await nb("public.drop_journal where action = 'alias_delete' and details -> 'ancien' ->> 'libelle' = 'Libellé fictif à retirer'")) === 1);
   test('rapprochement : libellé connu (autre casse, tirets, ×) → la fiche, dès le premier coup', (await un(P,
     `select produit_id from interne.l041_decomposer('[{"produit":"MATELAS fictif - lbc 160×200","qte":1}]'::jsonb, null, '1'::jsonb)`)).produit_id === 'pm2');
   await cmd('#S3', [{ produit: 'Matelas fictif TikTok', qte: 1 }], 480);
@@ -173,6 +180,29 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && Math.abs(B.benefice - (total1 - 321)) < 0.005, B.gls);
   test('bénéfice refusé hors administrateur', (await rpc('livreur', 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis');
   test('commande GLS déjà livrée AVANT la 045 (aucun événement) : jamais comptée', !(B.gls || []).some((x) => x.cmd_id === '#OLDGLS'));
+
+  console.log('\n5. PR 34 : valeurs FIGÉES à la livraison GLS, litige ROUVERT après clôture');
+  await cmd('#G3', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G3'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const g3a = (B.gls || []).find((x) => x.cmd_id === '#G3' && x.gls === 'livre');
+  test('#G3 : 480 ÷ 1,2 × 0,95 − 100 − 12 = 268 (figé à la livraison)', g3a && g3a.benefice === 268 && g3a.fige === true, g3a);
+  await q(P, "update public.parametres set valeur = '50' where cle = 'gls_cout_colis_ht'");
+  await q(P, "update public.produits_revient set prix_revient_ht = 300 where produit_id = 'pm2'");
+  await q(P, "update public.commandes set prix = 1 where id = '#G3'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const g3b = (B.gls || []).find((x) => x.cmd_id === '#G3' && x.gls === 'livre');
+  test('prix, coût et coût par colis changés APRÈS la livraison : bénéfice du jour INCHANGÉ (268)', g3b && g3b.benefice === 268, g3b);
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#G3'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('retour : retiré avec les valeurs FIGÉES de sa livraison (−268), pas les valeurs actuelles', (B.gls || []).some((x) => x.cmd_id === '#G3' && x.gls === 'retour' && x.benefice === -268), B.gls);
+  await cmd('#G5', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set litige_statut = 'ouvert' where id = '#G5'");
+  await q(P, "update public.commandes set litige_statut = 'clos' where id = '#G5'");
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G5'");
+  await q(P, "update public.commandes set litige_statut = 'ouvert' where id = '#G5'");
+  test('litige ROUVERT après clôture, après la livraison : retiré du bénéfice (événement « retour »)',
+    (await nb("public.gls_benefice_evenements where cmd_id = '#G5' and nature = 'retour'")) === 1, await q(P, "select nature from public.gls_benefice_evenements where cmd_id = '#G5'"));
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);

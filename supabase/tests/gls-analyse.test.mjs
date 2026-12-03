@@ -147,3 +147,19 @@ test('remise à GLS directement au dépôt de destination (Metz) puis livré →
     ev('2026-09-15T11:08:00+02:00', 'DELIVERED', 'The parcel has been delivered.', 'FR0057', 'Metz FR0057')];
   assert.equal(analyserColis('00TEST18', colis('57280', H)).etat, 'livre');
 });
+
+// 03/12/2026 (045) : surveillance après livraison — un retour est constaté, jamais le statut ni un message
+import { doitSurveillerApresLivraison, majApresLivraison } from '../functions/_shared/gls-analyse.ts';
+test('après livraison : surveillée 30 jours, seulement livrée et suivi « livre »', () => {
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-12-01' }, '2026-12-03'), true);
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-10-01' }, '2026-12-03'), false);
+  assert.equal(doitSurveillerApresLivraison({ statut: 'en-route', gls_livraison_etat: 'transit', date_livraison: '2026-12-01' }, '2026-12-03'), false);
+  assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'retour', date_livraison: '2026-12-01' }, '2026-12-03'), false);
+});
+test('après livraison : seul un RETOUR est écrit (état du suivi), jamais le statut', () => {
+  const m = majApresLivraison('livre', { etat: 'retour', detail: 'colis retourné' }, '2026-12-03T10:00:00Z');
+  assert.deepEqual(m, { gls_livraison_etat: 'retour', gls_livraison_detail: 'colis retourné', gls_livraison_verif_at: '2026-12-03T10:00:00Z' });
+  assert.equal('statut' in m, false);
+  assert.equal(majApresLivraison('livre', { etat: 'livre' }, 'x'), null);
+  assert.equal(majApresLivraison('livre', { etat: 'transit' }, 'x'), null);
+});

@@ -48,6 +48,7 @@ import { envoyerSMSOVH } from '../_shared/ovh-sms.ts';
 import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
 import {
   analyserColis, analyserCommande, colisErreur, numerosColis, historiqueDe,
+  doitSurveillerApresLivraison, majApresLivraison, JOURS_SURVEILLANCE_RETOUR,
   type AnalyseColis, type AnalyseCommande,
 } from '../_shared/gls-analyse.ts';
 import { doitEnvoyerExpedition, PREUVE_PRISE_EN_CHARGE } from '../_shared/sms-garde.ts';
@@ -516,6 +517,27 @@ Deno.serve(async (req: Request) => {
       status: `${analyse.etat} (${analyse.nbLivres}/${analyse.nbColis} livré${analyse.nbLivres > 1 ? 's' : ''}${analyse.nbErreurs > 0 ? ', ' + analyse.nbErreurs + ' err' : ''})`,
     });
   }
+
+  // ── 03/12/2026 (045) : commandes GLS DÉJÀ livrées depuis moins de JOURS_SURVEILLANCE_RETOUR jours : un RETOUR après livraison est
+  // constaté (gls_livraison_etat = 'retour' seulement : le statut « livré » reste, aucun SMS, aucune alerte au client)
+  try {
+    const depuis = new Date(Date.now() - JOURS_SURVEILLANCE_RETOUR * 86400000).toISOString().slice(0, 10);
+    const { data: livrees } = await sb.from('commandes')
+      .select('id, statut, tracking_transporteur, date_livraison, gls_livraison_etat')
+      .eq('transporteur', 'GLS').eq('statut', 'livré').eq('gls_livraison_etat', 'livre')
+      .gte('date_livraison', depuis).not('tracking_transporteur', 'is', null);
+    const aujourdHui = jourParis();
+    for (const cmd of (livrees || [])) {
+      if (!doitSurveillerApresLivraison(cmd, aujourdHui) || !numerosColis(cmd.tracking_transporteur).length) continue;
+      const { analyse } = await suivreCommande(cmd.tracking_transporteur, opts);
+      const maj = majApresLivraison(cmd.gls_livraison_etat, analyse, new Date().toISOString());
+      if (!maj) continue;
+      summary.cmds_retour_apres_livraison = (summary.cmds_retour_apres_livraison || 0) + 1;
+      if (dryRun) { summary.details.push({ cmdId: cmd.id, status: 'would_mark_retour_apres_livraison' }); continue; }
+      const { error: errR } = await sb.from('commandes').update(maj).eq('id', cmd.id).eq('statut', 'livré');
+      summary.details.push({ cmdId: cmd.id, status: errR ? 'retour_apres_livraison_echec' : 'retour_apres_livraison', error: errR?.message });
+    }
+  } catch (e: any) { summary.details.push({ status: 'surveillance_apres_livraison_echec', error: e?.message || String(e) }); }
 
   summary.duration_ms = Date.now() - startTime;
 

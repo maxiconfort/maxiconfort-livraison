@@ -310,3 +310,21 @@ export function exclusionSansScan(note: string | null | undefined): null | 'tout
   }
   return trouve ? ids : null;
 }
+
+// 03/12/2026 (migration 045, bénéfice GLS) : SURVEILLANCE APRÈS LIVRAISON. Une commande GLS déjà « livré » (suivi confirmé) est
+// encore relue pendant JOURS_SURVEILLANCE_RETOUR jours après sa livraison, pour constater un RETOUR (colis repris par GLS) : seul
+// l'état du suivi change (gls_livraison_etat = 'retour', le déclencheur de la 045 retire alors la vente du bénéfice du jour) —
+// jamais le statut de la commande, jamais de message au client.
+export const JOURS_SURVEILLANCE_RETOUR = 30;
+export function doitSurveillerApresLivraison(cmd: any, aujourdHui: string, jours = JOURS_SURVEILLANCE_RETOUR): boolean {
+  if (!cmd || cmd.statut !== 'livré' || cmd.gls_livraison_etat !== 'livre') return false;
+  const d = String(cmd.date_livraison || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !/^\d{4}-\d{2}-\d{2}$/.test(aujourdHui)) return false;
+  const ecart = (Date.parse(aujourdHui + 'T12:00:00Z') - Date.parse(d + 'T12:00:00Z')) / 86400000;
+  return ecart >= 0 && ecart <= jours;
+}
+// mise à jour à écrire pour une commande déjà livrée : SEULEMENT un retour constaté (sinon rien, aucune écriture)
+export function majApresLivraison(etatActuel: string | null | undefined, analyse: { etat: string; detail?: string | null }, maintenantIso: string): any | null {
+  if (etatActuel !== 'livre' || !analyse || analyse.etat !== 'retour') return null;
+  return { gls_livraison_etat: 'retour', gls_livraison_detail: analyse.detail ?? null, gls_livraison_verif_at: maintenantIso };
+}
