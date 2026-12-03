@@ -310,6 +310,23 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('régularisation EXPLICITE, journalisée ; coût de la pièce déjà connue GARDÉ (300, pas 999) + pièce complétée (10) = 310', rg.ok
     && Number(e12.cout_ht) === 310 && e12.cout_inconnu === 0 && (await nb("public.drop_journal where action = 'gls_regularisation'")) >= 1, { rg, e12 });
 
+  console.log('\n10. PR 34 (7e avis) : régularisation depuis les lignes FIGÉES ; réglage manquant chez nos livreurs compté');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz13', 'Article fictif sans coût 13', 'Accessoire', 60, 0)");
+  await cmd('#G13', [{ produitId: 'pm2', qte: 1 }, { produitId: 'pz13', qte: 1 }], 720, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G13'");   // pm2 figé à 999
+  await q('admin', "update public.commandes set lignes = $1::jsonb where id = '#G13'", [JSON.stringify([{ produitId: 'ps2', qte: 1 }])]);   // commande MODIFIÉE ensuite
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz13', 10, 'CUMP')");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const e13 = await un(P, "select cout_ht, cout_inconnu, colis from public.gls_benefice_evenements where cmd_id = '#G13' and nature = 'livre'");
+  test('commande modifiée AVANT la régularisation : coût repris des lignes FIGÉES (999 + 10 = 1 009), jamais de la commande actuelle (30)',
+    Number(e13.cout_ht) === 1009 && e13.cout_inconnu === 0 && e13.colis === 2, e13);
+  await q(P, "update public.parametres set valeur = '' where cle = 'benefice_taux_charges_pct'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const nonComptees = (B.commandes || []).filter((x) => x.benefice === null).length;
+  test('taux de nos livreurs vide : chaque commande non calculée est COMPTÉE et annoncée (jamais « 0 incomplète »)',
+    nonComptees > 0 && B.commandes_incompletes >= nonComptees && (B.commandes || []).some((x) => x.etat === 'reglage_manquant'), { inc: B.commandes_incompletes, nonComptees });
+  await q(P, "update public.parametres set valeur = '10' where cle = 'benefice_taux_charges_pct'");
+
   // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
   const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');
   const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);

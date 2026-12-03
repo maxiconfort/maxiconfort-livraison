@@ -33,7 +33,8 @@
 --   -- interne.l044_dispo » et « create or replace function public.liv_benefice_jour » de la 044 (et leurs « revoke » / « grant ») ;
 --   -- ensuite seulement :
 --   drop function if exists interne.l045_produit_ligne(text, text), interne.l045_colis(jsonb, text, integer), interne.l045_benefice_cmd(text, numeric, numeric),
---     interne.l045_gls_completer(bigint), interne.l045_couts_pieces(text), public.liv_gls_regulariser(text);
+--     interne.l045_gls_completer(bigint), interne.l045_couts_pieces(text), interne.l045_couts_pieces_de(jsonb), interne.l045_lignes(text),
+--     public.liv_gls_regulariser(text);
 --   drop function if exists public.liv_alias_enregistrer(text, text, text), public.liv_libelles_a_relier(), interne.l045_produit_sur(text, text);
 --   drop trigger if exists produits_alias_norm on public.produits_alias;
 --   drop trigger if exists produits_alias_journal on public.produits_alias;
@@ -271,6 +272,8 @@ alter table public.gls_benefice_evenements add column if not exists benefice num
 alter table public.gls_benefice_evenements add column if not exists etat text;
 -- (PR 34, 6e avis, 2) coût de CHAQUE pièce figé à la livraison : [{ produit_id, libelle, cout }] (cout null = inconnu)
 alter table public.gls_benefice_evenements add column if not exists couts_pieces jsonb;
+-- (PR 34, 7e avis, 1) lignes de la commande FIGÉES à la livraison : la régularisation repart d'elles, jamais de la commande actuelle
+alter table public.gls_benefice_evenements add column if not exists lignes_figees jsonb;
 create index if not exists gls_benefice_evenements_jour_idx on public.gls_benefice_evenements (jour);
 alter table public.gls_benefice_evenements enable row level security;
 revoke all on public.gls_benefice_evenements from public, anon, authenticated;
@@ -290,9 +293,10 @@ begin
     v_taux := interne.l041_reglage('benefice_taux_charges_gls_pct'); if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
     v_colis := interne.l041_reglage('gls_cout_colis_ht'); if v_colis is not null and v_colis < 0 then v_colis := null; end if;
     b := interne.l045_benefice_cmd(new.id, v_taux, v_colis);
-    insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat, couts_pieces)
+    insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat, couts_pieces, lignes_figees)
     values (new.id, 'livre', v_jour, (b ->> 'vente_ttc')::numeric, (b ->> 'vente_ht')::numeric, (b ->> 'cout_ht')::numeric, (b ->> 'cout_inconnu')::integer,
-            (b ->> 'colis')::integer, (b ->> 'gls_ht')::numeric, v_taux, v_colis, (b ->> 'benefice')::numeric, b ->> 'etat', interne.l045_couts_pieces(new.id));
+            (b ->> 'colis')::integer, (b ->> 'gls_ht')::numeric, v_taux, v_colis, (b ->> 'benefice')::numeric, b ->> 'etat', interne.l045_couts_pieces(new.id),
+            interne.l045_lignes(new.id));
     -- (PR 34, 3e avis, 5) la MÊME écriture peut aussi ouvrir un litige ou annuler : la règle du retour s'applique ensuite
     select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
     -- (PR 34, 4e avis, b) litige DÉJÀ ouvert (non clos) au moment où la livraison est confirmée : la vente est retirée aussitôt
@@ -338,11 +342,21 @@ end $$;
 revoke all on function interne.l045_colis(jsonb, text, integer) from public, anon, authenticated;
 
 -- coûts par pièce d'une commande GLS (découpage sûr + prix de revient actuel), sans écriture
-create or replace function interne.l045_couts_pieces(p_cmd text) returns jsonb
+create or replace function interne.l045_couts_pieces_de(p_lignes jsonb) returns jsonb
 language sql stable security definer set search_path = public, interne, pg_catalog as $$
   select coalesce(jsonb_agg(jsonb_build_object('produit_id', d.produit_id, 'libelle', d.libelle,
            'cout', (select r.prix_revient_ht from public.produits_revient r where r.produit_id = d.produit_id)) order by d.ligne_idx, d.piece_idx), '[]'::jsonb)
-    from public.commandes c, interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d where c.id = p_cmd $$;
+    from interne.l041_decomposer(p_lignes, null, '1'::jsonb) d $$;
+revoke all on function interne.l045_couts_pieces_de(jsonb) from public, anon, authenticated;
+-- lignes d'une commande sous forme de tableau (commande à une seule ligne « produit / qte » comprise)
+create or replace function interne.l045_lignes(p_cmd text) returns jsonb
+language sql stable security definer set search_path = public, pg_catalog as $$
+  select case when jsonb_typeof(c.lignes) = 'array' and jsonb_array_length(c.lignes) > 0 then c.lignes
+              else jsonb_build_array(jsonb_build_object('produit', c.produit, 'qte', c.qte)) end
+    from public.commandes c where c.id = p_cmd $$;
+revoke all on function interne.l045_lignes(text) from public, anon, authenticated;
+create or replace function interne.l045_couts_pieces(p_cmd text) returns jsonb
+language sql stable security definer set search_path = public, interne, pg_catalog as $$ select interne.l045_couts_pieces_de(interne.l045_lignes(p_cmd)) $$;
 revoke all on function interne.l045_couts_pieces(text) from public, anon, authenticated;
 
 -- bénéfice d'une commande (marge de la 041, achats automatiques corrigés / annulés de la 044) — p_colis_ht NULL = pas de GLS
@@ -394,12 +408,14 @@ begin
   if v_ch is not null and v_ch < 0 then v_ch := null; end if;
   v_vht := e.vente_ht; v_vttc := e.vente_ttc; v_colis := e.colis; v_cout := e.cout_ht; v_inc := coalesce(e.cout_inconnu, 0); v_etat := e.etat;
   if v_vht is null or v_colis is null or v_etat is null or v_inc > 0 then   -- (a) colis inconnu : recalculé (article reconnu entre-temps ?)
-    b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);            -- vente, colis et état d'estimation actuels (taux et colis neutres)
+    b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);            -- état d'estimation ; vente et lignes : celles FIGÉES d'abord
     v_vht := coalesce(v_vht, (b ->> 'vente_ht')::numeric); v_vttc := coalesce(v_vttc, (b ->> 'vente_ttc')::numeric);
-    v_colis := coalesce(v_colis, (b ->> 'colis')::integer);
+    -- (PR 34, 7e avis, 1) colis inconnus recomptés sur les LIGNES FIGÉES à la livraison (libellé relié depuis compris)
+    v_colis := coalesce(v_colis, case when e.lignes_figees is not null then interne.l045_colis(e.lignes_figees, null, null) else (b ->> 'colis')::integer end);
     if v_inc > 0 or v_cout is null then
-      -- (PR 34, 6e avis, 2) PIÈCE PAR PIÈCE : un coût déjà figé est GARDÉ ; seuls les coûts inconnus prennent la valeur actuelle
-      v_pieces := interne.l045_couts_pieces(e.cmd_id); v_fig := coalesce(e.couts_pieces, '[]'::jsonb); v_neuves := '[]'::jsonb;
+      -- (PR 34, 6e et 7e avis) PIÈCE PAR PIÈCE, à partir des LIGNES FIGÉES à la livraison (jamais la commande actuelle) : un coût
+      -- déjà figé est GARDÉ ; seuls les coûts inconnus prennent la valeur actuelle
+      v_pieces := case when e.lignes_figees is not null then interne.l045_couts_pieces_de(e.lignes_figees) else interne.l045_couts_pieces(e.cmd_id) end; v_fig := coalesce(e.couts_pieces, '[]'::jsonb); v_neuves := '[]'::jsonb;
       v_cout := 0; v_inc := 0;
       for v_p in select x.value from jsonb_array_elements(v_pieces) x loop
         v_k := (select min(o - 1) from jsonb_array_elements(v_fig) with ordinality as y(value, o)
@@ -488,7 +504,7 @@ begin
       v_ventes := v_ventes + (b ->> 'vente_ht')::numeric; v_couts := v_couts + (b ->> 'cout_ht')::numeric;
       v_charges := v_charges + round((b ->> 'vente_ht')::numeric * v_taux / 100, 2);
     end if;
-    if b ->> 'etat' = 'incomplet' then v_inc := v_inc + 1; end if;
+    if b ->> 'etat' in ('incomplet', 'reglage_manquant') then v_inc := v_inc + 1; end if;   -- (PR 34, 7e avis, 2) réglage manquant compté
     v_cmds := v_cmds || jsonb_build_array(b);
   end loop;
   -- GLS : livraison confirmée par le suivi ce jour-là (+), retour / litige appris ce jour-là (−) ; LECTURE SEULE (les valeurs
