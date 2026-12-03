@@ -49,10 +49,12 @@ function nouveauBac(role) {
   vm.runInContext('var MODES_PAIE = ' + JSON.stringify([{ id: 'LeBonCoin', cat: 'prepaye' }, { id: 'Déjà payé', cat: 'prepaye' }, { id: 'Espèces', cat: 'livreur' }]) + ';', bac);
   for (const f of ['function _sigPaieBtns(actif)', 'function sigTogglePaie(encaisse)', 'function sigDejaPaye()', 'function sigSelectMode(mode)', 'function sigCodChoisir(ch)', 'function paiSigPreparer(cmdSig, banner)', 'function validerSig()',
     'function setLvSt(tid, idx, st, _annOk)', 'function getMontantEspecesCmd(c)', 'function getMontantCBCmd(c)', 'function getCmdsLivresParTournee(t)',
-    'function rtOutilsPage()', 'function rtDepensesEspecesTournee(t, liste)', 'function lvClotureHtml(t)', 'function lvCloturerTournee(tid)',
+    'function rtOutilsPage()', 'function rtDepensesEspecesTournee(t, liste)', 'function lvClotureHtml(t)', 'function lvCloturerTournee(tid, _relu)',
     'function lvReporter(tid, idx, statut)', 'function lvFermerReport()', 'function lvValiderReport()', 'function lvAbsent(tid, idx)',
     // v7.5.130 : dépenses du livreur
     'function ouvrirDepenseLivreur(cible)', 'function depLvSelectMode(mode)', 'async function validerDepenseLivreur()', 'function rtLignesDepenses(r)', 'function rtEchapper(s)', 'function renderLivreurCaisse(t)',
+    // v7.5.212 : dépenses automatiques (livreur simplifié, migration 044)
+    'function rtDepenseAuto(d)', 'function rtDepenseAchat(d)', 'function rtAchatsMixtes(liste)', 'function rtDepenseAutoRedirigee(d, action)',
     // v7.5.135 : contrôles des dépenses (tournée clôturée, point de caisse validé, journal)
     'function rtRemiseValideeTournee(t)', 'function depLvTourneeVisee(cible)', 'function depLvControle(t)', 'function depLvAuteur()', 'function depLvQuand()',
     // v7.5.171 : verrou du point de caisse validé (tous les chemins des dépenses)
@@ -740,6 +742,50 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     bac.ouvrirDepenseLivreur();
     test('après la clôture explicite : dépense refusée au livreur (« Tournée clôturée »)', /Tournée clôturée/.test(bac._toasts.pop()[0]));
   }
+  // v7.5.212 (relecture sur 1f67490, point 5) : la dépense d'un achat automatique n'existe que dans la base → relue AVANT la clôture
+  { const { bac, tourneesSauvees } = nouveauBac();
+    bac.commandes = [LBC({ id: '#K9', statut: 'livré', stpaie: 'Payé', montantEnc: 180 })];
+    bac.tournees = [{ id: 'T-K9', livreur: 'RANOU', date: '2026-11-25', statut: 'en cours', stops: [{ cmdId: '#K9', client: 'A', statut: 'livré' }] }];
+    let relu = 0;
+    bac.sbLoadDepenses = async () => { relu++; return !!bac.depenses.push({ id: 'auto-9', date: '2026-11-25', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', comment: '[AUTO] fictif', tourneeId: 'T-K9' }); };
+    bac._confirm = true; bac.lvCloturerTournee('T-K9');
+    for (let k = 0; k < 10; k++) await new Promise((res) => setImmediate(res));
+    const dernier = (bac._toasts[bac._toasts.length - 1] || [''])[0];
+    test('clôture : dépenses relues dans la base AVANT le calcul (achat automatique compté) → « espèces à remettre : 130 € »', relu === 1 && tourneesSauvees.length === 1 && /130/.test(dernier), { relu, dernier });
+  }
+  { const { bac, tourneesSauvees } = nouveauBac();
+    bac.commandes = [LBC({ id: '#K8', statut: 'livré', stpaie: 'Payé', montantEnc: 180 })];
+    bac.tournees = [{ id: 'T-K8', livreur: 'RANOU', date: '2026-11-25', statut: 'en cours', stops: [{ cmdId: '#K8', client: 'A', statut: 'livré' }] }];
+    bac.sbLoadDepenses = async () => false;   // lecture en échec (pas de réseau)
+    bac._confirm = true; bac.lvCloturerTournee('T-K8');
+    for (let k = 0; k < 10; k++) await new Promise((res) => setImmediate(res));
+    const dern = (bac._toasts[bac._toasts.length - 1] || [''])[0];
+    test('clôture SANS relecture des dépenses (pas de réseau) : possible, montant annoncé « NON CONFIRMÉ » (message et bloc)', tourneesSauvees.length === 1
+      && /NON CONFIRMÉ/.test(dern) && /NON CONFIRMÉ/.test(bac.lvClotureHtml(bac.tournees[0])), { dern });
+  }
+  // (10e retour, point 3) clôture pendant qu'un « livré » de la tournée est encore en file : montant « NON CONFIRMÉ »
+  { const { bac, tourneesSauvees } = nouveauBac();
+    bac.commandes = [LBC({ id: '#K7', statut: 'livré', stpaie: 'Payé', montantEnc: 180 })];
+    bac.tournees = [{ id: 'T-K7', livreur: 'RANOU', date: '2026-11-25', statut: 'en cours', stops: [{ cmdId: '#K7', client: 'A', statut: 'livré' }] }];
+    bac.offlineQueue = [{ type: 'commande', data: { id: '#K7', statut: 'livré' } }];
+    bac.sbLoadDepenses = async () => true;   // lecture réussie… mais le « livré » n'est pas encore enregistré
+    bac._confirm = true; bac.lvCloturerTournee('T-K7');
+    for (let k = 0; k < 10; k++) await new Promise((res) => setImmediate(res));
+    const dern = (bac._toasts[bac._toasts.length - 1] || [''])[0];
+    test('clôture avec un « livré » de la tournée encore en file : possible, montant « NON CONFIRMÉ » (enregistrement en cours)', tourneesSauvees.length === 1
+      && /NON CONFIRMÉ/.test(dern) && /en cours d.enregistrement/.test(dern), { dern });
+  }
+  { const { bac } = nouveauBac('admin');
+    const appels = []; bac.dropAchatAutoCorriger = (id) => appels.push(['corriger', id]); bac.dropAchatAutoAnnuler = (id) => appels.push(['annuler', id]);
+    bac.depenses = [{ id: 'auto-12', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', tourneeId: 'T-Q' }];
+    test('dépense automatique : correction et suppression ordinaires redirigées vers l’ACHAT (administrateur)',
+      bac.rtDepenseAutoRedirigee(bac.depenses[0], 'corriger') === true && bac.rtDepenseAutoRedirigee(bac.depenses[0], 'annuler') === true
+      && JSON.stringify(appels) === JSON.stringify([['corriger', 12], ['annuler', 12]]) && bac.rtDepenseAutoRedirigee({ id: 'x1' }, 'corriger') === false, appels);
+    const { bac: bl } = nouveauBac('livreur');
+    bl.depenses = [{ id: 'auto-12', cat: 'Achat fournisseur', montant: 50, livreur: 'RANOU', modePaie: 'Espèces', tourneeId: 'T-Q' }];
+    bl.ouvrirDepenseLivreur({ tid: 'T-Q', depId: 'auto-12' });
+    test('livreur : la dépense automatique ne s’ouvre pas en correction (refus clair)', /seul le bureau/.test((bl._toasts.pop() || [''])[0]));
+  }
   { const sig = extraireFonction('function validerSig()'), st = extraireFonction('function setLvSt(tid, idx, st, _annOk)'), modif = extraireFonction('function sauvegarderModif()');
     test('code : validerSig et setLvSt ne clôturent plus la tournée d\'office', !/statut\s*=\s*'terminée'/.test(sig) && !/statut\s*=\s*'terminée'/.test(st) && /rtStatutApresArret\(t\)/.test(sig) && /rtStatutApresArret\(t\)/.test(st));
     test('code : une modification de la tournée par le bureau ne la clôture plus d\'office', /if \(rtLivraisonsTerminees\(t\)\) t\.statut = \(t\.statut === 'terminée'\) \? 'terminée' : 'en cours';/.test(modif));
@@ -844,6 +890,10 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', tel: '', 
     bac.fetch = async () => ({ ok: false, status: 503, text: async () => 'Service Unavailable' });
     await bac.sbSaveDepense({ id: 'dq2', tourneeId: 'T-V', montant: 3, modePaie: 'Espèces' });
     test('coupure ou panne (503) : toujours remise dans la file de réessai', file === 1);
+    // v7.5.212 (relecture sur 39a0b84, point 4) : dépense AUTOMATIQUE refusée par la base hors de ses fonctions
+    bac.fetch = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ code: 'P0001', message: 'DEPENSE_AUTOMATIQUE : dépense créée par un achat automatique' }) });
+    const ra = await bac.sbSaveDepense({ id: 'auto-5', tourneeId: 'T-V', montant: 3, modePaie: 'Espèces' });
+    test('file hors ligne : refus « dépense automatique » = définitif (jamais remis en file), message clair', ra && ra.refuse === true && file === 1 && /seul le bureau/.test((bac._toasts.pop() || [])[0]), ra);
   }
   // ══════════ 10. Revue Codex PR 24 sur 26dcf5b (v7.5.179) ══════════
   console.log('\n10. REVUE CODEX SUR 26dcf5b : copie de la dépense avant modification (P2), contrôle doux du verrou, dépense sans tournée en base');

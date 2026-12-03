@@ -1,0 +1,192 @@
+// Banc de test de l'APPLI pour le livreur simplifié (v7.5.212, migration 044, 03/12/2026).
+// Usage : node outils/test-livreur-simple.js
+// Il EXTRAIT le vrai code de maxiconfort-v7.html (bloc DROP-DEBUT … DROP-FIN, file d'attente hors ligne, fonctions des
+// dépenses de tournée) et l'exécute dans un bac à sable : aucune connexion, `fetch` remplacé par un faux qui note ce qui serait
+// envoyé. VALEURS FICTIVES (dépôt public). La base elle-même (044) est testée par outils/test-044-pglite.js.
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const racine = path.join(__dirname, '..');
+const html = fs.readFileSync(path.join(racine, 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+function extraireBloc(debut, fin) { const i = html.indexOf(debut), j = html.indexOf(fin, i + 1); if (i < 0 || j < 0) throw new Error('bloc introuvable : ' + debut); return html.slice(i, j); }
+function extraireFonction(signature) {
+  const i = html.indexOf(signature); if (i < 0) throw new Error('fonction introuvable : ' + signature);
+  let k = html.indexOf('{', i), n = 0, dansChaine = null, ech = false;
+  for (let p = k; p < html.length; p++) { const ch = html[p];
+    if (dansChaine) { if (ech) ech = false; else if (ch === '\\') ech = true; else if (ch === dansChaine) dansChaine = null; continue; }
+    if (ch === '/' && html[p + 1] === '/') { p = html.indexOf('\n', p); continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { dansChaine = ch; continue; }
+    if (ch === '{') n++; else if (ch === '}') { n--; if (n === 0) return html.slice(i, p + 1); } }
+  throw new Error('accolade non refermée : ' + signature);
+}
+let ok = 0, ko = 0;
+const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK    ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (det !== undefined ? ' — ' + JSON.stringify(det).slice(0, 300) : '')); } };
+const attendre = async (n) => { for (let k = 0; k < (n || 6); k++) await new Promise((r) => setImmediate(r)); };
+
+const CODE = [extraireFonction('function paiEur(n)'), extraireBloc('var offlineQueue = [];', '// v7.5.68 : échec'),
+  extraireBloc('// v7.5.191 : un seul rejeu à la fois', '// Détecter retour en ligne'), extraireBloc('// DROP-DEBUT', '// DROP-FIN'),
+  extraireFonction('function rtDepenseAuto(d)'), extraireFonction('function rtDepenseAchat(d)'), extraireFonction('function rtAchatsMixtes(liste)')].join('\n');
+
+function fauxElement(id) { return { id, value: '', style: {}, dataset: {}, innerHTML: '', textContent: '', disabled: false, remove() {}, appendChild() {}, parentNode: null }; }
+function nouveauBac({ role = 'livreur', reponse = () => ({ status: 200, json: { ok: true } }), stock = {} } = {}) {
+  const els = {}, stockage = Object.assign({}, stock);
+  const bac = {
+    console: { log() {}, warn() {}, error() {} }, Math, Date, JSON, String, Array, Object, Number, parseInt, parseFloat, isNaN, Promise, encodeURIComponent, URL,
+    setTimeout: () => 0, clearTimeout() {}, navigator: { onLine: true },
+    SUPABASE_URL: 'https://exemple.invalid', SUPABASE_KEY: 'cle-de-test', role, livNom: 'LIVREUR-TEST',
+    localStorage: { getItem: (k) => (k in stockage ? stockage[k] : null), setItem: (k, v) => { stockage[k] = String(v); }, removeItem: (k) => { delete stockage[k]; } },
+    document: { getElementById: (id) => (els[id] = els[id] || fauxElement(id)), createElement: (t) => fauxElement(t), querySelectorAll: () => [], querySelector: () => null, body: { appendChild() {} } },
+    toast() {}, notifAjout() {}, confirm: () => true, _envois: [],
+    fetch: async (url, opt = {}) => {
+      const env = { url, method: opt.method || 'GET', body: opt.body && typeof opt.body === 'string' ? JSON.parse(opt.body) : null };
+      bac._envois.push(env);
+      const r = reponse(url, opt, env);
+      if (r === 'reseau') throw new Error('Failed to fetch');
+      return { ok: r.status >= 200 && r.status < 300, status: r.status, text: async () => (r.json === undefined ? '' : JSON.stringify(r.json)), json: async () => r.json };
+    },
+    commandes: [], tournees: [], depenses: [], chargements: {}, currentLvTourneeId: null, currentCmdId: null,
+    sbSaveCommande: async () => ({ ok: true }), sbSaveTournee: async () => {}, sbSaveDepense: async () => {},
+    renderLivreur() { bac._rendus++; }, _rendus: 0, sasGenererListe() {}, sasMettreAJourCompteur() {},
+    findCmdForStop(s) { return bac.commandes.find((c) => c.id === s.cmdId) || null; },
+    prompt: () => null, dropFicheCommande() {}, livEstLivre: (st) => st === 'livré' || st === 'livre',
+  };
+  vm.createContext(bac);
+  vm.runInContext(CODE, bac);
+  return { bac, els, stockage };
+}
+const CMD = (id, champs) => Object.assign({ id, client: 'Client fictif', livreur: 'LIVREUR-TEST', transporteur: 'RANOU', statut: 'en-route' }, champs || {});
+const PIECE = (id) => ({ id, cmd_id: '#D1', ligne_idx: 0, piece_idx: 0, produit_id: 'p-m', libelle: 'Matelas fictif', provenance: null, livraison: null, fournisseurs: [], camion: [] });
+const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
+
+(async () => {
+  console.log('\n1. RÈGLE PURE : la base traite-t-elle seule la commande ?');
+  const { bac: p } = nouveauBac();
+  test('interrupteur éteint : jamais', p.dropAutoPourDe(false, 'livreur', CMD('#X')) === false);
+  test('allumé : commande de nos livreurs (livreur attribué) → oui, pour le livreur et l\'administrateur',
+    p.dropAutoPourDe(true, 'livreur', CMD('#X')) === true && p.dropAutoPourDe(true, 'admin', CMD('#X')) === true);
+  test('allumé : collaboratrice → non (la base ne l\'automatise pas)', p.dropAutoPourDe(true, 'collab', CMD('#X')) === false);
+  test('allumé : commande GLS ou sans livreur → non (non concernée, règle d\'avant)',
+    p.dropAutoPourDe(true, 'livreur', CMD('#X', { transporteur: 'GLS' })) === false && p.dropAutoPourDe(true, 'livreur', CMD('#X', { livreur: '' })) === false);
+
+  console.log('\n2. INTERRUPTEUR ALLUMÉ : plus rien à déclarer, « Livré » jamais bloqué par l\'appli');
+  const piecesNonDeclarees = JSON.stringify({ '#D1': { pieces: [PIECE(1)], at: Date.now() } });
+  const allume = (url) => (/liv_auto_actif/.test(url) ? { status: 200, json: true } : { status: 200, json: { ok: true } });
+  let { bac, stockage } = nouveauBac({ reponse: allume, stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } });
+  await bac.dropAutoVerifier(true);
+  bac.commandes.push(CMD('#D1'));
+  test('pièces masquées (aucune provenance, aucun « Enlevé et payé »)', bac.dropPiecesDe('#D1').length === 0 && bac.dropSasLigneHtml(bac.commandes[0], 0) === ''
+    && bac.dropEnlevementHtml({}, { cmdId: '#D1', statut: 'en-route' }, 0) === '');
+  test('« Livré » jamais bloqué, aucun encadré de pièces', bac.dropBloqueLivre('#D1', true) === '' && bac.dropLivraisonHtml({}, { cmdId: '#D1', statut: 'en-route' }, 0) === '');
+  test('déduction permise tout de suite (la base l\'a déjà faite : réponse « déjà fait »)', bac.dropDeductionPermise('#D1') === true);
+  const r = await bac.dropApresLivre('#D1');
+  test('aucune confirmation de pièces envoyée après « Livré »', r === 'rien' && !bac._envois.some((e) => rpcVers(e) === 'drop_confirmer_livraison'), bac._envois);
+  bac.tournees.push({ id: 'T1', stops: [{ cmdId: '#D1' }] });
+  await bac.dropChargerTournee(bac.tournees[0], null, true); await attendre();
+  test('aucun découpage demandé à la base au chargement (drop_pieces jamais appelé)', !bac._envois.some((e) => rpcVers(e) === 'drop_pieces'), bac._envois.map(rpcVers));
+
+  console.log('\n3. INTERRUPTEUR ÉTEINT OU COLLABORATRICE : comportement d\'avant');
+  ({ bac } = nouveauBac({ stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } }));
+  bac.commandes.push(CMD('#D1'));
+  test('éteint : provenance manquante → « Livré » bloqué comme avant', /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)), bac.dropBloqueLivre('#D1'));
+  ({ bac } = nouveauBac({ role: 'collab', reponse: allume, stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } }));
+  await bac.dropAutoVerifier(true);
+  bac.commandes.push(CMD('#D1'));
+  test('collaboratrice, interrupteur allumé : toujours bloqué comme avant', /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
+
+  console.log('\n4. LECTURE DE L\'INTERRUPTEUR (liv_auto_actif)');
+  ({ bac, stockage } = nouveauBac({ reponse: allume }));
+  test('réponse « vrai » lue dans la base : allumé', (await bac.dropAutoVerifier(true)) === true);
+  ({ bac } = nouveauBac({ reponse: (url) => (/liv_auto_actif/.test(url) ? { status: 404, json: { code: 'PGRST202' } } : { status: 200, json: '041' }) }));
+  test('fonction absente (044 pas appliquée) : éteint', (await bac.dropAutoVerifier(true)) === false);
+  // (relecture sur df3004e, c) état gardé sur l'appareil = information périmée : jamais utilisé
+  ({ bac } = nouveauBac({ reponse: () => 'reseau', stock: { mx_drop_actif: '041', mx_liv_auto: '1', mx_drop_pieces: piecesNonDeclarees } }));
+  bac.commandes.push(CMD('#D1'));
+  test('état « allumé » seulement gardé sur l\'appareil (aucune lecture de la base) : INCONNU → contrôles d\'avant',
+    (await bac.dropAutoVerifier(true)) === false && /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
+  ({ bac } = nouveauBac({ reponse: allume, stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } }));
+  bac.commandes.push(CMD('#D1'));
+  await bac.dropAutoVerifier(true);
+  bac.fetch = async () => { throw new Error('Failed to fetch'); };
+  test('lecture réussie puis réseau coupé : état gardé tant que la lecture a moins de 15 min', (await bac.dropAutoVerifier(true)) === true && bac.dropBloqueLivre('#D1', true) === '');
+  bac._dropAutoOkA = Date.now() - 16 * 60000;
+  test('lecture de plus de 15 min : INCONNU → contrôles d\'avant', (await bac.dropAutoVerifier(true)) === false && /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
+
+  console.log('\n4 bis. BÉNÉFICE : date changée pendant la lecture ; fin de journée');
+  ({ bac } = nouveauBac({ role: 'admin', reponse: (url, opt, env) => ({ status: 200, json: /liv_achats_auto/.test(url) ? { ok: true, achats: [], alertes: [] }
+    : { ok: true, date: env.body && env.body.p_date, benefice: 1, commandes_comptees: 0, commandes: [], province_non_calculee: [] } }) }));
+  bac.dropBenef.date = '2026-01-01';
+  bac.dropBeneficeCarte();
+  bac.dropBenef.date = '2026-01-02'; bac.dropBenef.corps = null; bac.dropBeneficeCarte();
+  await attendre(20);
+  const dates = bac._envois.filter((x) => rpcVers(x) === 'liv_benefice_jour').map((x) => x.body.p_date);
+  test('la date COURANTE est relue après la fin de la lecture précédente', dates.join(',') === '2026-01-01,2026-01-02' && bac.dropBenef.corps && bac.dropBenef.corps.date === '2026-01-02', dates);
+  const hA = bac.dropAchatsAutoHtmlDe ? bac.dropAchatsAutoHtmlDe({ ok: true, achats: [{ id: 7, cmd_id: '#A2', libelle: 'Matelas fictif', fournisseur: 'Fournisseur fictif', montant_paye_ht: 10, montant_paye_ttc: 12, statut: 'paye', depense_id: 'auto-7' }],
+    alertes: [{ id: 3, cmd_id: '#A4', message: 'À régulariser : essai fictif' }] }) : '';
+  test('fin de journée : achat automatique avec boutons « Montant » et « Annuler », anomalie avec « Vu »', /dropAchatAutoCorriger\(7\)/.test(hA) && /dropAchatAutoAnnuler\(7\)/.test(hA) && /dropAnomalieVue\(3\)/.test(hA));
+
+  console.log('\n5. LISTE DU MATIN ET BÉNÉFICE DU JOUR (affichage)');
+  const L = { ok: true, depot: [{ libelle: 'Matelas fictif', qte: 1 }], acheter: [{ fournisseur: 'Fournisseur fictif', adresse: '1 rue Fictive', articles: [{ libelle: 'Lit fictif', qte: 2 }] }],
+    a_regulariser: [{ libelle: 'Article hors catalogue', cmd_id: '#A5' }], camion: [{ libelle: 'Sommier fictif', qte: 1 }] };
+  const hL = p.dropListeMatinHtmlDe(L);
+  test('liste du matin : « Déjà dans le camion » (article acheté non livré, jamais racheté)', /Déjà dans le camion :<\/div>(<div[^>]*>){2}• <strong>1 ×<\/strong> Sommier fictif/.test(hL));
+  test('liste du matin : « Au dépôt », « À acheter chez … », « À voir avec le bureau »', /Au dépôt/.test(hL) && /À acheter chez Fournisseur fictif/.test(hL) && /2 ×<\/strong> Lit fictif/.test(hL) && /À voir avec le bureau/.test(hL));
+  test('liste du matin : aucun montant affiché', !/€/.test(hL));
+  test('liste du matin vide ou refusée : rien affiché', p.dropListeMatinHtmlDe({ ok: true, depot: [], acheter: [], a_regulariser: [] }) === '' && p.dropListeMatinHtmlDe({ ok: false }) === '');
+  const hB = p.dropBeneficeHtmlDe({ ok: true, benefice: null, reglage_manquant: true, commandes_comptees: 0, commandes_incompletes: 1,
+    commandes: [{ cmd_id: '#A4', vente_ht: 100, cout_ht: 0, cout_inconnu: 1, benefice: null, etat: 'incomplet' }], province_non_calculee: [] });
+  test('bénéfice : réglage manquant → « non calculé », jamais 0 €', /non calculé/.test(hB) && /Taux de charges non renseigné/.test(hB) && !/>0,00/.test(hB));
+  test('bénéfice : commande au coût inconnu signalée « incomplet »', /incomplet/.test(hB) && /1 inconnu/.test(hB));
+  test('bénéfice refusé (autre session) : message, aucun chiffre', /Réservé à l(&#39;|')administrateur/.test(p.dropBeneficeHtmlDe({ ok: false, erreur: 'admin_requis' })));
+
+  console.log('\n6. DÉPENSES AUTOMATIQUES (Retour de tournée)');
+  test('dépense « auto-… » reconnue', p.rtDepenseAuto({ id: 'auto-12' }) === true && p.rtDepenseAuto({ id: 'drop-12' }) === false);
+  test('achat manuel ET automatique sur la même tournée → avertissement', p.rtAchatsMixtes([{ id: 'auto-1', cat: 'Achat fournisseur' }, { id: 'x1', cat: 'Achat fournisseur' }]) === true);
+  test('automatique + gazole : pas d\'avertissement', p.rtAchatsMixtes([{ id: 'auto-1', cat: 'Achat fournisseur' }, { id: 'x2', cat: 'Gazole' }]) === false);
+
+  console.log('\n7. RELECTURE SUR 1f67490 : dépenses de la base relues après un « Livré » automatique ; fournisseur par défaut');
+  ({ bac } = nouveauBac({ reponse: allume, stock: { mx_drop_actif: '041' } }));
+  await bac.dropAutoVerifier(true);
+  bac.commandes.push(CMD('#D1'));
+  let relus = 0, rendus0 = bac._rendus;
+  bac.sbLoadDepenses = async () => { relus++; };
+  bac.setTimeout = (fn) => { fn(); return 1; };
+  const lance = bac.dropApresLivreAuto ? bac.dropApresLivreAuto('#D1') : false;
+  await attendre();
+  test('« Livré » traité par la base : dépenses relues puis caisse redessinée', lance === true && relus === 1 && bac._rendus > rendus0, { lance, relus });
+  // (relecture sur 90d6c81, point 3) réponse RETARDÉE de l'enregistrement : aucune relecture avant sa confirmation
+  let finir; const pLent = new Promise((res) => { finir = res; });
+  relus = 0;
+  bac.dropApresLivreAuto('#D1', pLent);
+  await attendre();
+  const avant = relus;
+  finir('ok'); await attendre();
+  test('enregistrement « livré » / déduction encore en cours : pas de relecture ; relecture juste après sa confirmation', avant === 0 && relus === 1, { avant, relus });
+  // (relecture sur bf1368b, b) article partagé affiché ; (c) clôture non confirmée envoyée au bureau au retour du réseau
+  const hP = p.dropListeMatinHtmlDe({ ok: true, depot: [{ libelle: 'Article fictif P', qte: 1 }], partages: [{ libelle: 'Article fictif P', demande: 2, disponible: 1, manque: 1 }] });
+  test('liste du matin : « Article partagé » avec le manque à acheter si l\'ordre change', /Article partagé : Article fictif P — 2 demandés, 1 disponible\(s\)/.test(hP) && /1 à acheter/.test(hP), hP);
+  let reseau = false;
+  const st2 = {};
+  ({ bac } = nouveauBac({ stock: st2, reponse: (url) => (!reseau ? 'reseau' : { status: 200, json: { ok: true } }) }));
+  await bac.dropCloturesNcAjouter('T-NC', 130);
+  const garde = JSON.parse(bac.localStorage.getItem('mx_clotures_nc') || '[]');
+  reseau = true; await bac.dropCloturesNcEnvoyer();
+  const envoi = bac._envois.filter((x) => rpcVers(x) === 'liv_cloture_non_confirmee').pop();
+  test('clôture non confirmée : gardée sans réseau, envoyée au bureau au retour du réseau puis effacée', garde.length === 1 && envoi && envoi.body.p_tournee_id === 'T-NC'
+    && envoi.body.p_montant === 130 && bac.localStorage.getItem('mx_clotures_nc') === null, { garde, envoi });
+  // (10e retour, point 2) clôture ajoutée PENDANT un envoi : jamais effacée par la réécriture de la file
+  let relacher; const bloque = new Promise((res) => { relacher = res; });
+  ({ bac } = nouveauBac({ stock: { mx_clotures_nc: JSON.stringify([{ tid: 'T-A', montant: 10 }]) } }));
+  bac.fetch = async (url) => { await bloque; return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }; };
+  const pEnv = bac.dropCloturesNcEnvoyer();
+  await attendre();
+  const l2 = JSON.parse(bac.localStorage.getItem('mx_clotures_nc')); l2.push({ tid: 'T-B', montant: 20 }); bac.localStorage.setItem('mx_clotures_nc', JSON.stringify(l2));
+  relacher(); await pEnv; await attendre();
+  const reste = JSON.parse(bac.localStorage.getItem('mx_clotures_nc') || '[]');
+  test('file des clôtures : l\'entrée accusée est retirée, celle ajoutée PENDANT l\'envoi est gardée', reste.length === 1 && reste[0].tid === 'T-B', reste);
+  ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: /liv_fournisseur_par_defaut/.test(url) ? { ok: true } : [] }) }));
+  bac.dropPageInit = async () => {};
+  await bac.dropParDefaut('p-m', 5);
+  test('fournisseur par défaut : UNE seule demande à la base (une transaction), plus de double écriture', bac._envois.length === 1 && rpcVers(bac._envois[0]) === 'liv_fournisseur_par_defaut'
+    && bac._envois[0].body.p_prix_id === 5, bac._envois.map((e) => e.url));
+
+  console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})().catch((e) => { console.error('ÉCHEC DU BANC :', e && e.stack || e); process.exit(1); });
