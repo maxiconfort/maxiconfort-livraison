@@ -204,3 +204,10 @@ test('lecture paginée : 2 500 lignes lues en 3 pages, rien d\'oublié ; erreur 
   const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
   assert.equal((src.match(/lirePages\(\(de, a\) => sb/g) || []).length, 2);
 });
+test('gls-sync : suivi aller en échec → l\'étiquette retour est quand même consultée (et inversement), chaque échec journalisé', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.match(src, /try \{ analyse = \(await suivreCommande\(cmd\.tracking_transporteur, opts\)\)\.analyse; \}\s*catch \(eA: any\) \{[^}]*suivi_aller_echec/);
+  assert.match(src, /try \{ analyseRetour = \(await suivreCommande\(cmd\.gls_retour_tracking, opts\)\)\.analyse; \}\s*catch \(eR: any\) \{[^}]*suivi_retour_echec/);
+  // aller inconnu + retour pris en charge : le retour est constaté
+  assert.equal(majApresLivraison('livre', null, 'x', { etat: 'transit' }).gls_livraison_etat, 'retour');
+});

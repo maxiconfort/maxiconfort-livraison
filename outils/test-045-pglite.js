@@ -327,6 +327,41 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     nonComptees > 0 && B.commandes_incompletes >= nonComptees && (B.commandes || []).some((x) => x.etat === 'reglage_manquant'), { inc: B.commandes_incompletes, nonComptees });
   await q(P, "update public.parametres set valeur = '10' where cle = 'benefice_taux_charges_pct'");
 
+  console.log('\n11. PR 34 (9e avis) : le suivi GLS ne bloque JAMAIS une livraison ; coûts figés = coûts utilisés (fournisseur connu + inconnu)');
+  await cmd('#G15', [{ produitId: 'pm2', qte: 60 }], 9000, { transporteur: 'GLS', livreur: '' });
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G15'");
+  const e15 = await un(P, "select etat, cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G15'");
+  test('quantité hors bornes : livraison ENREGISTRÉE, événement « incomplet » (coût inconnu), aucune erreur', e === null
+    && (await un(P, "select statut from public.commandes where id = '#G15'")).statut === 'livré' && e15 && e15.etat === 'incomplet' && e15.cout_inconnu > 0, { e, e15 });
+  await contexte(P); await db.exec(`create function public.test_panne_gls() returns trigger language plpgsql as $$ begin if new.cmd_id = '#G16' then raise exception 'panne simulée'; end if; return new; end $$;
+    create trigger test_panne_gls before insert on public.gls_benefice_evenements for each row execute function public.test_panne_gls();`); await db.exec('reset role');
+  await cmd('#G16', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G16'");
+  test('erreur imprévue dans le suivi GLS : la mise à jour de livraison PASSE quand même, anomalie journalisée et alertée', e === null
+    && (await un(P, "select statut from public.commandes where id = '#G16'")).statut === 'livré'
+    && (await nb("public.drop_alertes where type = 'a_regulariser' and cle = 'gls_suivi:#G16'")) === 1 && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#G16'")) === 1, e);
+  await q(P, 'drop trigger test_panne_gls on public.gls_benefice_evenements');
+  // coût FOURNISSEUR connu (achat payé, pièce découpée) + coût inconnu : figés tels qu'utilisés, seul l'inconnu est complété
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pf1', 'Article fictif fournisseur', 'Accessoire', 60, 0), ('pz14', 'Article fictif sans coût 14', 'Accessoire', 60, 0)");
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pf1', 5, 'CUMP')");
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 20)', ['pf1', F]);
+  await q('admin', "insert into public.drop_produits (produit_id, actif, motif) values ('pf1', true, 'essai fictif')");
+  await interrupteur('0');
+  await cmd('#G14', [{ produitId: 'pf1', qte: 1 }, { produitId: 'pz14', qte: 1 }], 240, { transporteur: 'GLS', livreur: '' });
+  const pc14 = (await rpc('admin', 'public.drop_pieces($1)', ['#G14'])).pieces;
+  await rpc('admin', 'public.drop_declarer($1, $2, $3, null)', [pc14[0].id, 'fournisseur', F]);
+  const ep = await rpc('admin', 'public.drop_enlever_payer($1, $2, $3, $4)', [pc14[0].id, 24, 'especes', null]);
+  await rpc('admin', 'public.drop_declarer($1, $2, null, null)', [pc14[1].id, 'depot']);
+  await interrupteur('1');
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G14'");
+  const e14a = await un(P, "select cout_ht, cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G14' and nature = 'livre'");
+  test('livraison : coût fournisseur EFFECTIVEMENT payé figé (20 HT, pas le revient 5), coût inconnu noté', ep.ok && Number(e14a.cout_ht) === 20 && e14a.cout_inconnu === 1, { ep, e14a });
+  await q(P, "update public.produits_revient set prix_revient_ht = 999 where produit_id = 'pf1'");
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz14', 7, 'CUMP')");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const e14b = await un(P, "select cout_ht, cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G14' and nature = 'livre'");
+  test('régularisation : seul l\'inconnu est complété (20 + 7 = 27), le coût fournisseur figé ne change pas', Number(e14b.cout_ht) === 27 && e14b.cout_inconnu === 0, e14b);
+
   // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
   const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');
   const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);

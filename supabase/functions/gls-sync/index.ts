@@ -547,9 +547,14 @@ Deno.serve(async (req: Request) => {
       // (PR 34, 5e avis, 2) une erreur sur UNE commande (suivi, écriture) est isolée et journalisée : les suivantes sont traitées
       try {
         if (!doitSurveillerApresLivraison(cmd, aujourdHui) || !numerosColis(cmd.tracking_transporteur).length) continue;
-        const { analyse } = await suivreCommande(cmd.tracking_transporteur, opts);
-        // (PR 34, 6e avis, 1) étiquette RETOUR (si créée) : prise en charge par GLS = retour constaté
-        const analyseRetour = numerosColis(cmd.gls_retour_tracking).length ? (await suivreCommande(cmd.gls_retour_tracking, opts)).analyse : null;
+        // (PR 34, 9e avis, 2) suivi ALLER et étiquette RETOUR lus séparément : l'échec de l'un n'empêche jamais l'autre (journalisé)
+        let analyse: any = null, analyseRetour: any = null;
+        try { analyse = (await suivreCommande(cmd.tracking_transporteur, opts)).analyse; }
+        catch (eA: any) { summary.details.push({ cmdId: cmd.id, status: 'suivi_aller_echec', error: eA?.message || String(eA) }); }
+        if (numerosColis(cmd.gls_retour_tracking).length) {
+          try { analyseRetour = (await suivreCommande(cmd.gls_retour_tracking, opts)).analyse; }
+          catch (eR: any) { summary.details.push({ cmdId: cmd.id, status: 'suivi_retour_echec', error: eR?.message || String(eR) }); }
+        }
         const maj = majApresLivraison(cmd.gls_livraison_etat, analyse, new Date().toISOString(), analyseRetour);
         if (!maj) continue;
         summary.cmds_retour_apres_livraison = (summary.cmds_retour_apres_livraison || 0) + 1;
