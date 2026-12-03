@@ -291,7 +291,8 @@ begin
     insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
     values (new.id, 'livre', v_jour, (b ->> 'vente_ttc')::numeric, (b ->> 'vente_ht')::numeric, (b ->> 'cout_ht')::numeric, (b ->> 'cout_inconnu')::integer,
             (b ->> 'colis')::integer, (b ->> 'gls_ht')::numeric, v_taux, v_colis, (b ->> 'benefice')::numeric, b ->> 'etat');
-    return null;
+    -- (PR 34, 3e avis, 5) la MÊME écriture peut aussi ouvrir un litige ou annuler : la règle du retour s'applique ensuite
+    select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
   end if;
   -- retour, litige OUVERT (ou ROUVERT après clôture — PR 34, g), annulation, APRÈS une livraison comptée : retirée le jour où on
   -- l'apprend, avec les valeurs FIGÉES de sa livraison
@@ -387,8 +388,8 @@ begin
   end if;
   -- valeurs connues ENREGISTRÉES (même si le bénéfice reste à compléter) ; bénéfice figé seulement s'il ne manque plus rien
   update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis, cout_ht = v_cout, cout_inconnu = v_inc,
-         taux_pct = case when v_inc = 0 then v_tx end, colis_ht = case when v_inc = 0 then v_ch end,
-         gls_ht = case when v_inc = 0 and v_ch is not null then round(v_colis * v_ch, 2) end,
+         -- (PR 34, 3e avis, 1) taux et coût par colis CONSERVÉS dès qu'ils sont connus (jamais effacés par un coût d'article inconnu)
+         taux_pct = v_tx, colis_ht = v_ch, gls_ht = case when v_ch is not null then round(v_colis * v_ch, 2) end,
          benefice = case when v_inc = 0 and v_tx is not null and v_ch is not null then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
          etat = case when v_inc = 0 and v_tx is not null and v_ch is not null and v_etat in ('reglage_manquant', 'reglage_gls_manquant') then 'complet' else v_etat end
    where id = e.id;
@@ -456,7 +457,7 @@ begin
     -- (PR 34, 2e avis, point 1) bénéfice des parties CALCULÉES (une part non calculée n'empêche jamais d'afficher l'autre) ;
     -- « partiel » = une part manque (taux de nos livreurs ou réglages GLS) : avertissement à l'écran
     'benefice', case when v_n > 0 or v_taux is not null then round(v_total, 2) end, 'charges_ht', case when v_n > 0 or v_taux is not null then round(v_charges, 2) end,
-    'benefice_partiel', (v_taux is null and exists (select 1 from jsonb_array_elements(v_cmds) x))
+    'benefice_partiel', exists (select 1 from jsonb_array_elements(v_cmds) x where x ->> 'benefice' is null)
                         or exists (select 1 from jsonb_array_elements(v_gls) x where x ->> 'benefice' is null),
     'livraisons', v_livraisons, 'commandes_comptees', v_n, 'commandes_incompletes', v_inc,
     'ventes_ht_comptees', round(v_ventes, 2), 'couts_ht_comptes', round(v_couts, 2),

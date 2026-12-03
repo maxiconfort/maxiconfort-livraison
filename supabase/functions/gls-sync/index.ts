@@ -523,10 +523,17 @@ Deno.serve(async (req: Request) => {
   try {
     // fenêtre : CONFIRMATION de la livraison par le suivi (gls_livraison_verif_at), pas la date de livraison prévue
     const depuis = new Date(Date.now() - (JOURS_SURVEILLANCE_RETOUR + 1) * 86400000).toISOString();
-    const { data: livrees } = await sb.from('commandes')
+    // (PR 34, 3e avis) confirmation inconnue (gls_livraison_verif_at vide) : la date de livraison, comme doitSurveillerApresLivraison
+    const { data: livrees, error: errLivrees } = await sb.from('commandes')
       .select('id, statut, tracking_transporteur, date_livraison, gls_livraison_etat, gls_livraison_verif_at')
       .eq('transporteur', 'GLS').eq('statut', 'livré').eq('gls_livraison_etat', 'livre')
-      .gte('gls_livraison_verif_at', depuis).not('tracking_transporteur', 'is', null);
+      .or('gls_livraison_verif_at.gte.' + depuis + ',and(gls_livraison_verif_at.is.null,date_livraison.gte.' + depuis.slice(0, 10) + ')')
+      .not('tracking_transporteur', 'is', null);
+    if (errLivrees) {
+      // lecture en échec : rien n'est surveillé ce passage-ci, l'erreur est GARDÉE dans le compte rendu (journal gls_sync_logs)
+      summary.surveillance_apres_livraison_erreur = errLivrees.message;
+      summary.details.push({ status: 'surveillance_apres_livraison_lecture_echec', error: errLivrees.message });
+    }
     const aujourdHui = jourParis();
     for (const cmd of (livrees || [])) {
       if (!doitSurveillerApresLivraison(cmd, aujourdHui) || !numerosColis(cmd.tracking_transporteur).length) continue;

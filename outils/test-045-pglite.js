@@ -238,6 +238,27 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('valeurs complétées FIGÉES : coût et coût par colis changés ensuite → inchangé (+63 / −63)',
     g6b.some((x) => x.gls === 'livre' && x.benefice === 63) && g6b.some((x) => x.gls === 'retour' && x.benefice === -63), g6b);
 
+  console.log('\n7. PR 34 (3e avis) : réglages conservés avant régularisation, coût inconnu chez nos livreurs, livraison + litige ensemble');
+  await q(P, "update public.parametres set valeur = '12' where cle = 'gls_cout_colis_ht'");
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz7', 'Article fictif sans coût 7', 'Accessoire', 60, 0)");
+  await cmd('#G7', [{ produitId: 'pz7', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G7'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);   // lecture pendant que le coût est inconnu
+  await q(P, "update public.parametres set valeur = '40' where cle = 'gls_cout_colis_ht'");   // réglage modifié AVANT la régularisation
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz7', 20, 'CUMP')");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const g7 = (B.gls || []).find((x) => x.cmd_id === '#G7');
+  test('coût par colis connu à la livraison CONSERVÉ jusqu\'à la régularisation (12, pas 40) : 100 × 0,95 − 20 − 12 = 63', g7 && g7.benefice === 63 && g7.gls_ht === 12, g7);
+  test('commande de nos livreurs au coût inconnu : bénéfice signalé PARTIEL (taux renseigné)', B.reglage_manquant === false && B.benefice_partiel === true
+    && (B.commandes || []).some((x) => x.etat === 'incomplet'), { p: B.benefice_partiel });
+  await q(P, "update public.parametres set valeur = '12' where cle = 'gls_cout_colis_ht'");
+
+  await cmd('#G8', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré', litige_statut = 'ouvert' where id = '#G8'");
+  test('livraison ET litige dans la même écriture : DEUX événements (livre puis retour, mêmes valeurs)',
+    (await q(P, "select string_agg(nature, ',' order by id) as n from public.gls_benefice_evenements where cmd_id = '#G8'"))[0].n === 'livre,retour'
+    && (await nb("public.gls_benefice_evenements where cmd_id = '#G8' and nature = 'retour' and vente_ht = 400")) === 1);
+
   // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
   const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');
   const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);

@@ -169,3 +169,9 @@ test('après livraison : fenêtre comptée depuis la CONFIRMATION par le suivi, 
   // date prévue récente mais confirmation ancienne : plus surveillée
   assert.equal(doitSurveillerApresLivraison({ statut: 'livré', gls_livraison_etat: 'livre', date_livraison: '2026-12-01', gls_livraison_verif_at: '2026-10-01T09:00:00Z' }, '2026-12-03'), false);
 });
+import { readFileSync } from 'node:fs';
+test('gls-sync : surveillance aussi sans confirmation datée (date de livraison) ; erreur de lecture contrôlée et journalisée', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.match(src, /gls_livraison_verif_at\.is\.null,date_livraison\.gte\./);
+  assert.match(src, /if \(errLivrees\) \{[\s\S]*surveillance_apres_livraison_lecture_echec/);
+});
