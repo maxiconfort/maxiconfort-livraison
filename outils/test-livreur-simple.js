@@ -212,7 +212,12 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   const hE = p.encSimpleHtmlDe({ ok: true, benefice: 812.5, charges_ht: 95, livraisons: 7, gls_en_route: { nombre: 2, vente_ttc: 900 } }, [bl], '2026-12-03');
   test('page simple : bénéfice net en grand, charges déduites, livraisons, bloc « Ranou : il me doit 260 € », lignes Espèces / CB / Virement / Achats, bouton « J\'ai reçu l\'argent »',
     /Bénéfice net/.test(hE) && /812,50/.test(hE) && /charges déduites : 95/.test(hE) && /7 livraisons/.test(hE) && /Ranou : <span[^>]*>il me doit 260/.test(hE)
-    && /Espèces/.test(hE) && /CB/.test(hE) && /Virement à vérifier/.test(hE) && /Achats fournisseurs/.test(hE) && /validerRemiseCaisse\('t_T1'\)/.test(hE) && /En route GLS : 2 colis/.test(hE), hE);
+    && /Espèces/.test(hE) && /CB/.test(hE) && /Virement à vérifier/.test(hE) && /Achats fournisseurs/.test(hE) && /validerRemiseCaisse\('t_T1'\)/.test(hE) && /En route GLS : 2 commande/.test(hE), hE);
+  // (PR 34, 4e avis, d / e) bouton seulement pour une tournée ÉLIGIBLE ; colis en route comptés
+  const vFut = p.encVerdictLivreur('Ranou', [X({ caisseKey: 't_TF', t: { id: 'TF', date: '2999-01-01' }, aRemettre: 100 }), X({ caisseKey: 't_T0', t: { id: 'T0', date: '2026-01-01' }, aRemettre: 0 })]);
+  test('pas de bouton pour une tournée À VENIR ni pour une tournée où rien n\'est dû', vFut.aValider.length === 0
+    && !/validerRemiseCaisse/.test(p.encSimpleHtmlDe({ ok: true }, [vFut], '2026-12-03')), vFut);
+  test('« En route GLS » : commandes ET colis', /2 commande\(s\), 3 colis/.test(p.encSimpleHtmlDe({ ok: true, gls_en_route: { nombre: 2, colis: 3, vente_ttc: 10 } }, [], '2026-12-03')));
 
   console.log('\n9. LIBELLÉS DE VENTE → FICHE (écran administrateur, 045)');
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url) => ({ status: 200, json: { ok: true, id: 1 } }) }));

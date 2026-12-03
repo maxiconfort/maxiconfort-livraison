@@ -259,6 +259,26 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     (await q(P, "select string_agg(nature, ',' order by id) as n from public.gls_benefice_evenements where cmd_id = '#G8'"))[0].n === 'livre,retour'
     && (await nb("public.gls_benefice_evenements where cmd_id = '#G8' and nature = 'retour' and vente_ht = 400")) === 1);
 
+  console.log('\n8. PR 34 (4e avis) : colis d\'un article non reconnu, litige ouvert avant la livraison, colis en route, compléments journalisés');
+  await cmd('#G9', [{ produit: 'Ensemble fictif inconnu', qte: 1 }], 600, { transporteur: 'GLS', livreur: '' });
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('« En route GLS » : colis comptés, commande à l\'article non reconnu à part', B.gls_en_route.colis >= 1 && B.gls_en_route.colis_inconnus === 1, B.gls_en_route);
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G9'");
+  const e9 = await un(P, "select colis, etat from public.gls_benefice_evenements where cmd_id = '#G9'");
+  test('article non reconnu à la livraison : nombre de colis INCONNU (jamais un repli figé à 1), « incomplet »', e9.colis === null && e9.etat === 'incomplet', e9);
+  await rpc('admin', 'public.liv_alias_enregistrer($1, $2, $3)', ['Ensemble fictif inconnu', 'pe2', 'site']);
+  const j0 = await nb("public.drop_journal where action = 'gls_benefice_complete'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const g9 = (B.gls || []).find((x) => x.cmd_id === '#G9');
+  test('article reconnu ensuite (libellé relié) : colis complétés (ensemble = 2), bénéfice calculé et figé', g9 && g9.colis === 2 && g9.benefice !== null, g9);
+  test('la lecture du bénéfice n\'écrit jamais sans trace : complément JOURNALISÉ (avant / après)', (await nb("public.drop_journal where action = 'gls_benefice_complete'")) > j0
+    && (await nb("public.drop_journal where action = 'gls_benefice_complete' and cmd_id = '#G9' and details -> 'apres' ->> 'colis' = '2'")) >= 1);
+  await cmd('#G10', [{ produitId: 'pm2', qte: 1 }], 480, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set litige_statut = 'ouvert' where id = '#G10'");
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#G10'");
+  test('litige DÉJÀ ouvert quand la livraison est confirmée : livraison puis retour (vente retirée)',
+    (await q(P, "select string_agg(nature, ',' order by id) as n from public.gls_benefice_evenements where cmd_id = '#G10'"))[0].n === 'livre,retour');
+
   // RETOUR ARRIÈRE COMPLET de la 045 (texte de son en-tête ; blocs de la 041 / 044 rejoués tels quels), comportement d'avant, réapplication
   const src45 = lireMigration('045_encaissements_gls.sql').split('\r').join('');
   const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);

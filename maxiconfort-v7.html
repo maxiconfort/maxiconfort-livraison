@@ -6480,7 +6480,10 @@ function encVerdictTournee(x) {
     if (att >= 0) jeDois += rembourser;   // remise d'espèces (pas un remboursement) : ce qu'il a avancé reste dû
   } else { ilDoit += x.aRemettre || 0; jeDois += rembourser; }
   var net = r2(ilDoit - jeDois);
-  return { key: x.caisseKey, tournee: x.t && x.t.id, valide: !!x.remiseInfo, manque: r2(manque), net: net,
+  // (PR 34, 4e avis, d) bouton proposé seulement si la tournée est ÉLIGIBLE : non validée, une somme est due, pas une tournée à venir
+  var auj = (function() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+  var eligible = !x.remiseInfo && Math.abs(net) > 0.004 && String((x.t && (x.t.date || x.t.date_tournee)) || '') <= auj;
+  return { key: x.caisseKey, tournee: x.t && x.t.id, valide: !!x.remiseInfo, eligible: eligible, manque: r2(manque), net: net,
            type: manque > 0.004 ? 'il_manque' : net > 0.004 ? 'il_doit' : net < -0.004 ? 'je_dois' : 'regle',
            montant: manque > 0.004 ? r2(manque) : Math.abs(net) };
 }
@@ -6501,7 +6504,7 @@ function encVerdictLivreur(lv, infos) {
   if (net < -0.004) phrases.push({ type: 'je_dois', montant: r2(-net) });
   var v = phrases[0] || { type: 'regle', montant: 0 };
   return { livreur: lv, verdict: v, phrases: phrases, tournees: ts, especes: r2(a.especes), cb: r2(a.cb), virement: r2(a.virement), achats: r2(a.achats), depEsp: r2(a.depEsp),
-           aValider: ts.filter(function(t) { return !t.valide; }).map(function(t) { return t.key; }) };
+           aValider: ts.filter(function(t) { return t.eligible; }).map(function(t) { return t.key; }) };
 }
 // En-tête et blocs par livreur. Pure : b = liv_benefice_jour (ou null), blocs = encVerdictLivreur[], jour = 'AAAA-MM-JJ'.
 function encSimpleHtmlDe(b, blocs, jour) {
@@ -6523,7 +6526,7 @@ function encSimpleHtmlDe(b, blocs, jour) {
     if (b.reglage_manquant) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Taux de charges non renseigné (page Dropshipping, Réglages)</div>';
     if (b.reglage_gls_manquant && (b.gls || []).length) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Réglages GLS (taux de charges GLS, coût par colis) non renseignés (page Dropshipping, Réglages)</div>';
     if (b.commandes_incompletes) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">' + b.commandes_incompletes + ' commande(s) au coût inconnu ou au réglage manquant, non comptée(s) — voir le détail</div>';
-    if (b.gls_en_route && b.gls_en_route.nombre) h += '<div style="font-size:13px;color:var(--t2);margin-top:6px">🚚 En route GLS : ' + b.gls_en_route.nombre + ' colis — ' + eur(b.gls_en_route.vente_ttc) + ' (hors bénéfice)</div>';
+    if (b.gls_en_route && b.gls_en_route.nombre) h += '<div style="font-size:13px;color:var(--t2);margin-top:6px">🚚 En route GLS : ' + b.gls_en_route.nombre + ' commande(s)' + (b.gls_en_route.colis != null ? ', ' + b.gls_en_route.colis + ' colis' : '') + (b.gls_en_route.colis_inconnus ? ' (+ ' + b.gls_en_route.colis_inconnus + ' à colis inconnus)' : '') + ' — ' + eur(b.gls_en_route.vente_ttc) + ' (hors bénéfice)</div>';
   }
   h += '</div>';
   if (!(blocs || []).length) h += '<div class="card" style="padding:16px;font-size:14px;color:var(--t3)">Aucune tournée ce jour-là.</div>';
@@ -6543,8 +6546,8 @@ function encSimpleHtmlDe(b, blocs, jour) {
       ligne('🏦 Virement à vérifier', eur(x.virement), '→ compte') + ligne('🏭 Achats fournisseurs', (x.achats ? '− ' : '') + eur(x.achats), 'payés en espèces') + '</div>' +
       (plusieurs ? (x.tournees || []).map(function(t) {
         return '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--brd);font-size:14px"><strong>Tournée ' + dropEchap(t.tournee || '') + '</strong> : <span style="color:' + couleur(t.type) + '">' + dire(t) + '</span>' +
-          (!t.valide ? bouton(t) : '') + '</div>';
-      }).join('') : (x.tournees || []).filter(function(t) { return !t.valide; }).map(bouton).join('')) +
+          (t.eligible ? bouton(t) : '') + '</div>';
+      }).join('') : (x.tournees || []).filter(function(t) { return t.eligible; }).map(bouton).join('')) +
       '</div>';
   });
   return h + '</div>';

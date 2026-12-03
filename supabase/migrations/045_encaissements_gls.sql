@@ -293,6 +293,12 @@ begin
             (b ->> 'colis')::integer, (b ->> 'gls_ht')::numeric, v_taux, v_colis, (b ->> 'benefice')::numeric, b ->> 'etat');
     -- (PR 34, 3e avis, 5) la MÊME écriture peut aussi ouvrir un litige ou annuler : la règle du retour s'applique ensuite
     select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
+    -- (PR 34, 4e avis, b) litige DÉJÀ ouvert (non clos) au moment où la livraison est confirmée : la vente est retirée aussitôt
+    if coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes) then
+      insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+      values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
+      return null;
+    end if;
   end if;
   -- retour, litige OUVERT (ou ROUVERT après clôture — PR 34, g), annulation, APRÈS une livraison comptée : retirée le jour où on
   -- l'apprend, avec les valeurs FIGÉES de sa livraison
@@ -320,6 +326,7 @@ begin
   for l in select x.value from jsonb_array_elements(v_lignes) x loop
     if jsonb_typeof(l) <> 'object' then continue; end if;
     v_pid := interne.l045_produit_ligne(l ->> 'produitId', coalesce(nullif(l ->> 'nom', ''), l ->> 'produit'));
+    if v_pid is null then return null; end if;   -- (PR 34, 4e avis, a) article non reconnu : nombre de colis INCONNU (complété plus tard)
     v_ens := false;
     select jsonb_typeof(composants) = 'array' and jsonb_array_length(composants) > 0 into v_ens from public.produits where id = v_pid;
     v_n := v_n + interne.l040_qte(l -> 'qte') * case when coalesce(v_ens, false) then 2 else 1 end;
@@ -344,9 +351,9 @@ begin
   m := m || jsonb_build_object('cout_ht', round((m ->> 'cout_ht')::numeric + v_adj, 2), 'cout_inconnu', (m ->> 'cout_inconnu')::integer + v_ann);
   if upper(coalesce(nullif(btrim(c.transporteur), ''), 'RANOU')) = 'GLS' then
     v_colis := interne.l045_colis(c.lignes, c.produit, c.qte);
-    v_gls := case when p_colis_ht is null then null else round(v_colis * p_colis_ht, 2) end;
+    v_gls := case when p_colis_ht is null or v_colis is null then null else round(v_colis * p_colis_ht, 2) end;
   end if;
-  if coalesce((m ->> 'cout_inconnu')::integer, 0) > 0 then v_etat := 'incomplet';
+  if coalesce((m ->> 'cout_inconnu')::integer, 0) > 0 or (upper(coalesce(nullif(btrim(c.transporteur), ''), 'RANOU')) = 'GLS' and v_colis is null) then v_etat := 'incomplet';
   elsif p_taux is null then v_etat := 'reglage_manquant';
   elsif v_gls is null then v_etat := 'reglage_gls_manquant';
   else v_etat := case when coalesce((m ->> 'cout_estime')::boolean, false) then 'estime' else 'complet' end;
@@ -375,14 +382,14 @@ begin
   v_ch := coalesce(e.colis_ht, interne.l041_reglage('gls_cout_colis_ht'));
   if v_ch is not null and v_ch < 0 then v_ch := null; end if;
   v_vht := e.vente_ht; v_vttc := e.vente_ttc; v_colis := e.colis; v_cout := e.cout_ht; v_inc := coalesce(e.cout_inconnu, 0); v_etat := e.etat;
-  if v_vht is null or v_colis is null or v_etat is null or v_inc > 0 then
+  if v_vht is null or v_colis is null or v_etat is null or v_inc > 0 then   -- (a) colis inconnu : recalculé (article reconnu entre-temps ?)
     b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);            -- coût ACTUEL des articles (taux et colis neutres : seul le coût est lu)
     v_vht := coalesce(v_vht, (b ->> 'vente_ht')::numeric); v_vttc := coalesce(v_vttc, (b ->> 'vente_ttc')::numeric);
     v_colis := coalesce(v_colis, (b ->> 'colis')::integer);
     if v_inc > 0 or v_cout is null then v_cout := (b ->> 'cout_ht')::numeric; v_inc := (b ->> 'cout_inconnu')::integer; end if;
     v_etat := case when b ->> 'etat' = 'estime' then 'estime' else 'complet' end;
   end if;
-  if v_inc > 0 then v_etat := 'incomplet';
+  if v_inc > 0 or v_colis is null then v_etat := 'incomplet';
   elsif v_tx is null then v_etat := 'reglage_manquant';
   elsif v_ch is null then v_etat := 'reglage_gls_manquant';
   end if;
@@ -390,9 +397,13 @@ begin
   update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis, cout_ht = v_cout, cout_inconnu = v_inc,
          -- (PR 34, 3e avis, 1) taux et coût par colis CONSERVÉS dès qu'ils sont connus (jamais effacés par un coût d'article inconnu)
          taux_pct = v_tx, colis_ht = v_ch, gls_ht = case when v_ch is not null then round(v_colis * v_ch, 2) end,
-         benefice = case when v_inc = 0 and v_tx is not null and v_ch is not null then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
-         etat = case when v_inc = 0 and v_tx is not null and v_ch is not null and v_etat in ('reglage_manquant', 'reglage_gls_manquant') then 'complet' else v_etat end
+         benefice = case when v_inc = 0 and v_colis is not null and v_tx is not null and v_ch is not null then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
+         etat = case when v_inc = 0 and v_colis is not null and v_tx is not null and v_ch is not null and v_etat in ('reglage_manquant', 'reglage_gls_manquant') then 'complet' else v_etat end
    where id = e.id;
+  -- (PR 34, 4e avis, f) tout complément est JOURNALISÉ (valeurs avant / après)
+  perform interne.l041_journal('gls_benefice_complete', e.cmd_id, null, null, null,
+    jsonb_build_object('evenement', e.id, 'avant', to_jsonb(e), 'apres', (select to_jsonb(x) from public.gls_benefice_evenements x where x.id = e.id)))
+   where (select to_jsonb(x) from public.gls_benefice_evenements x where x.id = e.id) is distinct from to_jsonb(e);
   -- les retours de CETTE livraison reprennent exactement les mêmes valeurs
   update public.gls_benefice_evenements x set vente_ttc = l.vente_ttc, vente_ht = l.vente_ht, colis = l.colis, cout_ht = l.cout_ht, cout_inconnu = l.cout_inconnu,
          taux_pct = l.taux_pct, colis_ht = l.colis_ht, gls_ht = l.gls_ht, benefice = l.benefice, etat = l.etat
@@ -467,7 +478,13 @@ begin
       'nombre', (select count(*) from public.commandes c where upper(coalesce(c.transporteur, '')) = 'GLS'
                    and coalesce(c.statut, '') not in ('livré', 'livre', 'annulé', 'annule') and id not like '#TEST%'),
       'vente_ttc', (select coalesce(sum(c.prix), 0) from public.commandes c where upper(coalesce(c.transporteur, '')) = 'GLS'
-                   and coalesce(c.statut, '') not in ('livré', 'livre', 'annulé', 'annule') and id not like '#TEST%')));
+                   and coalesce(c.statut, '') not in ('livré', 'livre', 'annulé', 'annule') and id not like '#TEST%'),
+      -- (PR 34, 4e avis, e) colis en route (commandes aux articles non reconnus : comptées à part)
+      'colis', (select coalesce(sum(interne.l045_colis(c.lignes, c.produit, c.qte)), 0) from public.commandes c where upper(coalesce(c.transporteur, '')) = 'GLS'
+                   and coalesce(c.statut, '') not in ('livré', 'livre', 'annulé', 'annule') and id not like '#TEST%'),
+      'colis_inconnus', (select count(*) from public.commandes c where upper(coalesce(c.transporteur, '')) = 'GLS'
+                   and coalesce(c.statut, '') not in ('livré', 'livre', 'annulé', 'annule') and id not like '#TEST%'
+                   and interne.l045_colis(c.lignes, c.produit, c.qte) is null)));
 end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction

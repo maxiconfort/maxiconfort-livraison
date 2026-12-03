@@ -175,3 +175,7 @@ test('gls-sync : surveillance aussi sans confirmation datée (date de livraison)
   assert.match(src, /gls_livraison_verif_at\.is\.null,date_livraison\.gte\./);
   assert.match(src, /if \(errLivrees\) \{[\s\S]*surveillance_apres_livraison_lecture_echec/);
 });
+test('gls-sync : la mise à jour « retour » ne vise qu\'une commande encore « livré » au suivi encore « livre »', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  assert.match(src, /\.update\(maj\)\.eq\('id', cmd\.id\)\.eq\('statut', 'livré'\)\.eq\('gls_livraison_etat', 'livre'\)/);
+});

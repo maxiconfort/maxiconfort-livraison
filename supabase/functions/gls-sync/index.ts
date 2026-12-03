@@ -542,7 +542,7 @@ Deno.serve(async (req: Request) => {
       if (!maj) continue;
       summary.cmds_retour_apres_livraison = (summary.cmds_retour_apres_livraison || 0) + 1;
       if (dryRun) { summary.details.push({ cmdId: cmd.id, status: 'would_mark_retour_apres_livraison' }); continue; }
-      const { error: errR } = await sb.from('commandes').update(maj).eq('id', cmd.id).eq('statut', 'livré');
+      const { error: errR } = await sb.from('commandes').update(maj).eq('id', cmd.id).eq('statut', 'livré').eq('gls_livraison_etat', 'livre');
       summary.details.push({ cmdId: cmd.id, status: errR ? 'retour_apres_livraison_echec' : 'retour_apres_livraison', error: errR?.message });
     }
   } catch (e: any) { summary.details.push({ status: 'surveillance_apres_livraison_echec', error: e?.message || String(e) }); }
