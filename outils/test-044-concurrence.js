@@ -87,6 +87,14 @@ const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
     test('la 2e connexion ATTEND le verrou (pg_stat_activity : en attente de verrou), puis passe', attente === '1' && r1.code === 0 && r2.code === 0 && r2.ms >= 1500,
       { attente, ms2: r2.ms, e1: r1.err, e2: r2.err });
     test('dernière unité : #C1 Dépôt, #C2 achat ; stock 1 → 0 ; un seul achat ; une seule sortie du dépôt', fin === '#C1:depot,#C2:fournisseur|0|1|1', fin);
+    // RETOUR ARRIÈRE COMPLET de la 044 (texte de son en-tête, joué tel quel) sur PostgreSQL réel, puis 044 réappliquée
+    const src44 = lire('044_livreur_automatique.sql').split('\r').join('');
+    const ra = src44.indexOf('--   begin;'), rb = src44.indexOf('--   commit;', ra);
+    psqlSync(src44.slice(ra, rb + '--   commit;'.length).split('\n').map((l) => l.replace(/^--   /, '')).join('\n'));
+    const restes = psqlSync("select count(*) from pg_proc p join pg_namespace s on s.oid = p.pronamespace where (s.nspname = 'interne' and p.proname like 'l044\\_%') or (s.nspname = 'public' and p.proname like 'liv\\_%');");
+    test('PostgreSQL réel : retour arrière COMPLET sans erreur, plus aucune fonction de la 044', restes === '0', restes);
+    psqlSync('set role l41i_postgres;\n' + lire('044_livreur_automatique.sql') + '\nreset role;');
+    test('PostgreSQL réel : 044 réappliquée après le retour arrière', psqlSync("select count(*) from pg_trigger where tgname in ('commandes_auto_044', 'commandes_auto_044_apres', 'depenses_auto_044');") === '3');
   } catch (e) { ko++; console.log('ERREUR DU BANC : ' + (e && e.message)); }
   finally {
     if (demarre) spawnSync(BIN.pg_ctl, ['-D', donnees, '-m', 'fast', '-w', 'stop'], { encoding: 'utf8' });

@@ -64,27 +64,32 @@
 -- → recette avec une commande d'essai → GO de Borhen → interrupteur allumé :
 --     update public.parametres set valeur = '1' where cle = 'livreur_auto_actif';
 --
--- RETOUR ARRIÈRE (à exécuter tel quel dans l'éditeur SQL ; aucune commande, aucun stock, aucune dépense n'est supprimé) :
+-- RETOUR ARRIÈRE (à exécuter tel quel dans l'éditeur SQL ; aucune commande, aucun stock, aucune dépense n'est supprimé ; joué en
+-- entier par outils/test-044-pglite.js et outils/test-044-concurrence.js, puis la 044 réappliquée) — ordre : déclencheurs,
+-- fonctions publiques, fonctions internes, contrainte :
 --   begin;
 --   update public.parametres set valeur = '0' where cle = 'livreur_auto_actif';   -- suffit à revenir au comportement d'avant
+--   -- 1) déclencheurs
 --   drop trigger if exists commandes_auto_044 on public.commandes;
 --   drop trigger if exists commandes_auto_044_apres on public.commandes;
 --   drop trigger if exists depenses_auto_044 on public.depenses;
---   drop function if exists interne.l044_depense_auto_garde(), interne.l044_marque(boolean);
---   drop function if exists interne.l044_avant_livre(), interne.l044_apres_livre(), interne.l044_preparer(text),
---     interne.l044_declarer(bigint, text), interne.l044_payer(bigint, text), interne.l044_deroger(text, text),
---     interne.l044_fournisseur(text), interne.l044_dispo(text, text, text[]), interne.l044_tampon(text, text), interne.l044_auto(),
---     interne.l044_regulariser(bigint, text, text, boolean), interne.l044_choix(text, text, text, text, integer, integer, text[]),
---     interne.l044_camion_libres(text, text, text);
+--   -- 2) fonctions publiques (appelées par l'appli)
 --   drop function if exists public.liv_auto_actif(), public.liv_benefice_jour(text), public.liv_liste_matin(text),
 --     public.liv_achats_auto(text), public.liv_achat_auto_corriger(bigint, numeric, text), public.liv_achat_auto_annuler(bigint, text),
---     public.liv_fournisseur_par_defaut(bigint), interne.l044_caisse_validee(bigint), public.liv_cloture_non_confirmee(text, numeric);
---   -- types d'alerte : les alertes « a_regulariser » / « auto_manuel » déjà créées restent ; la contrainte d'avant est remise
---   -- sans revérifier les lignes existantes :
+--     public.liv_fournisseur_par_defaut(bigint), public.liv_cloture_non_confirmee(text, numeric);
+--   -- 3) fonctions internes (appelantes d'abord, puis celles qu'elles appellent)
+--   drop function if exists interne.l044_avant_livre(), interne.l044_apres_livre(), interne.l044_depense_auto_garde();
+--   drop function if exists interne.l044_preparer(text), interne.l044_declarer(bigint, text), interne.l044_deroger(text, text),
+--     interne.l044_payer(bigint, text), interne.l044_regulariser(bigint, text, text, boolean), interne.l044_caisse_validee(bigint);
+--   drop function if exists interne.l044_choix(text, text, text, text, integer, integer, text[]), interne.l044_camion_libres(text, text, text),
+--     interne.l044_dispo(text, text, text[]), interne.l044_tampon(text, text), interne.l044_fournisseur(text), interne.l044_marque(boolean),
+--     interne.l044_auto();
+--   -- 4) types d'alerte : les alertes « a_regulariser » / « auto_manuel » déjà créées restent ; la contrainte d'avant est remise
+--   --    sans revérifier les lignes existantes :
 --   alter table public.drop_alertes drop constraint if exists drop_alertes_type_check;
 --   alter table public.drop_alertes add constraint drop_alertes_type_check check (type in ('ecart_prix', 'ticket_manquant',
 --     'manque_depot', 'camion_ancien', 'livre_sans_confirmation', 'tampon_ancien', 'tampon_epuise')) not valid;
---   -- la colonne fournisseur_prix.par_defaut, son index et les réglages peuvent rester (lus par rien d'autre)
+--   -- la colonne fournisseur_prix.par_defaut, son index et les réglages peuvent rester (lus par rien d'autre ; la 044 se réapplique)
 --   commit;
 --   puis revenir à l'appli v7.5.211.
 

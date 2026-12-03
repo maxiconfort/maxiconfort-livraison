@@ -507,6 +507,28 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   e = await livrer('livreur', '#Z2');
   test('« livré » de nouveau refusé DECOUPAGE_REQUIS, rien créé', /DECOUPAGE_REQUIS/.test(e || '') && (await nb("public.commande_pieces where cmd_id = '#Z2'")) === 0, e);
 
+  // =========================================================================================================================
+  console.log('\n15. RETOUR ARRIÈRE COMPLET (texte en tête de la 044, joué tel quel), comportement d\'avant, puis 044 RÉAPPLIQUÉE');
+  const src44 = lireMigration('044_livreur_automatique.sql').split('\r').join('');
+  const ra = src44.indexOf('--   begin;'), rb = src44.indexOf('--   commit;', ra);
+  const retour = src44.slice(ra, rb + '--   commit;'.length).split('\n').map((l) => l.replace(/^--   /, '')).join('\n');
+  await interrupteur('1');   // même interrupteur allumé : après le retour arrière, plus rien d'automatique
+  let eRa = null; await contexte(P); try { await db.exec(retour); } catch (err) { eRa = err.message; } finally { await db.exec('reset role'); }
+  const restes = Number((await un(P, "select count(*)::int as n from pg_proc p join pg_namespace s on s.oid = p.pronamespace where (s.nspname = 'interne' and p.proname like 'l044\\_%') or (s.nspname = 'public' and p.proname like 'liv\\_%')")).n);
+  const declRestes = Number((await un(P, "select count(*)::int as n from pg_trigger where tgname in ('commandes_auto_044', 'commandes_auto_044_apres', 'depenses_auto_044')")).n);
+  test('retour arrière COMPLET exécuté sans erreur : aucune fonction l044_ / liv_ ni déclencheur de la 044 restant', eRa === null && restes === 0 && declRestes === 0, { eRa, restes, declRestes });
+  await interrupteur('1');
+  await cmd('#RB', [{ produitId: 'px', qte: 1 }], 60);
+  e = await livrer('livreur', '#RB');
+  test('après le retour arrière (interrupteur allumé quand même) : comportement d\'avant, « livré » refusé DECOUPAGE_REQUIS',
+    /DECOUPAGE_REQUIS/.test(e || '') && (await nb("public.commande_pieces where cmd_id = '#RB'")) === 0, e);
+  test('après le retour arrière : dépense « auto-… » de nouveau modifiable directement par l\'administrateur (garde retirée)',
+    (await echec('admin', 'update public.depenses set comment = comment where id = $1', [idA2])) === null);
+  let eRe = null; try { await db.exec(lireMigration('044_livreur_automatique.sql')); } catch (err) { eRe = err.message; }
+  e = await livrer('livreur', '#RB');
+  test('044 RÉAPPLIQUÉE après le retour arrière : auto-contrôle passé, « livré » de nouveau traité par la base', eRe === null && e === null
+    && (await nb("public.commande_pieces where cmd_id = '#RB' and livraison = 'livree'")) === 1, { eRe, e });
+
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ÉCHEC DU BANC 044 :', e && e.stack || e); process.exit(1); });
