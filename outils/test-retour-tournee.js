@@ -53,6 +53,8 @@ function nouveauBac(role) {
     'function lvReporter(tid, idx, statut)', 'function lvFermerReport()', 'function lvValiderReport()', 'function lvAbsent(tid, idx)',
     // v7.5.130 : dépenses du livreur
     'function ouvrirDepenseLivreur(cible)', 'function depLvSelectMode(mode)', 'async function validerDepenseLivreur()', 'function rtLignesDepenses(r)', 'function rtEchapper(s)', 'function renderLivreurCaisse(t)',
+    // v7.5.212 : dépenses automatiques (livreur simplifié, migration 044)
+    'function rtDepenseAuto(d)', 'function rtDepenseAchat(d)', 'function rtAchatsMixtes(liste)',
     // v7.5.135 : contrôles des dépenses (tournée clôturée, point de caisse validé, journal)
     'function rtRemiseValideeTournee(t)', 'function depLvTourneeVisee(cible)', 'function depLvControle(t)', 'function depLvAuteur()', 'function depLvQuand()',
     // v7.5.171 : verrou du point de caisse validé (tous les chemins des dépenses)

@@ -1556,6 +1556,8 @@ html .nav-plus .ni{font-size:14.5px}
     </div>
 
     <div id="fin-sub-traiter">
+    <!-- v7.5.212 : bénéfice du jour (administrateur seulement, calculé par la base : liv_benefice_jour) -->
+    <div class="card" id="fin-benefice" style="display:none;margin-bottom:18px"></div>
     <!-- KPIs -->
     <div class="g4" style="margin-bottom:18px">
       <div class="kpi gr"><div class="kpi-ico">💶</div><div class="kpi-v" id="fin-ca">—</div><div class="kpi-l">CA période</div></div>
@@ -6290,7 +6292,107 @@ async function dropRpc(nom, params) {
   return { statut: resp.status, httpOk: resp.ok, corps: corps, absente: resp.status === 404 || !!(corps && corps.code === 'PGRST202') };
 }
 var _dropVerifEchecA = 0; // v7.5.211 : dernière vérification sans réponse exploitable (réseau, 5xx)
+// v7.5.212 — LIVREUR SIMPLIFIÉ (migration 044, interrupteur parametres.livreur_auto_actif, ÉTEINT par défaut) : interrupteur
+// allumé, la BASE déclare elle-même provenance, achat (payé en espèces, dépense de la tournée) et livraison des pièces au
+// « Livré » d'une commande concernée. L'appli n'affiche alors plus rien du contrôle pièce par pièce pour ces commandes (ni
+// provenance, ni « Enlevé et payé », ni pièces livrées), ne bloque plus « Livré » et n'envoie plus de confirmation : le livreur
+// livre, fait signer, indique Livré / Reporté / Absent et le paiement. Collaboratrice : comportement d'avant (la base ne
+// l'automatise pas). Fonction absente (044 pas appliquée) ou interrupteur éteint : comportement d'avant, inchangé.
+var dropAutoEtat = null, _dropAutoLuA = 0;
+try { dropAutoEtat = localStorage.getItem('mx_liv_auto') === '1' ? true : null; } catch(e) {}
+function dropAutoVerifier(force) {
+  if (!force && _dropAutoLuA && Date.now() - _dropAutoLuA < 300000) return Promise.resolve(dropAutoEtat === true);
+  _dropAutoLuA = Date.now();
+  return dropRpc('liv_auto_actif', {}).then(function(r) {
+    if (r.absente) dropAutoEtat = false;
+    else if (r.httpOk && typeof r.corps === 'boolean') dropAutoEtat = r.corps;
+    else return dropAutoEtat === true;   // pas de réponse exploitable (réseau, session) : état gardé
+    try { if (dropAutoEtat) localStorage.setItem('mx_liv_auto', '1'); else localStorage.removeItem('mx_liv_auto'); } catch(e) {}
+    return dropAutoEtat === true;
+  }, function() { return dropAutoEtat === true; });
+}
+// la base traite-t-elle seule cette commande au « Livré » ? Pure : auto = interrupteur allumé ET module 041 actif,
+// roleS = rôle de la session, c = la commande (inconnue de l'appareil = tenue pour concernée, comme dropCmdConcernee)
+function dropAutoPourDe(auto, roleS, c) { if (!auto || roleS === 'collab') return false; return dropCmdConcernee(c); }
+function dropAutoPour(cmdId) {
+  try { return dropAutoPourDe(dropAutoEtat === true && dropModuleActif(), (typeof role !== 'undefined') ? role : '', dropCmdDe(cmdId)); } catch(e) { return false; }
+}
+// v7.5.212 : LISTE DU MATIN (base : liv_liste_matin, même règle que le « Livré », dans l'ordre des arrêts ; AUCUN prix) —
+// « Au dépôt : … » / « À acheter chez <fournisseur> : … » / « À régulariser » (bureau). Affichée en tête de « Ma tournée »
+// quand l'interrupteur est allumé ; relue au plus toutes les 2 min. Pure : L = réponse de la base.
+function dropListeMatinHtmlDe(L) {
+  if (!L || !L.ok) return '';
+  var dep = L.depot || [], ach = L.acheter || [], reg = L.a_regulariser || [];
+  if (!dep.length && !ach.length && !reg.length) return '';
+  var art = function(a) { return '<div style="padding:2px 0">• <strong>' + dropEchap(a.qte) + ' ×</strong> ' + dropEchap(a.libelle) + '</div>'; };
+  var h = '<div class="lv-card" id="lv-liste-matin" style="border:2px solid var(--blue)"><div style="font-size:13px;font-weight:900;color:var(--blue);text-transform:uppercase;margin-bottom:6px">📋 Liste du matin</div>';
+  if (dep.length) h += '<div style="font-size:14px;font-weight:800;margin-top:4px">🏠 Au dépôt :</div><div style="font-size:14px;padding-left:6px">' + dep.map(art).join('') + '</div>';
+  ach.forEach(function(f) {
+    h += '<div style="font-size:14px;font-weight:800;margin-top:8px">🏭 À acheter chez ' + dropEchap(f.fournisseur || 'fournisseur') + ' :</div>' +
+      (f.adresse ? '<div style="font-size:12px;color:var(--t2);padding-left:6px">' + dropEchap(f.adresse) + '</div>' : '') +
+      '<div style="font-size:14px;padding-left:6px">' + (f.articles || []).map(art).join('') + '</div>';
+  });
+  if (reg.length) h += '<div style="font-size:13px;font-weight:800;margin-top:8px;color:var(--orange)">⚠️ À voir avec le bureau : ' + reg.map(function(x) { return dropEchap(x.libelle); }).join(', ') + '</div>';
+  return h + '</div>';
+}
+var dropListesMatin = {}, _dropListeEnCours = {};
+function dropListeMatinHtml(t) {
+  if (!t || !t.id || dropAutoEtat !== true || (typeof role !== 'undefined' && role === 'collab')) return '';
+  if (!(t.stops || []).some(function(s) { return s && s.cmdId && s.statut !== 'livré' && s.statut !== 'annulé'; })) return '';
+  var e = dropListesMatin[t.id];
+  if (!e || Date.now() - e.at > 120000) dropChargerListeMatin(t.id);
+  return e ? dropListeMatinHtmlDe(e.corps) : '';
+}
+function dropChargerListeMatin(tid) {
+  if (_dropListeEnCours[tid]) return;
+  _dropListeEnCours[tid] = true;
+  dropRpc('liv_liste_matin', { p_tournee_id: tid }).then(function(r) {
+    var avant = JSON.stringify((dropListesMatin[tid] || {}).corps || null);
+    dropListesMatin[tid] = { at: Date.now(), corps: (r.httpOk && r.corps && r.corps.ok) ? r.corps : ((dropListesMatin[tid] || {}).corps || null) };
+    if (JSON.stringify(dropListesMatin[tid].corps) !== avant) { try { dropRafraichir(); } catch(e) {} }
+  }, function() {}).then(function() { delete _dropListeEnCours[tid]; });
+}
+// v7.5.212 : BÉNÉFICE DU JOUR (administrateur seulement ; la base refuse toute autre session) — page Encaissements.
+// Par commande livrée : prix TTC ÷ (1 + TVA) × (1 − taux de charges) − coût d'achat HT ; coût inconnu = « incomplet », jamais 0.
+var dropBenef = { date: '', corps: null, at: 0, enCours: false };
+function dropBeneficeHtmlDe(b) {
+  if (!b) return '<div style="font-size:13px;color:var(--t3)">Chargement…</div>';
+  if (!b.ok) return '<div style="font-size:13px;color:var(--t3)">' + dropEchap(DROP_ERREURS[b.erreur] || 'Bénéfice indisponible (migration 044 pas encore appliquée ?)') + '</div>';
+  var ETAT = { complet: '', estime: ' <small style="color:var(--t3)">(coût estimé au revient)</small>', incomplet: ' <strong style="color:var(--orange)">incomplet</strong>', reglage_manquant: '' };
+  var h = '<div style="font-size:30px;font-weight:900;color:' + (b.benefice == null ? 'var(--t3)' : (b.benefice >= 0 ? 'var(--green)' : 'var(--red)')) + '">' +
+    (b.benefice == null ? 'non calculé' : dropEur(b.benefice)) + '</div>';
+  if (b.reglage_manquant) h += '<div style="font-size:12px;font-weight:700;color:var(--orange)">Taux de charges non renseigné (page Dropshipping, Réglages) : bénéfice non calculé.</div>';
+  h += '<div style="font-size:12px;color:var(--t2)">' + b.commandes_comptees + ' commande(s) comptée(s)' + (b.commandes_incompletes ? ' · <strong style="color:var(--orange)">' + b.commandes_incompletes + ' incomplète(s) (coût inconnu), non comptée(s)</strong>' : '') +
+    ((b.province_non_calculee || []).length ? ' · ' + b.province_non_calculee.length + ' province (GLS) non calculée(s)' : '') + '</div>';
+  var cmds = b.commandes || [];
+  if (cmds.length) h += '<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:8px"><tr style="text-align:left;color:var(--t3)"><th>Commande</th><th>Vente HT</th><th>Coût HT</th><th>Bénéfice</th></tr>' +
+    cmds.map(function(c) {
+      return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a></td><td>' + dropEur(c.vente_ht) + '</td><td>' +
+        (c.cout_inconnu ? '<span style="color:var(--orange)">' + c.cout_inconnu + ' inconnu(s)</span>' : dropEur(c.cout_ht)) + '</td><td>' + (c.benefice == null ? '—' : dropEur(c.benefice)) + (ETAT[c.etat] || '') + '</td></tr>';
+    }).join('') + '</table>';
+  return h;
+}
+function dropBeneficeCarte() {
+  var el = document.getElementById('fin-benefice'); if (!el) return;
+  if (typeof role === 'undefined' || role !== 'admin') { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = '';
+  if (!dropBenef.date) { var d = new Date(); dropBenef.date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  el.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div class="card-t" style="margin:0">💶 Bénéfice du jour</div>' +
+    '<input type="date" value="' + dropEchap(dropBenef.date) + '" onchange="dropBenef.date=this.value;dropBenef.corps=null;dropBenef.at=0;dropBeneficeCarte()" style="padding:6px;border-radius:8px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"></div>' +
+    '<div style="margin-top:8px">' + dropBeneficeHtmlDe(dropBenef.corps) + '</div>';
+  if ((!dropBenef.corps || Date.now() - dropBenef.at > 60000) && !dropBenef.enCours) {
+    dropBenef.enCours = true;
+    var dDem = dropBenef.date;
+    dropRpc('liv_benefice_jour', { p_date: dDem }).then(function(r) {
+      if (dDem !== dropBenef.date) return;
+      dropBenef.corps = r.httpOk && r.corps ? r.corps : { ok: false, erreur: r.absente ? '' : 'refus' };
+      dropBenef.at = Date.now();
+      dropBeneficeCarte();
+    }, function() {}).then(function() { dropBenef.enCours = false; });
+  }
+}
 async function dropVerifier() {
+  try { dropAutoVerifier(); } catch(e) {}   // v7.5.212 : au plus une lecture de l'interrupteur toutes les 5 min
   if (dropActif === true) return true;
   // v7.5.211 (incident du 27/11, base saturée) : après une vérification sans réponse, pas de nouvelle avant 15 s (avant : une à chaque
   // affichage) ; l'état reste celui d'avant (inconnu = « Livré » bloqué pour nos livreurs, comme après un échec)
@@ -6431,7 +6533,7 @@ async function dropChargerPieces(cmdId) {
 // v7.5.211 (défaut observé en production) : pièces d'une commande NON concernée (découpée par une version précédente à l'ouverture
 // de sa fiche) jamais prises en compte : ni blocage, ni confirmation envoyée, ni attente de la déduction — SAUF si l'une d'elles
 // a déjà été déclarée (avis chatgpt-review sur df07c0d, point 3 : la base la contrôle toujours, cf. dropCmdControlee)
-function dropPiecesDe(cmdId) { return (dropModuleActif() && dropPieces[cmdId] && dropCmdControlee(cmdId)) ? (dropPieces[cmdId].pieces || []) : []; }
+function dropPiecesDe(cmdId) { if (dropAutoPour(cmdId)) return []; /* v7.5.212 : la base s'en charge */ return (dropModuleActif() && dropPieces[cmdId] && dropCmdControlee(cmdId)) ? (dropPieces[cmdId].pieces || []) : []; }
 function dropTvaDe(cmdId) { return dropTva(dropPieces[cmdId] && dropPieces[cmdId].tva); }
 // pièces de toutes les commandes RANOU d'une tournée (une à la fois), puis nouvel affichage
 var _dropChargementEnCours = {};
@@ -6448,6 +6550,7 @@ async function dropChargerTournee(t, apres, force) {
       var s = t.stops[i]; if (!s || !s.cmdId) continue;
       var c = (typeof findCmdForStop === 'function') ? findCmdForStop(s) : null;
       if (c && (c.transporteur || 'RANOU') !== 'RANOU') continue;
+      if (dropAutoPour(s.cmdId)) continue; // v7.5.212 : livreur simplifié, la base découpe et déclare au « Livré »
       if (c && !dropCmdControlee(s.cmdId)) continue; // v7.5.211 : commande non concernée (sans livreur) jamais découpée ; pièces déjà déclarées : relues sans création
       if (!force && dropPieces[s.cmdId] && Date.now() - (dropPieces[s.cmdId].at || 0) < 60000) continue; // relu au plus une fois par minute
       var avant = JSON.stringify(dropPieces[s.cmdId] && dropPieces[s.cmdId].pieces);
@@ -6580,6 +6683,7 @@ function dropConfEnFile(cmdId) {
 }
 function dropDeductionPermise(cmdId) {
   if (!cmdId) return true;
+  if (dropAutoPour(cmdId)) return true; // v7.5.212 : la base a déjà retiré le stock au « Livré » (la demande répond « déjà fait »)
   if (!dropCmdControlee(cmdId)) return true; // v7.5.211 : commande non concernée (aucune pièce déjà déclarée) : la déduction n'attend aucune pièce
   return dropDeductionPermiseDe(dropPieces[cmdId], dropConfEnFile(cmdId), dropConfEtat[cmdId], dropModuleActif());
 }
@@ -6610,6 +6714,7 @@ function dropEtatInconnu() { return dropActif === null && dropActifCache !== tru
 // tout de suite ; à l'affichage (demande absente), jamais plus d'une lecture par commande toutes les 5 min après un échec
 function dropBloqueLivre(cmdId, demande) {
   if (!cmdId) return '';
+  if (dropAutoPour(cmdId)) return ''; // v7.5.212 : livreur simplifié, jamais bloqué (la base déclare tout au « Livré »)
   var inconnu = dropEtatInconnu();
   if (!dropModuleActif() && !inconnu) return '';
   // v7.5.201 : commande livrée par nos livreurs (pas GLS) ; pièces jamais lues (hors ligne) ou découpage périmé = BLOQUÉ
@@ -6848,7 +6953,7 @@ async function dropPageInit() {
   if (!(await dropVerifier())) { el.innerHTML = '<div class="card">⏳ Module non disponible : la migration 041 n\'est pas encore appliquée sur la base.</div>'; return; }
   if (!dropAdm.date) { var d = new Date(); dropAdm.date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   var res = await Promise.all([dropLire('fournisseurs', 'select=*&order=nom'), dropLire('fournisseur_prix', 'select=*'), dropLire('drop_produits', 'select=*'),
-    dropRpc('drop_controler', {}), dropRpc('drop_bilan_jour', { p_date: dropAdm.date }), dropLire('parametres', 'select=cle,valeur&cle=like.drop_*'),
+    dropRpc('drop_controler', {}), dropRpc('drop_bilan_jour', { p_date: dropAdm.date }), dropLire('parametres', 'select=cle,valeur&or=(cle.like.drop_*,cle.in.(livreur_auto_actif,benefice_taux_charges_pct))'),
     dropRpc('drop_tampon_etat', {})]);
   dropAdm.fournisseurs = res[0] || []; dropAdm.prix = res[1] || []; dropAdm.actifs = res[2] || [];
   dropAdm.alertes = (res[3].corps && res[3].corps.alertes) || []; dropAdm.bilan = res[4].corps && res[4].corps.ok ? res[4].corps : null;
@@ -6906,13 +7011,19 @@ function dropPageRendre() {
       var prixP = A.prix.filter(function(x) { return x.produit_id === p.id; });
       return '<div style="padding:8px 0;border-top:1px solid var(--brd);font-size:13px"><div style="display:flex;gap:8px;align-items:center"><span style="flex:1"><strong>' + dropEchap(p.nom) + '</strong> <small style="color:var(--t3)">stock ' + (parseInt(p.stock, 10) || 0) + '</small></span>' +
         '<button class="btn btn-sm' + (on ? ' btn-p' : '') + '" onclick="dropActiver(\'' + dropEchap(p.id) + '\',' + (!on) + ')">' + (on ? '✅ Dropshipping activé' : 'Activer le dropshipping') + '</button></div>' +
-        '<div style="margin-top:4px">' + prixP.map(function(x) { return '<span style="display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border-radius:8px;background:var(--bg2);opacity:' + (x.actif ? 1 : .5) + '">' + dropEchap(nomF(x.fournisseur_id)) + ' : ' + dropEur(x.prix_achat_ht) + ' HT <a href="#" onclick="dropPrixActif(' + x.id + ',' + (!x.actif) + ');return false">' + (x.actif ? '✖' : '↺') + '</a></span>'; }).join('') +
+        '<div style="margin-top:4px">' + prixP.map(function(x) { return '<span style="display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border-radius:8px;background:var(--bg2);opacity:' + (x.actif ? 1 : .5) + '">' + dropEchap(nomF(x.fournisseur_id)) + ' : ' + dropEur(x.prix_achat_ht) + ' HT <a href="#" onclick="dropPrixActif(' + x.id + ',' + (!x.actif) + ');return false">' + (x.actif ? '✖' : '↺') + '</a>' +
+          (x.par_defaut ? ' <strong title="Fournisseur par défaut des achats automatiques">★ par défaut</strong>' : (x.actif ? ' <a href="#" title="Choisir comme fournisseur par défaut des achats automatiques" onclick="dropParDefaut(\'' + dropEchap(p.id) + '\',' + x.id + ');return false">☆</a>' : '')) + '</span>'; }).join('') +
         '<select id="drop-pf-' + dropEchap(p.id) + '" style="padding:4px;border-radius:6px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"><option value="">Fournisseur…</option>' + A.fournisseurs.filter(function(f) { return f.actif; }).map(function(f) { return '<option value="' + f.id + '">' + dropEchap(f.nom) + '</option>'; }).join('') + '</select> ' +
         '<input id="drop-pp-' + dropEchap(p.id) + '" placeholder="Prix HT" inputmode="decimal" style="width:80px;padding:4px;border-radius:6px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"> <button class="btn btn-sm" onclick="dropAjouterPrix(\'' + dropEchap(p.id) + '\')">Enregistrer le prix</button></div></div>';
     }).join('') + '</div>';
+  // v7.5.212 : interrupteur du livreur simplifié (migration 044) — absent de la base = 044 pas encore appliquée
+  var _autoOn = /^(1|oui|true|on)$/i.test(String(rg.livreur_auto_actif || '').trim());
   h += '<div class="card"><div class="card-t">⚙️ Réglages</div>' +
+    (rg.livreur_auto_actif === undefined ? '' : '<div style="display:flex;gap:8px;align-items:center;padding:6px 0 10px;font-size:13px;border-bottom:1px solid var(--brd);margin-bottom:6px"><span style="flex:1"><strong>Livreur simplifié</strong> : la base déclare provenance et achat (espèces, dépense de la tournée) au « Livré »<br><small style="color:var(--t3)">Fournisseur par défaut : ★ sur les prix ci-dessus ; sinon le moins cher.</small></span>' +
+      '<button class="btn btn-sm' + (_autoOn ? ' btn-p' : '') + '" onclick="dropBasculerAuto(' + (!_autoOn) + ')">' + (_autoOn ? '✅ Allumé' : '⏸ Éteint') + '</button></div>') +
     [['drop_camion_alerte_jours', 'Alerte : pièce achetée dans le camion depuis plus de (jours)'], ['drop_tampon_alerte_jours', 'Alerte : lot du stock tampon non écoulé depuis plus de (jours)'], ['drop_gls_cout_commande_ht', 'Coût GLS HT par commande (vide = non renseigné)'],
-     ['drop_charges_fixes_jour_ht', 'Charges fixes du jour HT (vide = non comptées)'], ['drop_tva_pct', 'TVA (%) : ventes passées en HT, TTC attendu chez le fournisseur, coût HT des achats']].map(function(r) {
+     ['drop_charges_fixes_jour_ht', 'Charges fixes du jour HT (vide = non comptées)'], ['drop_tva_pct', 'TVA (%) : ventes passées en HT, TTC attendu chez le fournisseur, coût HT des achats'],
+     ['benefice_taux_charges_pct', 'Taux de charges (%) du bénéfice du jour (vide = bénéfice non calculé)']].map(function(r) {
       return '<div style="display:flex;gap:8px;align-items:center;padding:4px 0;font-size:13px"><span style="flex:1">' + r[1] + '</span><input id="drop-rg-' + r[0] + '" value="' + dropEchap(rg[r[0]] || '') + '" inputmode="decimal" style="width:90px;padding:6px;border-radius:6px;border:1px solid var(--brd2);background:var(--bg);color:var(--text)"></div>';
     }).join('') + '<button class="btn btn-p" style="margin-top:8px" onclick="dropSauverReglages()">Enregistrer les réglages</button></div>';
   el.innerHTML = h;
@@ -6940,8 +7051,22 @@ async function dropAjouterPrix(produitId) {
 }
 async function dropPrixActif(id, actif) { if (await dropEcrire('fournisseur_prix', { actif: !!actif }, 'id=eq.' + id)) dropPageInit(); }
 async function dropAlerteVue(id) { var r = await dropRpc('drop_alerte_vue', { p_id: id }); if (r.httpOk) dropPageInit(); }
+// v7.5.212 : fournisseur par défaut d'une référence (un seul : l'ancien est retiré d'abord)
+async function dropParDefaut(produitId, prixId) {
+  if (!(await dropEcrire('fournisseur_prix', { par_defaut: false }, 'produit_id=eq.' + encodeURIComponent(produitId) + '&par_defaut=is.true'))) return;
+  if (await dropEcrire('fournisseur_prix', { par_defaut: true }, 'id=eq.' + prixId)) { toast('✅ Fournisseur par défaut enregistré', 'ok'); dropPageInit(); }
+}
+async function dropBasculerAuto(on) {
+  if (!confirm(on ? 'ALLUMER le livreur simplifié ?\n\nAu « Livré », la base déclarera seule la provenance de chaque article (dépôt, sinon achat payé en espèces chez le fournisseur par défaut, avec la dépense de la tournée).'
+                  : 'ÉTEINDRE le livreur simplifié ?\n\nLe livreur devra de nouveau déclarer chaque pièce (provenance, « Enlevé et payé »).')) return;
+  if (await dropEcrire('parametres', { cle: 'livreur_auto_actif', valeur: on ? '1' : '0' })) {
+    toast(on ? '✅ Livreur simplifié allumé' : '⏸ Livreur simplifié éteint', 'ok');
+    try { dropAutoVerifier(true); } catch(e) {}
+    dropPageInit();
+  }
+}
 async function dropSauverReglages() {
-  var cles = ['drop_camion_alerte_jours', 'drop_tampon_alerte_jours', 'drop_gls_cout_commande_ht', 'drop_charges_fixes_jour_ht', 'drop_tva_pct'], tout = true;
+  var cles = ['drop_camion_alerte_jours', 'drop_tampon_alerte_jours', 'drop_gls_cout_commande_ht', 'drop_charges_fixes_jour_ht', 'drop_tva_pct', 'benefice_taux_charges_pct'], tout = true;
   for (var i = 0; i < cles.length; i++) {
     var v = String((document.getElementById('drop-rg-' + cles[i]) || {}).value || '').trim();
     if (v && isNaN(parseFloat(v.replace(',', '.')))) { toast('Valeur invalide : ' + v, 'err'); return; }
@@ -14907,7 +15032,7 @@ function renderLivreur() {
 
   // v7.5.199 : pièces des commandes de la tournée (dropshipping), relues au plus une fois par minute ; nouvel affichage si elles changent
   if (role === 'livreur' && typeof dropChargerTournee === 'function') { try { dropChargerTournee(t, function() { if (typeof dropRafraichir === 'function') dropRafraichir(); }); } catch(e) {} }
-  document.getElementById('lv-list').innerHTML = t.stops.map(function(s, i) {
+  document.getElementById('lv-list').innerHTML = ((typeof dropListeMatinHtml === 'function') ? dropListeMatinHtml(t) : '') + t.stops.map(function(s, i) { // v7.5.212 : liste du matin en tête
     var st  = s.statut || 'en-attente';
     var cfg = stColors[st] || stColors['en-attente'];
     var done = st === 'livré';
@@ -16648,6 +16773,7 @@ function getCmdsLivresParTournee(t) {
 
 function finRender() {
   // Guard allégé : continuer même si page finance pas visible
+  try { if (typeof dropBeneficeCarte === 'function') dropBeneficeCarte(); } catch(e) {} // v7.5.212 : bénéfice du jour (administrateur)
 
   const { du, au } = finGetRange();
   const cmds = finFiltrer(du, au);
@@ -17316,6 +17442,14 @@ function finRender() {
 // total CB encaissé par le livreur.
 // v7.5.129 : lignes du point de caisse d'une tournée (Retour de tournée, page Encaissements)
 function rtEchapper(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+// v7.5.212 (livreur simplifié, migration 044) : dépense créée par la base au « Livré » (identifiant « auto-<achat> ») ; achat
+// saisi à la main = dépense d'achat qui n'est pas automatique. Les deux sur la même tournée : avertissement (double compte ?). Pures.
+function rtDepenseAuto(d) { return !!(d && String(d.id || '').indexOf('auto-') === 0); }
+function rtDepenseAchat(d) { var c = String((d && d.cat) || '').toLowerCase(); return c.indexOf('achat') > -1 || c.indexOf('fournisseur') > -1; }
+function rtAchatsMixtes(liste) {
+  var l = liste || [];
+  return l.some(rtDepenseAuto) && l.some(function(d) { return !rtDepenseAuto(d) && rtDepenseAchat(d); });
+}
 // v7.5.130 : dépenses d'une tournée (Retour de tournée) : une ligne par dépense (✏️ corriger), + Ajouter.
 function rtLignesDepenses(r) {
   var t = r && r.t; if (!t) return '';
@@ -17325,7 +17459,7 @@ function rtLignesDepenses(r) {
   toutes.forEach(function(d) {
     var txt = rtDepenseTexte(d.comment), jr = rtDepenseJournal(d.comment); // v7.5.135 : journal des corrections affiché
     h += '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 0;color:var(--t2)">' +
-      '<span>' + rtEchapper(d.cat || 'Dépense') + (txt ? ' — ' + rtEchapper(String(txt).substring(0, 40)) : '') + (d.modePaie === 'CB' ? ' <span style="color:var(--bd)">(CB société, non déduite)</span>' : '') + '</span>' +
+      '<span>' + (rtDepenseAuto(d) ? '<strong title="Achat déclaré par la base au « Livré » (livreur simplifié)">🤖 AUTO</strong> ' : '') + rtEchapper(d.cat || 'Dépense') + (txt ? ' — ' + rtEchapper(String(txt).substring(0, 40)) : '') + (d.modePaie === 'CB' ? ' <span style="color:var(--bd)">(CB société, non déduite)</span>' : '') + '</span>' +
       '<span style="white-space:nowrap"><strong style="color:' + (d.modePaie === 'CB' ? 'var(--bd)' : 'var(--red)') + '">− ' + paiEur(d.montant) + '</strong>' +
       (fige ? '' : ' <button onclick="ouvrirDepenseLivreur({ tid: \'' + t.id + '\', depId: \'' + rtEchapper(d.id) + '\' })" title="Corriger" style="background:none;border:none;cursor:pointer;font-size:13px;padding:2px 4px">✏️</button>') + '</span></div>' +
       (jr.length ? '<div style="padding:0 0 4px 10px;font-size:11px;color:var(--t3)">' + jr.map(function(l){ return '🕓 Corrigée le ' + rtEchapper(l); }).join('<br>') + '</div>' : '');
@@ -17333,6 +17467,7 @@ function rtLignesDepenses(r) {
   if (fige) h += '<div style="margin-top:4px;font-size:11px;font-weight:700;color:var(--t3)">🔒 Point de caisse validé : dépenses figées (annuler la validation pour corriger)</div>';
   else h += '<button onclick="ouvrirDepenseLivreur({ tid: \'' + t.id + '\' })" style="margin-top:4px;padding:6px 12px;border-radius:8px;border:1.5px dashed var(--red);background:transparent;color:var(--rd);font-size:12px;font-weight:700;cursor:pointer;font-family:var(--font)">+ Ajouter une dépense du livreur</button>';
   if (r.point && r.point.aRembourser > 0) h += '<div style="margin-top:6px;font-weight:800;color:var(--rd)">Dépenses plus élevées que les espèces : ' + paiEur(r.point.aRembourser) + ' à rembourser au livreur</div>';
+  if (rtAchatsMixtes(toutes)) h += '<div style="margin-top:6px;font-weight:800;color:var(--orange)">⚠️ Achat automatique ET achat saisi à la main sur cette tournée : vérifiez qu\'il n\'y a pas de double compte</div>'; // v7.5.212
   return h + '</div>';
 }
 function rtLignesPoint(p, eur) {
