@@ -121,11 +121,38 @@ export function prenomSms(client: unknown): string {
   return '';
 }
 
-/** Champs d'un détail de sms-avis qui portent une donnée client (nom, téléphone, nom Google). */
-export const CHAMPS_CLIENT = ['client', 'to', 'tel', 'nomGoogle'];
-/** Réponse en mode aperçu ou dryRun (revue Codex #36) : chaque détail est renvoyé SANS nom ni téléphone. Pur. */
-export function detailsSansClient(details: Record<string, unknown>[]): Record<string, unknown>[] {
-  return details.map((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !CHAMPS_CLIENT.includes(k))));
+/** Motifs d'exclusion de la facture → CODES fixes (revue Codex #36, 6e retour) : aucun texte libre (statut, canal, numéro) ne sort
+ *  dans l'aperçu, le réglage facture_sms_auto_dernier_apercu ni la réponse. Motif inconnu = 'autre'. Pur. */
+const CODES_MOTIF: [RegExp, string][] = [
+  [/^commande introuvable/, 'introuvable'], [/^commande annul/, 'annulee'], [/^non livr/, 'non_livree'], [/^non pay/, 'non_payee'],
+  [/^factur[ée]e par /, 'marketplace'], [/historique\)$/, 'deja_envoyee_historique'], [/^facture d[ée]j[àa] envoy/, 'deja_envoyee'],
+  [/SAV/, 'sav'], [/jeton/, 'sans_jeton'], [/pas de num[ée]ro de t[ée]l[ée]phone/, 'sans_telephone'], [/portable/, 'pas_portable'],
+  [/num[ée]ro de commande invalide/, 'numero_commande_invalide'], [/trop long/, 'texte_trop_long'], [/illisible/, 'lecture_illisible'],
+];
+export const CODES_MOTIF_CONNUS = [...CODES_MOTIF.map(([, c]) => c), 'autre'];
+export function codeMotif(motif: unknown): string {
+  const m = String(motif ?? '');
+  for (const [re, code] of CODES_MOTIF) if (re.test(m)) return code;
+  return 'autre';
+}
+
+/** Valeurs autorisées du champ « facture » d'un détail en aperçu / dryRun. */
+const FACTURE_APERCU = /^(inclurait|demandee|envoyee|exclue:[a-z_]+)$/;
+/** Codes (action, raison) : lettres minuscules, chiffres, « _ », « + » seulement (ex. skip_send, avis_deja_reserve, skip_attente_reprise_J+2). */
+const CODE = /^[a-zA-Z0-9_+]{1,48}$/;
+/** Réponse en mode aperçu ou dryRun (revue Codex #36, 6e retour) : chaque détail est RECONSTRUIT à partir d'une LISTE BLANCHE de
+ *  champs (numéro de commande, origine, action codée, raison codée, facture codée) ; aucun motif en texte libre, aucun nom, aucun
+ *  numéro de téléphone. Une valeur qui n'a pas la forme d'un code est remplacée par 'autre'. Pur. */
+export function detailsApercu(details: Record<string, unknown>[]): Record<string, unknown>[] {
+  const code = (v: unknown) => (CODE.test(String(v ?? '')) ? String(v) : 'autre');
+  return details.map((d) => {
+    const o: Record<string, unknown> = { id: /^#?[A-Za-z0-9-]{1,24}$/.test(String(d.id ?? '')) ? String(d.id) : 'autre', action: code(d.action) };
+    if (d.source === 'livraison' || d.source === 'reprise') o.source = d.source;
+    if (d.surValidation === true) o.surValidation = true;
+    if (d.reason !== undefined) o.reason = code(d.reason);
+    if (typeof d.facture === 'string') o.facture = FACTURE_APERCU.test(d.facture) ? d.facture : 'autre';
+    return o;
+  });
 }
 
 /** Erreur « fonction absente » AVÉRÉE (migration 047 non appliquée) : PostgREST PGRST202 ou Postgres 42883. Tout autre code

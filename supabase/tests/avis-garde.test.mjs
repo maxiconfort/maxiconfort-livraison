@@ -283,7 +283,9 @@ test('revue Codex #36 (5e retour) : un envoi INDÉTERMINÉ compte comme envoyé 
   assert.equal(statutIndetermine('échec'), false);
   assert.equal(statutApresAppel({ sent: true }), 'envoyé');
   assert.equal(statutApresAppel({ skipped: true, reason: 'x' }), null);
-  assert.equal(statutApresAppel({ error: 'envoi OVH échoué' }), 'échec');
+  assert.equal(statutApresAppel({ error: 'envoi OVH échoué', refus_ovh_certain: true }), 'échec', 'refus OVH explicitement identifié');
+  // 6e retour : toute autre erreur (interne, intermédiaire, sans drapeau) est INDÉTERMINÉE
+  for (const d of [{ error: 'envoi OVH échoué' }, { error: 'commande introuvable' }, { error: 'x', refus_ovh_certain: 'oui' }, { error: 'x', refus_ovh_certain: true, indetermine: true }]) assert.match(statutApresAppel(d), /^indéterminé/, JSON.stringify(d));
   assert.match(statutApresAppel({ error: 'envoi OVH INDÉTERMINÉ', indetermine: true }), /^indéterminé/);
   assert.match(statutApresAppel({}), /^indéterminé/, 'réponse illisible');
   assert.match(statutApresAppel(null, true), /^indéterminé/, 'appel interrompu');

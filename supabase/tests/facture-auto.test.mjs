@@ -83,10 +83,23 @@ test('historique : un échec CERTAIN ne compte pas comme facture envoyée ; envo
   assert.equal(F.ORS_STATUTS_QUI_COMPTENT, 'statut.is.null,statut.not.in.("échec","echec")');
 });
 
-test('aperçu / dryRun : les détails sont renvoyés sans nom, téléphone ni nom Google', () => {
-  const d = F.detailsSansClient([{ id: '#1', action: 'would_send', client: 'Nom Fictif', to: '0600000000', facture: 'inclurait' },
-    { id: '#2', action: 'skip_avis_google_deja_recu', nomGoogle: 'Nom Google Fictif', tel: '0700000000', motif: 'm' }]);
-  assert.deepEqual(d, [{ id: '#1', action: 'would_send', facture: 'inclurait' }, { id: '#2', action: 'skip_avis_google_deja_recu', motif: 'm' }]);
+test('aperçu / dryRun : détails RECONSTRUITS depuis une liste blanche, facture et motifs CODÉS (aucun texte libre)', () => {
+  const d = F.detailsApercu([
+    { id: '#1', source: 'livraison', action: 'would_send', client: 'Nom Fictif', to: '0600000000', facture: 'exclue:marketplace' },
+    { id: '#2', source: 'reprise', action: 'skip_avis_google_deja_recu', nomGoogle: 'Nom Google Fictif', tel: '0700000000', motif: 'm', dateAvis: '2026-01-01' },
+    { id: '#3', action: 'skip_doublon_numero', motif: 'avis deja envoye a ce numero 0612345678', transporteur: 'X', surValidation: true, cloture: '2026-01-01' },
+    { id: '#4', action: 'would_send', facture: 'exclue : facturée par Client Nomfictif' }]);
+  assert.deepEqual(d, [{ id: '#1', source: 'livraison', action: 'would_send', facture: 'exclue:marketplace' },
+    { id: '#2', source: 'reprise', action: 'skip_avis_google_deja_recu' }, { id: '#3', action: 'skip_doublon_numero', surValidation: true },
+    { id: '#4', action: 'would_send', facture: 'autre' }]);
+  const motifs = { 'commande annulée': 'annulee', 'non livrée (en-route)': 'non_livree', 'non payée (Partiel)': 'non_payee', 'facturée par Amazon': 'marketplace',
+    'facture déjà envoyée par SMS': 'deja_envoyee', 'facture déjà envoyée par SMS (historique)': 'deja_envoyee_historique',
+    'un SAV n’a pas de facture propre : envoyer celle de la commande d’origine': 'sav', 'commande sans lien de facture (pas de jeton de suivi)': 'sans_jeton',
+    'le numéro de cette commande n’est pas un portable (06 / 07) ou il est invalide : un fixe ne reçoit pas les SMS, la facture ne partirait pas': 'pas_portable',
+    'pas de numéro de téléphone sur cette commande : impossible d’envoyer la facture par SMS': 'sans_telephone',
+    'texte facture + avis trop long (plus de 2 SMS)': 'texte_trop_long', 'historique SMS illisible': 'lecture_illisible', 'Client Nomfictif 0612345678': 'autre' };
+  for (const [m, c] of Object.entries(motifs)) assert.equal(F.codeMotif(m), c, m);
+  for (const c of Object.values(motifs)) assert.ok(F.CODES_MOTIF_CONNUS.includes(c));
 });
 
 test('réservation commune des SMS d’avis : réservée / déjà prise / fonction absente AVÉRÉE / toute autre erreur = indisponible ; libération confirmée seulement', async () => {
@@ -169,44 +182,19 @@ test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais 
   assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu'\)/);
 });
 
-test('lecture complète et cohérente (revue Codex #36, 4e et 5e retours) : curseur sur la clé, total vérifié à chaque page et à la fin, mutation entre pages = reprise puis refus', async () => {
-  const { lireComplet } = await import('../functions/_shared/lecture-complete.ts');
-  // fausse table : plafond par réponse, compte exact (filtré par le curseur), crochet appelé AVANT chaque lecture
-  const table = (lignes, o = {}) => {
-    let appels = 0;
-    const base = () => { const q = { gtv: undefined, lim: 1000,
-      gt(c, v) { this.gtv = v; return this; }, order() { return this; }, limit(n) { this.lim = n; return this; },
-      then(ok, ko) { try { appels++; o.avant?.(appels, lignes); if (o.panne) return Promise.resolve({ data: null, error: { message: 'panne' }, count: null }).then(ok, ko);
-        const tri = [...lignes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).filter((r) => q.gtv === undefined || r.id > q.gtv);
-        const data = (o.doublon && q.gtv !== undefined ? [tri[0] && lignes.find((r) => r.id === q.gtv)].filter(Boolean) : []).concat(tri.slice(0, Math.min(q.lim, o.max || 1000)));
-        return Promise.resolve({ data, error: null, count: o.sansCompte ? null : tri.length }).then(ok, ko); } catch (e) { return Promise.reject(e).then(ok, ko); } } };
-      return q; };
-    return { base, appels: () => appels };
-  };
-  const L7 = () => Array.from({ length: 7 }, (_, i) => ({ id: i + 1 }));
-  assert.deepEqual((await lireComplet(table(L7(), { max: 3 }).base, 'id', 1000)).lignes.map((r) => r.id), [1, 2, 3, 4, 5, 6, 7], 'plafond du service plus petit que la page');
-  assert.equal((await lireComplet(table(L7()).base, 'id', 2)).lignes.length, 7);
-  assert.match((await lireComplet(table(L7(), { sansCompte: true }).base)).erreur, /inconnu/);
-  assert.match((await lireComplet(table(L7(), { panne: true }).base)).erreur, /panne/);
-  assert.match((await lireComplet(() => { throw new Error('réseau'); })).erreur, /réseau/);
-  // insertion AVANT le curseur entre deux pages (cas reproduit par la revue native) : détectée par le total final, reprise réussie
-  let fait = false;
-  const t1 = table([{ id: 2 }, { id: 3 }], { max: 1, avant: (n, l) => { if (n === 2 && !fait) { fait = true; l.push({ id: 1 }); } } });
-  const r1 = await lireComplet(t1.base, 'id', 1);
-  assert.deepEqual(r1.lignes.map((r) => r.id), [1, 2, 3], 'reprise depuis le début, la ligne insérée est lue');
-  // insertion APRÈS le curseur : détectée par le compte de la page suivante
-  fait = false;
-  const r2 = await lireComplet(table([{ id: 1 }, { id: 2 }], { max: 1, avant: (n, l) => { if (n === 2 && !fait) { fait = true; l.push({ id: 9 }); } } }).base, 'id', 1);
-  assert.deepEqual(r2.lignes.map((r) => r.id), [1, 2, 9]);
-  // suppression entre pages (même nombre si une autre ligne arrive) : remplacement d'une ligne lue → total final identique mais
-  // compte de page différent → reprise
-  fait = false;
-  const r3 = await lireComplet(table([{ id: 1 }, { id: 2 }, { id: 3 }], { max: 1, avant: (n, l) => { if (n === 2 && !fait) { fait = true; l.splice(2, 1); l.push({ id: 0 }); } } }).base, 'id', 1);
-  assert.deepEqual(r3.lignes.map((r) => r.id), [0, 1, 2]);
-  // la table change à CHAQUE lecture : refus après 3 essais
-  let k = 100;
-  const r4 = await lireComplet(table([{ id: 1 }, { id: 2 }], { max: 1, avant: (n, l) => { l.push({ id: ++k }); } }).base, 'id', 1);
-  assert.match(r4.erreur, /a changé pendant la lecture/); assert.match(r4.erreur, /3 essais/);
-  // ligne répétée par la base : refus (reprise puis erreur)
-  assert.match((await lireComplet(table(L7(), { max: 2, doublon: true }).base, 'id', 2)).erreur, /répétée|changé/);
+test('lecture ciblée (revue Codex #36, 6e retour) : UN appel, total exact ; tronquée, total inconnu, erreur = refus ; numéro retrouvé par ses 9 derniers chiffres', async () => {
+  globalThis.Deno ??= { env: { get: () => undefined } };
+  const LC = await import('../functions/_shared/lecture-ciblee.ts');
+  const q = (rep) => ({ lim: null, limit(n) { this.lim = n; return Promise.resolve(typeof rep === 'function' ? rep(n) : rep); } });
+  assert.deepEqual((await LC.lireEnUneFois(q({ data: [{ id: 1 }, { id: 2 }], error: null, count: 2 }))).lignes, [{ id: 1 }, { id: 2 }]);
+  const qq = q({ data: [], error: null, count: 0 }); await LC.lireEnUneFois(qq); assert.equal(qq.lim, LC.LIMITE_CIBLEE, 'plafond demandé');
+  assert.match((await LC.lireEnUneFois(q({ data: [{ id: 1 }], error: null, count: 3 }))).erreur, /tronquée/);
+  assert.match((await LC.lireEnUneFois(q({ data: [{ id: 1 }], error: null, count: null }))).erreur, /inconnu/);
+  assert.match((await LC.lireEnUneFois(q({ data: null, error: { message: 'panne' }, count: null }))).erreur, /panne/);
+  assert.match((await LC.lireEnUneFois({ limit() { throw new Error('réseau'); } })).erreur, /réseau/);
+  const re = (tel) => new RegExp(LC.motifNumero(tel).split(String.fromCharCode(92) + 'D').join('[^0-9]'));
+  for (const t of ['0612345678', '+33 6 12 34 56 78', '06.12.34.56.78', '0033612345678']) assert.ok(re('0612345678').test(t), t);
+  assert.ok(!re('0612345678').test('0612345679'));
+  assert.ok(!re('0612345678').test('06123456780'), 'ancré sur la fin');
+  assert.equal(LC.motifNumero('0612'), '');
 });

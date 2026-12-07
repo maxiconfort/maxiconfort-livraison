@@ -18,7 +18,6 @@ function cond(col, op, val) {
       case 'eq': return s === String(val);
       case 'neq': return s !== String(val);
       case 'gte': return s >= String(val);
-      case 'gt': return typeof v === 'number' ? v > Number(val) : s > String(val);   // 07/12/2026 : curseur de lecture-complete (clé numérique comparée en nombre)
       case 'lte': return s <= String(val);
       case 'like': return motif(val, false).test(s);
       case 'ilike': return motif(val, true).test(s);
@@ -42,7 +41,6 @@ class Requete {
   eq(c, v) { this.filtres.push(cond(c, 'eq', v)); return this; }
   neq(c, v) { this.filtres.push(cond(c, 'neq', v)); return this; }
   gte(c, v) { this.filtres.push(cond(c, 'gte', v)); return this; }
-  gt(c, v) { this.filtres.push(cond(c, 'gt', v)); return this; }
   lte(c, v) { this.filtres.push(cond(c, 'lte', v)); return this; }
   like(c, v) { this.filtres.push(cond(c, 'like', v)); return this; }
   ilike(c, v) { this.filtres.push(cond(c, 'ilike', v)); this.recherche = true; return this; }
@@ -71,7 +69,6 @@ class Requete {
     if (this.recherche && !this.op && pannes.includes(this.table + ':recherche')) return { data: null, error: { message: 'panne simulée ' + this.table + ':recherche' } };
     if (pannes.includes(this.table + ':' + (this.op || 'select'))) return { data: null, error: { message: 'panne simulée ' + this.table + ':' + (this.op || 'select') } };
     if (this.op) return this.ecrire();
-    if (typeof globalThis.__AVANT_LECTURE === 'function') globalThis.__AVANT_LECTURE(this.table);   // 07/12/2026 : modifie la base entre deux pages
     (globalThis.__REQUETES ||= []).push({ table: this.table, cols: this.cols, head: !!this.opts.head });
     let l = (globalThis.__FAUSSE_BASE?.[this.table] || []).filter((r) => this.filtres.every((f) => f(r)));
     const count = this.opts.count === 'exact' && !globalThis.__SANS_COMPTE ? l.length : null; // __SANS_COMPTE : la base ne rend pas le nombre exact

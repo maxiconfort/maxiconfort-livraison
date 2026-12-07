@@ -59,7 +59,7 @@ function preparer(mode, commandes, historique = []) {
     avis_relances_bloquees: [], parametres: mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }],
     sms_avis_envoi: [], // réservations de la migration 047 (table présente = migration appliquée)
   };
-  globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok'; A_LA_RELECTURE = null; APPEL_EN_PANNE = false; globalThis.__AVANT_LECTURE = undefined;
+  globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok'; A_LA_RELECTURE = null; APPEL_EN_PANNE = false;
   globalThis.__LIGNES_MAX_PAR_REPONSE = undefined; globalThis.__SANS_COMPTE = undefined;
 }
 const passer = async (corps = {}) => { const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify(corps) }));
@@ -98,8 +98,8 @@ test('APERÇU : le SMS d’avis part SEUL, la liste du jour (numéros et motifs 
   for (const a of appelsInternes) assert.equal(a.avecFacture, undefined);
   assert.deepEqual(j.factureAuto.inclurait, ['#3011']);
   assert.deepEqual(j.factureAuto.exclues.map((e) => e.id), ['#3012', '#3013']);
-  assert.match(j.factureAuto.exclues[0].motif, /facturée par TikTok Shop/);
-  assert.match(j.factureAuto.exclues[1].motif, /portable/);
+  assert.equal(j.factureAuto.exclues[0].motif, 'marketplace');   // 6e retour : motifs CODÉS
+  assert.equal(j.factureAuto.exclues[1].motif, 'pas_portable');
   const ap = globalThis.__FAUSSE_BASE.parametres.find((p) => p.cle === 'facture_sms_auto_dernier_apercu');
   const v = JSON.parse(ap.valeur);
   assert.equal(v.jour, aujourdhui); assert.deepEqual(v.inclurait, ['#3011']);
@@ -139,8 +139,7 @@ test('ACTIF : exclusions — marketplace, fixe, facture déjà envoyée (JARVIS,
   assert.deepEqual(appelsInternes.map((a) => a.cmdId).sort(), ['#3031', '#3032', '#3033', '#3034', '#3038', '#3039'], 'les demandes d’avis normales partent');
   for (const a of appelsInternes) assert.equal(a.avecFacture, undefined, a.cmdId);
   const motifs = Object.fromEntries(j.factureAuto.exclues.map((e) => [e.id, e.motif]));
-  assert.match(motifs['#3031'], /Amazon/); assert.match(motifs['#3032'], /TikTok Shop/); assert.match(motifs['#3033'], /portable/);
-  assert.match(motifs['#3034'], /historique/); assert.match(motifs['#3038'], /déjà envoyée/); assert.match(motifs['#3039'], /facturée par CDISCOUNT/);
+  assert.deepEqual(motifs, { '#3031': 'marketplace', '#3032': 'marketplace', '#3033': 'pas_portable', '#3034': 'deja_envoyee_historique', '#3038': 'deja_envoyee', '#3039': 'marketplace' });
   for (const id of ['#3035', '#SAV3036', '#3037']) assert.ok(!appelsInternes.some((a) => a.cmdId === id), id + ' : aucune demande');
 });
 
@@ -347,7 +346,7 @@ test('dryRun : la décision facture est montrée même interrupteur éteint, AUC
   preparer('eteint', [cmd('#3071'), cmd('#3072', { origine: 'Cdiscount' })]);
   const { j } = await passer({ dryRun: true });
   assert.equal(envoisOvh.length, 0); assert.equal(appelsInternes.length, 0);
-  assert.deepEqual(j.details.map((d) => [d.id, d.action, d.facture?.replace(/ :.*/, '')]), [['#3071', 'would_send', 'inclurait'], ['#3072', 'would_send', 'exclue']]);
+  assert.deepEqual(j.details.map((d) => [d.id, d.action, d.facture]), [['#3071', 'would_send', 'inclurait'], ['#3072', 'would_send', 'exclue:marketplace']]);
   assert.deepEqual(globalThis.__ECRITURES, []);
 });
 
@@ -442,76 +441,64 @@ test('RELECTURE avant les RELANCES (appel direct) : litige, SAV lié ouvert, SAV
   }
 });
 
-test('SAV : liste plafonnée par le service (2 lignes par réponse) → lue EN ENTIER, le SAV lié en dernière page bloque ; nombre total inconnu → bloque', async () => {
-  const savs = () => [1, 2, 3, 4].map((n) => cmd('#SAV100' + n, { statut: 'livré', instr: 'cmd origine #3171 (ancien ' + n + ')', date_livraison: '2026-01-0' + n }))
-    .concat([cmd('#SAV1009', { statut: 'en-route', instr: 'cmd origine #3171' })]);
-  preparer('eteint', [cmd('#3171', { litige_statut: null })]);
-  globalThis.__FAUSSE_BASE.commandes.push(...savs());
-  globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
+test('LECTURES CIBLÉES (6e retour) : relecture des SAV en UN appel filtré sur la commande ; liste tronquée ou total inconnu = aucun SMS', async () => {
+  // beaucoup d'autres SAV, plafond de 2 lignes par réponse : le SAV lié est trouvé (filtré en base sur la commande)
+  preparer('eteint', [cmd('#3171'), ...Array.from({ length: 30 }, (_, n) => cmd('#SAV10' + String(n).padStart(2, '0'), { statut: 'livré', instr: 'cmd origine #4' + String(n).padStart(3, '0') })),
+    cmd('#SAV1999', { statut: 'en-route', instr: 'cmd origine #3171' })]);
+  globalThis.__LIGNES_MAX_PAR_REPONSE = 2; globalThis.__REQUETES = [];
   const r = await appelDirect({ cmdId: '#3171', type: 'avis' });
-  assert.equal(r.reason, 'avis_bloque_relecture'); assert.match(r.motif, /SAV ouvert #SAV1009/, JSON.stringify(r));
+  assert.equal(r.reason, 'avis_bloque_relecture'); assert.match(r.motif, /SAV ouvert #SAV1999/, JSON.stringify(r));
+  assert.equal(globalThis.__REQUETES.filter((q) => q.table === 'commandes' && /instr/.test(q.cols)).length, 1, 'UNE seule lecture des SAV (instantané cohérent)');
   assert.equal(envoisOvh.length, 0);
-  // sans nombre total (lecture non vérifiable) : rien ne part
-  preparer('eteint', [cmd('#3172')]); globalThis.__SANS_COMPTE = true;
+  // trois SAV citent la commande, la réponse est plafonnée à 2 : tronquée → aucun SMS (jamais de liste partielle)
+  preparer('eteint', [cmd('#3172'), ...[1, 2, 3].map((n) => cmd('#SAV200' + n, { statut: 'livré', instr: 'cmd origine #3172', date_livraison: '2026-01-0' + n }))]);
+  globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
   const r2 = await appelDirect({ cmdId: '#3172', type: 'avis' });
-  assert.equal(r2.reason, 'avis_bloque_relecture'); assert.match(r2.motif, /incomplets/);
+  assert.equal(r2.reason, 'avis_bloque_relecture'); assert.match(r2.motif, /tronquée/);
+  // total inconnu : aucun SMS
+  preparer('eteint', [cmd('#3173')]); globalThis.__SANS_COMPTE = true;
+  const r3 = await appelDirect({ cmdId: '#3173', type: 'avis' });
+  assert.equal(r3.reason, 'avis_bloque_relecture'); assert.match(r3.motif, /inconnu/);
   assert.equal(envoisOvh.length, 0);
 });
 
-test('sms-avis et sms-avis-relance : SAV, historique et avis Google lus EN ENTIER malgré le plafond du service ; total inconnu = passage en erreur, rien n’est envoyé', async () => {
-  // historique : la demande déjà envoyée à ce numéro est en 3e page
+test('sms-avis et sms-avis-relance (6e retour) : historique du numéro, avis Google et SAV lus PAR COMMANDE en un appel ; tronqué = cette commande seule n’est pas traitée', async () => {
   const tel = '0611111111';
-  const histo = [];
-  for (let i = 0; i < 4; i++) histo.push({ id: 'h' + i, tel: '06222222' + String(i).padStart(2, '0'), type_sms: 'avis', statut: 'envoyé', date_sms: hier });
-  histo.push({ id: 'h9', tel, type_sms: 'avis', statut: 'envoyé', date_sms: hier });
-  preparer('eteint', [cmd('#3181', { tel })], histo); globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
+  // 40 lignes d'historique d'autres numéros + celle du bon numéro, plafond 2 : le numéro est retrouvé (filtre en base)
+  const autres = Array.from({ length: 40 }, (_, i) => ({ id: 'h' + i, tel: '0622' + String(i).padStart(6, '0'), type_sms: 'avis', statut: 'envoyé', date_sms: hier }));
+  preparer('eteint', [cmd('#3181', { tel })], [...autres, { id: 'h99', tel: '+33 6 11 11 11 11', type_sms: 'avis', statut: 'envoyé', date_sms: hier }]);
+  globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
   let { j } = await passer();
   assert.equal(j.details[0].action, 'skip_doublon_numero', JSON.stringify(j.details)); assert.equal(envoisOvh.length, 0);
-  // avis Google déjà reçu : en dernière page
-  preparer('eteint', [cmd('#3182')]); globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
-  globalThis.__FAUSSE_BASE.avis_google_recus = [1, 2, 3, 4].map((n) => ({ id: n, cmd_id: '#900' + n, type_match: 'certain' })).concat([{ id: 9, cmd_id: '#3182', type_match: 'certain' }]);
+  // historique du numéro tronqué (3 lignes, plafond 2) : la commande n'est pas traitée, une autre commande l'est
+  preparer('eteint', [cmd('#3182', { tel }), cmd('#3183')], [1, 2, 3].map((i) => ({ id: 'x' + i, tel, type_sms: 'avis-relance', statut: 'échec', date_sms: hier })));
+  globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
+  ({ j } = await passer());
+  assert.deepEqual(j.details.find((d) => d.id === '#3182'), { id: '#3182', source: 'livraison', action: 'skip_lecture_incomplete', reason: 'lecture_historique' });
+  assert.equal(envoisOvh.length, 1, 'l’autre commande part');
+  // avis Google déjà reçu, parmi beaucoup d'autres : retrouvé par la commande
+  preparer('eteint', [cmd('#3184')]); globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
+  globalThis.__FAUSSE_BASE.avis_google_recus = Array.from({ length: 30 }, (_, n) => ({ id: n, cmd_id: '#9' + n, tel_cle: null, type_match: 'certain' })).concat([{ id: 99, cmd_id: '#3184', type_match: 'certain' }]);
   ({ j } = await passer({ dryRun: true }));
   assert.equal(j.details[0].action, 'skip_avis_google_deja_recu', JSON.stringify(j.details));
-  // SAV lié ouvert en dernière page, vu dès la sélection
-  preparer('eteint', [cmd('#3183'), ...[1, 2, 3].map((n) => cmd('#SAV200' + n, { statut: 'livré', instr: 'autre' })), cmd('#SAV2009', { statut: 'en-route', instr: 'cmd origine #3183' })]);
+  // total inconnu : aucune commande n'est traitée, aucun SMS (le passage ne s'arrête pas en erreur)
+  preparer('eteint', [cmd('#3185'), cmd('#3186')]); globalThis.__SANS_COMPTE = true;
+  ({ j } = await passer());
+  assert.equal(envoisOvh.length, 0); assert.ok(j.details.every((d) => d.action === 'skip_lecture_incomplete'), JSON.stringify(j.details));
+  // sms-avis-relance (vérification) : SAV CLOS lié parmi d'autres → jamais de relance
+  preparer('eteint', [cmd('#3187', { sms_envoyes: [{ type: 'avis', at: 'x' }] }), ...[1, 2, 3].map((n) => cmd('#SAV300' + n, { statut: 'livré', instr: 'autre' })),
+    cmd('#SAV3009', { statut: 'livré', instr: 'cmd origine #3187', date_livraison: '2026-01-01' })]);
   globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
-  ({ j } = await passer({ dryRun: true }));
-  assert.equal(j.details.find((d) => d.id === '#3183').action, 'skip_suspendu');
-  // total inconnu : le passage s'arrête en erreur, aucun SMS
-  preparer('eteint', [cmd('#3184')]); globalThis.__SANS_COMPTE = true;
-  const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: '{}' }));
-  assert.equal(r.status, 500); assert.equal(envoisOvh.length, 0);
-  // sms-avis-relance (mode vérification) : SAV CLOS lié en dernière page → jamais de relance
-  preparer('eteint', [cmd('#3185', { sms_envoyes: [{ type: 'avis', at: 'x' }] }), ...[1, 2, 3].map((n) => cmd('#SAV300' + n, { statut: 'livré', instr: 'autre' })),
-    cmd('#SAV3009', { statut: 'livré', instr: 'cmd origine #3185', date_livraison: '2026-01-01' })]);
-  globalThis.__LIGNES_MAX_PAR_REPONSE = 2;
-  const rr = await smsAvisRelance(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify({ cmdIds: ['#3185'] }) }));
+  const rr = await smsAvisRelance(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify({ cmdIds: ['#3187'] }) }));
   const jr = await rr.json();
   assert.ok(jr.details.length > 0 && jr.details.every((d) => d.action === 'skip_litige_sav_sans_relance'), JSON.stringify(jr.details));
-  preparer('eteint', [cmd('#3186', { sms_envoyes: [{ type: 'avis', at: 'x' }] })]); globalThis.__SANS_COMPTE = true;
-  const rr2 = await smsAvisRelance(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify({ cmdIds: ['#3186'] }) }));
-  assert.equal(rr2.status, 500);
+  preparer('eteint', [cmd('#3188', { sms_envoyes: [{ type: 'avis', at: 'x' }] })]); globalThis.__SANS_COMPTE = true;
+  const jr2 = await (await smsAvisRelance(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify({ cmdIds: ['#3188'] }) }))).json();
+  assert.ok(jr2.details.every((d) => d.action === 'skip_lecture_incomplete'), JSON.stringify(jr2.details));
 });
 
+
 // ───── revue Codex #36, 5e retour ─────
-test('LECTURE COHÉRENTE : un SAV ouvert inséré AVANT le curseur entre deux pages de la relecture est vu (reprise) → aucun SMS', async () => {
-  preparer('eteint', [cmd('#3191'), cmd('#SAV5001', { statut: 'livré', instr: 'cmd origine #3191', date_livraison: '2026-01-01' }),
-    cmd('#SAV5002', { statut: 'livré', instr: 'cmd origine #3191', date_livraison: '2026-01-02' })]);
-  globalThis.__LIGNES_MAX_PAR_REPONSE = 1;
-  let n = 0;
-  globalThis.__AVANT_LECTURE = (table) => { if (table === 'commandes' && ++n === 3) globalThis.__FAUSSE_BASE.commandes.push(cmd('#SAV1000', { statut: 'en-route', instr: 'cmd origine #3191' })); };
-  const r = await appelDirect({ cmdId: '#3191', type: 'avis' });
-  assert.equal(r.reason, 'avis_bloque_relecture', JSON.stringify(r)); assert.match(r.motif, /SAV ouvert #SAV1000/);
-  assert.equal(envoisOvh.length, 0);
-  // la liste change à chaque lecture : refus après 3 essais, aucun SMS
-  preparer('eteint', [cmd('#3192'), cmd('#SAV5003', { statut: 'livré', instr: 'cmd origine #3192', date_livraison: '2026-01-01' }),
-    cmd('#SAV5004', { statut: 'livré', instr: 'cmd origine #3192', date_livraison: '2026-01-02' })]);
-  globalThis.__LIGNES_MAX_PAR_REPONSE = 1; let k = 0;
-  globalThis.__AVANT_LECTURE = (table) => { if (table === 'commandes' && ++k > 1) globalThis.__FAUSSE_BASE.commandes.push(cmd('#SAV6' + k, { statut: 'livré', instr: 'cmd origine #3192', date_livraison: '2026-01-03' })); };
-  const r2 = await appelDirect({ cmdId: '#3192', type: 'avis' });
-  assert.equal(r2.reason, 'avis_bloque_relecture'); assert.match(r2.motif, /changé pendant la lecture/);
-  assert.equal(envoisOvh.length, 0);
-});
 
 test('MÊME NUMÉRO dans un passage : après un résultat INDÉTERMINÉ (ou un appel interrompu), la 2e commande ne reçoit RIEN — sms-avis et sms-avis-relance', async () => {
   const tel = '0612345678';
@@ -541,4 +528,31 @@ test('MÊME NUMÉRO dans un passage : après un résultat INDÉTERMINÉ (ou un a
   assert.equal(envoisOvh.length, 1, JSON.stringify(jr.details));
   assert.ok(jr.details.some((d) => d.action === 'skip_doublon_numero'), JSON.stringify(jr.details));
   assert.match(globalThis.__FAUSSE_BASE.sms_historique[0].statut, /^indéterminé/, 'relance indéterminée notée telle quelle');
+});
+
+test('APERÇU et dryRun (6e retour) : réponse en LISTE BLANCHE, aucun texte libre même pour les cas de blocage', async () => {
+  const tel = '0612398765';
+  const commandes = () => [
+    cmd('#3211', { client: 'Mme Nomfictif Un' }),
+    cmd('#3212', { client: 'Nomfictif Deux', instr: 'PAS D AVIS client Nomfictif' }),
+    cmd('#3213', { client: 'Nomfictif Trois', litige_statut: 'ouvert Nomfictif' }),
+    cmd('#3214', { client: 'Nomfictif Quatre', tel }),
+    cmd('#3215', { client: 'Nomfictif Cinq', transporteur: 'GLS Nomfictif' }),
+    cmd('#3216', { client: 'Nomfictif Six', origine: 'Nomfictif Shop' }),
+    cmd('#3217', { client: 'Nomfictif Sept', statut: 'livré', stpaie: 'Payé', tel: '01 98 76 54 32' }),
+  ];
+  const histo = [{ id: 'hz', tel, type_sms: 'avis', statut: 'envoyé', date_sms: hier }];
+  for (const [mode, corps] of [['apercu', {}], ['actif', { dryRun: true }], ['eteint', { cmdIds: ['#3211', '#3212', '#3213', '#3214', '#3215', '#3216', '#3217'] }]]) {
+    preparer(mode, commandes(), histo);
+    globalThis.__FAUSSE_BASE.avis_google_recus = [{ id: 1, cmd_id: '#3216', nom_google: 'Nomfictif Google', type_match: 'certain' }];
+    const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify(corps) }));
+    const texte = await r.text(); const j = JSON.parse(texte);
+    const quoi = mode + ' ' + JSON.stringify(corps);
+    assert.doesNotMatch(texte, /Nomfictif|0612|98 76|ouvert|PAS D AVIS|deja envoye|facturée|\bportable/i, quoi + ' : ' + texte);
+    for (const d of j.details) for (const k of Object.keys(d)) assert.ok(['id', 'source', 'action', 'reason', 'facture', 'surValidation'].includes(k), quoi + ' champ ' + k);
+    assert.ok(j.details.length >= 5, quoi);
+    for (const e of j.factureAuto.exclues) assert.match(e.motif, /^[a-z_]+$/, quoi);
+  }
+  const ap = JSON.parse(globalThis.__FAUSSE_BASE.parametres.find((p) => p.cle === 'facture_sms_auto_dernier_apercu')?.valeur || '{}');
+  assert.ok(Array.isArray(ap.exclues ?? []));
 });

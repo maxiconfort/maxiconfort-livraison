@@ -33,7 +33,7 @@
 //     s'écrivent pas), libérée seulement après un refus CERTAIN d'OVH (reprise légitime au passage suivant).
 //     Fonction ABSENTE avérée (047 non appliquée) : l'avis seul part EXACTEMENT comme avant ; jamais de facture.
 //     Les relances (avis-relance, avis-relance2) ne sont pas concernées.
-//   - 4e retour : les exclusions d'avis (evaluerAvis, SAV liés lus EN ENTIER par lecture paginée vérifiée) sont relues avant
+//   - 4e retour : les exclusions d'avis (evaluerAvis, SAV liés lus en UN SEUL appel filtré sur la commande, liste tronquée = refus) sont relues avant
 //     TOUT SMS de la famille avis (avis, avis-relance, avis-relance2), avec ou sans facture, quel que soit l'interrupteur :
 //     exclusion, SAV illisibles ou liste incomplète = aucun SMS ({ skipped, reason: 'avis_bloque_relecture', reporte }).
 //   - recherche « facture déjà envoyée » : filtrée en base sur les statuts qui COMPTENT (tout sauf l'échec certain), donc
@@ -54,8 +54,8 @@ import { texteConfirmation, expeditionAutorisee } from '../_shared/sms-garde.ts'
 import { envoyerAvecReservation, phraseIndetermine, insererHistorique, cmdIdHistorique } from '../_shared/sms-prevenir.ts';
 import { STATUT_ENVOYE, STATUT_ECHEC, STATUT_INDETERMINE } from '../_shared/ovh-resultat.ts';
 import { admissibiliteFacture, CLE_FACTURE_AUTO, libererAvis, marquesAvisFacture, modeFacture, motifHistorique, ORS_STATUTS_QUI_COMPTENT, reserverAvis, texteAvisFacture } from '../_shared/facture-auto.ts';
-import { evaluerAvis, indexerSav } from '../_shared/avis-garde.ts';
-import { lireComplet } from '../_shared/lecture-complete.ts';
+import { evaluerAvis } from '../_shared/avis-garde.ts';
+import { savDeCommande } from '../_shared/lecture-ciblee.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
 const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -186,17 +186,12 @@ const TYPES_AVIS = ['avis', 'avis-relance', 'avis-relance2'];
 
 /** Revue Codex #36 (4e retour) : relecture des exclusions d'AVIS sur la commande RELUE juste avant TOUT SMS de la famille avis
  *  (avis seul ou facture + avis, relances comprises), quel que soit l'interrupteur et le canal appelant. Renvoie le motif de
- *  blocage, ou null. Les SAV liés sont lus en ENTIER (lecture paginée et vérifiée : liste tronquée ou illisible = blocage).
+ *  blocage, ou null. Les SAV liés sont lus en UN SEUL appel filtré sur la commande (_shared/lecture-ciblee.ts : liste tronquée ou illisible = blocage).
  *  Relances : un litige ou un SAV, même clos, interdit toute relance (même règle que sms-avis-relance). */
 async function exclusionAvisRelue(cmd: any, type: string): Promise<string | null> {
-  const num = (String(cmd.id || '').match(/\d{3,6}/) || [])[0] || '';
-  const r = await lireComplet(() => {
-    let q = sb.from('commandes').select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé');
-    if (num) q = q.ilike('instr', '%' + num + '%');   // ne lit que les SAV qui peuvent citer CETTE commande (indexerSav fait la correspondance exacte)
-    return q;
-  });
+  const r = await savDeCommande(sb, String(cmd.id || ''));
   if ('erreur' in r) return 'SAV illisibles ou incomplets à la relecture (' + r.erreur + ')';
-  const ev = evaluerAvis(cmd, indexerSav(r.lignes));
+  const ev = evaluerAvis(cmd, r.idx);
   if (ev.bloque) return 'exclusion d’avis à la relecture : ' + ev.bloque;
   if (type !== 'avis' && ev.historique) return 'litige ou SAV (même clos) à la relecture : jamais de relance';
   return null;
@@ -337,7 +332,7 @@ Deno.serve(async (req: Request) => {
       const drapeaux = { ...(journalEchoue ? { journal_echoue: true } : {}), ...(liberationEchouee ? { liberation_echouee: true } : {}) };
       const facture = avecFacture ? { facture: true } : (dec && 'motif' in dec ? { facture: false, factureMotif: dec.motif } : {});
       if (!r.ok) {
-        return json({ error: r.certain ? 'envoi OVH échoué' : 'envoi OVH INDÉTERMINÉ : le SMS d’avis est peut-être parti, vérifier l’historique SMS', ...(r.certain ? {} : { indetermine: true }), ...facture, ...drapeaux, ...(avecFacture ? {} : { contenu }) }, 502);
+        return json({ error: r.certain ? 'envoi OVH échoué' : 'envoi OVH INDÉTERMINÉ : le SMS d’avis est peut-être parti, vérifier l’historique SMS', ...(r.certain ? { refus_ovh_certain: true } : { indetermine: true }), ...facture, ...drapeaux, ...(avecFacture ? {} : { contenu }) }, 502);
       }
       return json({ sent: true, type, cmdId, to: cmd.tel, ...(avecFacture ? {} : { contenu }), ...facture, ...drapeaux });
     }
@@ -370,6 +365,8 @@ Deno.serve(async (req: Request) => {
       if (!r.ok && !r.certain) {
         return json({ error: 'envoi OVH INDÉTERMINÉ : le SMS est peut-être parti, vérifier l’historique SMS', indetermine: true, contenu }, 502);
       }
+      // revue Codex #36 (6e retour) : seul ce refus EXPLICITE d'OVH est un échec certain pour les appelants (statutApresAppel)
+      if (!r.ok) return json({ error: 'envoi OVH échoué', refus_ovh_certain: true, contenu }, 502);
     } else {
       ok = await envoyerSMSOVH(cmd.tel, contenu);
       await logHistorique(cmd, type, contenu, ok ? 'envoyé' : 'échec');

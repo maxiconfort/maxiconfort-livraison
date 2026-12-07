@@ -245,14 +245,15 @@ export function statutIndetermine(statut: unknown): boolean {
   return /^ind[ée]termin[ée]/i.test(String(statut ?? '').trim());
 }
 
-/** Statut à noter dans l'historique EN MÉMOIRE d'un passage après l'appel à send-cmd-sms (revue Codex #36, 5e retour) :
- *  null = rien n'est parti (refus avant envoi : skipped) ; 'envoyé' ; 'échec' seulement pour un refus CERTAIN d'OVH (réponse
- *  d'erreur sans « indetermine ») ; TOUT le reste (indéterminé, réponse illisible, exception de l'appel) = indéterminé. Pur. */
+/** Statut à noter dans l'historique EN MÉMOIRE d'un passage après l'appel à send-cmd-sms (revue Codex #36, 5e et 6e retours) :
+ *  null = rien n'est parti (refus avant envoi : skipped) ; 'envoyé' ; 'échec' SEULEMENT pour un refus d'OVH explicitement identifié
+ *  (drapeau refus_ovh_certain posé par send-cmd-sms) ; TOUT le reste (indéterminé, erreur interne, réponse intermédiaire ou
+ *  illisible, exception de l'appel) = indéterminé. Pur. */
 export function statutApresAppel(data: any, exception = false): string | null {
   if (exception) return 'indéterminé (peut-être parti)';
   if (data && data.skipped) return null;
   if (data && data.sent === true) return 'envoyé';
-  if (data && typeof data.error === 'string' && data.indetermine !== true) return 'échec';
+  if (data && data.refus_ovh_certain === true && data.indetermine !== true && data.sent !== true) return 'échec';
   return 'indéterminé (peut-être parti)';
 }
 
