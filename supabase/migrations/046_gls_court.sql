@@ -231,14 +231,15 @@ end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction 045
 
--- 2 d. commandes GLS DÉJÀ « livrées » sans suivi depuis le départ du 01/12 (avant, ancienne période archivée) : alerte, une fois
+-- 2 d. commandes GLS DÉJÀ « livrées » sans livraison inscrite en dernier, depuis le départ du 01/12 : alerte, une fois.
+--      Un colis retourné resté « livré » est signalé aussi : la base ne dit pas s'il a été remis « livré » à la main ensuite.
 insert into public.drop_alertes (type, cle, cmd_id, message)
-select 'a_regulariser', 'gls_suivi:' || c.id, c.id, 'À vérifier : ' || c.id || ' marquée livrée sans confirmation du suivi GLS — vente NON comptée dans le bénéfice'
+select 'a_regulariser', 'gls_suivi:' || c.id, c.id, 'À vérifier : ' || c.id || case when c.gls_livraison_etat = 'retour'
+    then ' livrée mais GLS indique un retour — si relivrée, vente NON comptée dans le bénéfice' else ' marquée livrée sans confirmation du suivi GLS — vente NON comptée dans le bénéfice' end
   from public.commandes c
- where upper(btrim(coalesce(c.transporteur, ''))) = 'GLS' and c.statut = 'livré' and coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour')   -- colis retourné : retrait déjà inscrit, pas une livraison à la main
+ where upper(btrim(coalesce(c.transporteur, ''))) = 'GLS' and c.statut = 'livré' and coalesce(c.gls_livraison_etat, '') <> 'livre'
    and coalesce(c.updated_at, c.created_at) >= timestamptz '2026-12-01 00:00 Europe/Paris'
-   and (select e.nature from public.gls_benefice_evenements e where e.cmd_id = c.id order by e.id desc limit 1) is distinct from 'livre'
-on conflict (type, cle) do nothing;
+   and (select e.nature from public.gls_benefice_evenements e where e.cmd_id = c.id order by e.id desc limit 1) is distinct from 'livre' on conflict (type, cle) do nothing;
 
 -- Auto-contrôle (rien n'est écrit)
 do $$

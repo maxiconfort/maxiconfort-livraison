@@ -173,10 +173,11 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('046 courte : ' + lignes046 + ' lignes de SQL hors commentaires (< 200)', lignes046 < 200);
   B = await jour();
   const memes = ['benefice', 'charges_ht', 'livraisons', 'commandes_comptees', 'commandes_incompletes', 'ventes_ht_comptees', 'couts_ht_comptes'].every((k) => JSON.stringify(B[k]) === JSON.stringify(B045[k]));
-  test('bénéfice du jour : mêmes montants que la 045 (rien recalculé), seule alerte ouverte : #N9, « livrée » à la main repérée à l’application', memes && B.gls_alertes_ouvertes === 1 && (await alerteOuverte('#N9')) && B.benefice_partiel === true, { b: B.benefice, n: B.gls_alertes_ouvertes });
+  test('bénéfice du jour : mêmes montants que la 045 (rien recalculé), alertes ouvertes : #N9 (livrée à la main) et #N2 (livrée puis retour), repérées à l’application', memes && B.gls_alertes_ouvertes === 2 && (await alerteOuverte('#N9')) && (await alerteOuverte('#N2')) && B.benefice_partiel === true, { b: B.benefice, n: B.gls_alertes_ouvertes });
   test('bénéfice du jour : toujours réservé à l\'administrateur ; fonction 045 déplacée inaccessible directement',
     (await rpc('livreur', 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis' && (await echec('admin', 'select interne.l045_benefice_jour($1)', [AUJ])) !== null);
   await voir('#N9');
+  await voir('#N2');
   // N1 corrigé : la livraison inscrite sous la 045 se régularise maintenant
   await regul();
   n1 = (await ev('#N1'))[0];
@@ -354,7 +355,14 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await q(P, "delete from public.drop_alertes where cle in ('gls_suivi:#R1', 'gls_suivi:#R2')");
   await q(P, "update public.commandes set updated_at = '2026-12-02' where id = '#R1'");
   await q(P, "update public.commandes set updated_at = '2026-11-15', created_at = '2026-11-15' where id = '#R2'");
+  // livraison, retour, puis « livré » à la main AVANT la migration : l'état GLS reste « retour »
+  await cmd('#R3', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#R3'); await maj('#R3', "gls_livraison_etat = 'retour', statut = 'en-route'"); await maj('#R3', "statut = 'livré'");
+  await q(P, "delete from public.drop_alertes where cle = 'gls_suivi:#R3'");
+  await q(P, "update public.commandes set updated_at = '2026-12-02' where id = '#R3'");
   err = null; await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  test('application : « livrée » à la main après un retour (état GLS « retour ») repérée, aucun événement inventé',
+    err === null && (await alerteOuverte('#R3')) && (await ev('#R3')).map((x) => x.nature).join(',') === 'livre,retour', err);
+  await voir('#R3');
   test('application : « livrée » sans suivi depuis le 01/12 repérée, ancienne période non signalée', err === null && (await alerteOuverte('#R1')) && !(await alerteOuverte('#R2')), err);
   await voir('#R1');
   await contexte(P); await db.exec(lireMigration('046_gls_court.sql')); await db.exec('reset role');
