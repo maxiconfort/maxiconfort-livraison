@@ -415,7 +415,7 @@ function communeComposee(v: string): string | null {
 // Paris, Lyon et Marseille, reconnues avec leur département : le nom seul, tout ce qui suit est écarté (« Paris de Dupont » = « Paris »).
 const GRANDES: [string, RegExp][] = [['75', /^Paris(?![-\p{L}\d])/iu], ['69', /^Lyon(?![-\p{L}\d])/iu], ['13', /^Marseille(?![-\p{L}\d])/iu]];
 function villeSeule(suite: string, cp: string): string | null {
-  const reste = suite.replace(/\s+cedex(\s+\d+)?\b.*$/i, '').replace(/\s+France\s*$/i, '');
+  const reste = suite.replace(/\s+cedex(\s+\d+)?\b.*$/i, '').replace(/(?<!\ben)\s+France\s*$/i, ''); // « Roissy en France » : « France » fait partie du nom
   const arr = reste.match(/^(?:Paris|Lyon|Marseille)\s+\d{1,2}\s*(?:er|e|ème|eme)(?![\p{L}\d])/iu);
   const grande = arr ? undefined : GRANDES.find(([d, motif]) => cp.startsWith(d) && motif.test(reste));
   if (grande) return reste.match(grande[1])![0];

@@ -1030,3 +1030,12 @@ test('v2.25 revue #39 : un code d’accès n’apparaît jamais dans l’aperçu
   assert.deepEqual([lu('Code postal : 94140 Alfortville').cp, lu('Code postal : 94140 Alfortville').ville], ['94140', 'Alfortville']);
   assert.equal(lu('1 rue Fictive code A12, 94140 Alfortville').cp, '94140');
 });
+
+test('v2.25 revue #39 : « France » est gardé quand il fait partie du nom de la commune, retiré quand c’est le pays', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 95700 Roissy en France'), ['95700', 'Roissy en France']);
+  assert.deepEqual(lu('93290 Tremblay en France'), ['93290', 'Tremblay en France']);
+  assert.deepEqual(lu('95700 Roissy en France France'), ['95700', 'Roissy en France']);
+  assert.deepEqual(lu('95700 Roissy-en-France'), ['95700', 'Roissy-en-France']);
+  assert.deepEqual(lu('94140 Alfortville France'), ['94140', 'Alfortville']);
+});
