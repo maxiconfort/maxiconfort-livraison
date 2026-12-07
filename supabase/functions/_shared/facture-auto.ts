@@ -50,11 +50,13 @@ export const CANAUX_FACTURANT_EUX_MEMES = [
   'tiktok shop', 'amazon', 'cdiscount', 'fnac darty', 'rakuten', 'rue du commerce', 'ubaldi', 'manomano', 'conforama', 'but',
   'la redoute', 'maison du monde', 'boulanger', 'leroy merlin', 'ebay', 'wish', 'aliexpress', 'autre plateforme',
 ];
-const norme = (v: unknown) => sansAccents(String(v ?? '')).toLowerCase().replace(/\s+/g, ' ').trim();
+const norme = (v: unknown) => sansAccents(String(v ?? '')).toLowerCase().replace(/[\s_-]+/g, ' ').trim();
 
-/** Nom du canal qui facture lui-même cette commande, ou null. */
+/** Nom du canal qui facture lui-même cette commande, ou null. La liste vaut pour les QUATRE champs (origine, paie, mode_paie,
+ *  payment_source : revue Codex #36, 2e retour) ; « tiktok » seul en payment_source = TikTok Shop. Casse, accents, tirets et
+ *  soulignés ignorés (« FNAC_DARTY » = « Fnac Darty »). */
 export function canalFacturant(c: Record<string, unknown>): string | null {
-  for (const champ of ['origine', 'paie', 'mode_paie']) {
+  for (const champ of ['origine', 'paie', 'mode_paie', 'payment_source']) {
     const v = norme(c[champ]);
     if (v && CANAUX_FACTURANT_EUX_MEMES.includes(v)) return String(c[champ]).trim();
   }
@@ -131,6 +133,32 @@ export async function reserverFacture(sb: any, cmdId: string): Promise<{ etat: '
     if (data && data.reserve === false) return { etat: 'deja' };
     return { etat: 'indisponible', raison: 'réponse inattendue de la base' };
   } catch (e) { return { etat: 'indisponible', raison: String((e as Error)?.message || e).slice(0, 120) }; }
+}
+
+/** Erreur « fonction absente » AVÉRÉE (migration 047 non appliquée) : PostgREST PGRST202 ou Postgres 42883. Tout autre code
+ *  (droits, connexion, délai…) n'en est PAS une. Sans code, le message doit décrire une fonction introuvable. Pur. */
+export function fonctionAbsente(erreur: { code?: unknown; message?: unknown } | null | undefined): boolean {
+  if (!erreur) return false;
+  const code = String(erreur.code ?? '');
+  if (code) return code === 'PGRST202' || code === '42883';
+  const m = String(erreur.message ?? '').toLowerCase();
+  return /could not find the function/.test(m) || /function [\w.]*facture_sms_reservee\S* does not exist/.test(m);
+}
+
+/** Une réservation de facture existe-t-elle pour cette commande (RPC facture_sms_reservee, migration 047) ? Lue avant TOUT SMS
+ *  d'avis de la commande, quel que soit le mode (revue Codex #36, 2e retour) :
+ *  'reservee'      = facture + avis déjà parti, en cours ou indéterminé → AUCUN nouveau SMS d'avis ;
+ *  'libre'         = aucune réservation ;
+ *  'sans_migration'= fonction absente AVÉRÉE (047 non appliquée) : aucune réservation ne peut exister → comportement d'avant ;
+ *  'illisible'     = toute autre erreur ou réponse inattendue → RIEN n'est envoyé. Jamais d'exception. */
+export async function lireReservationFacture(sb: any, cmdId: string): Promise<{ etat: 'reservee' | 'libre' | 'sans_migration' } | { etat: 'illisible'; raison: string }> {
+  try {
+    const { data, error } = await sb.rpc('facture_sms_reservee', { p_cmd: String(cmdId) });
+    if (error) return fonctionAbsente(error) ? { etat: 'sans_migration' } : { etat: 'illisible', raison: String(error.message || error.code || 'erreur base').slice(0, 120) };
+    if (data === true) return { etat: 'reservee' };
+    if (data === false) return { etat: 'libre' };
+    return { etat: 'illisible', raison: 'réponse inattendue de la base' };
+  } catch (e) { return { etat: 'illisible', raison: String((e as Error)?.message || e).slice(0, 120) }; }
 }
 
 /** Libère la réservation après un refus CERTAIN d'OVH (rien n'est parti). true seulement si la base confirme la suppression ;

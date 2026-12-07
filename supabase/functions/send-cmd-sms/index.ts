@@ -30,6 +30,10 @@
 //   - RÉSERVATION ATOMIQUE (migration 047, reserver_facture_sms) AVANT l'appel OVH : une autre requête l'a = rien n'est
 //     envoyé ; réservation non vérifiable = rien n'est envoyé ; gardée si l'envoi réussit ou est indéterminé (même si
 //     l'historique et les marques ne s'écrivent pas), libérée seulement après un refus CERTAIN d'OVH.
+//   - 2e retour : TOUT SMS d'avis (type « avis », avec ou sans facture, quel que soit l'interrupteur) lit d'abord la
+//     réservation (facture_sms_reservee) : réservée = aucun SMS (déjà parti ou peut-être parti, même sans marque ni
+//     historique) ; illisible = aucun SMS (reprise plus tard) ; fonction ABSENTE avérée (047 non appliquée) = comportement
+//     d'avant (aucune réservation ne peut exister). Les relances (avis-relance, avis-relance2) ne sont pas concernées.
 //
 // Secrets requis :
 //   - Secrets OVH (OVH_APP_KEY/SECRET, OVH_CONSUMER_KEY, OVH_SMS_SERVICE,
@@ -45,7 +49,7 @@ import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/co
 import { texteConfirmation, expeditionAutorisee } from '../_shared/sms-garde.ts';
 import { envoyerAvecReservation, phraseIndetermine, insererHistorique, cmdIdHistorique } from '../_shared/sms-prevenir.ts';
 import { STATUT_ENVOYE, STATUT_ECHEC, STATUT_INDETERMINE } from '../_shared/ovh-resultat.ts';
-import { admissibiliteFacture, CLE_FACTURE_AUTO, libererFacture, marquesAvisFacture, modeFacture, motifHistorique, reserverFacture, texteAvisFacture } from '../_shared/facture-auto.ts';
+import { admissibiliteFacture, CLE_FACTURE_AUTO, libererFacture, lireReservationFacture, marquesAvisFacture, modeFacture, motifHistorique, reserverFacture, texteAvisFacture } from '../_shared/facture-auto.ts';
 import { evaluerAvis, indexerSav } from '../_shared/avis-garde.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
@@ -267,6 +271,15 @@ Deno.serve(async (req: Request) => {
   // réservation atomique AVANT l'envoi, libération (sur le jour réservé, avant la journalisation) si OVH refuse. Base injoignable : le SMS veille part comme avant (fail-open).
   let ok = false; let journalEchoue = false;
   // v3.3 : « facture + avis » — demandé par sms-avis (appel interne seulement), décidé ici sur la commande relue
+  // revue Codex #36 (2e retour) : une réservation de facture bloque tout nouveau SMS d'avis de la commande, quel que soit le mode
+  if (type === 'avis') {
+    const lu = await lireReservationFacture(sb, String(cmd.id));
+    if (lu.etat === 'reservee') return json({ skipped: true, reason: 'facture_deja_reservee', motif: 'facture + avis déjà envoyé ou au résultat indéterminé (réservation) : aucun nouvel avis', facture: false, type });
+    if (lu.etat === 'illisible') {
+      console.warn('send-cmd-sms: réservation facture illisible (cmd ' + cmd.id + ') : ' + lu.raison + ' — aucun SMS d’avis');
+      return json({ skipped: true, reason: 'reservation_facture_illisible', motif: 'réservation illisible (' + lu.raison + ')', facture: false, reporte: true, type });
+    }
+  }
   const factureDemandee = type === 'avis' && body.avecFacture === true && appelInterne(req);
   const dec = factureDemandee ? await decisionFacture(cmd) : null;
   if (dec && 'bloque' in dec) {

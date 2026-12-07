@@ -93,6 +93,7 @@ const RPC = {
     if (t.some((r) => r.cmd_id === p_cmd)) return { reserve: false };
     t.push({ cmd_id: p_cmd, cree_at: new Date().toISOString() }); return { reserve: true };
   },
+  facture_sms_reservee(t, { p_cmd }) { return t.some((r) => r.cmd_id === p_cmd); },
   liberer_facture_sms(t, { p_cmd }) {
     const i = t.findIndex((r) => r.cmd_id === p_cmd); if (i < 0) return false;
     t.splice(i, 1); return true;

@@ -43,6 +43,9 @@ const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom
   test('libération (refus certain) : confirmée', (await lib('#9001')) === true);
   test('libération d\'une réservation absente : non confirmée', (await lib('#9001')) === false);
   test('après libération : réservable de nouveau', (await resa('#9001')).reserve === true);
+  const lue = async (c) => (await comme('service_role', 'select public.facture_sms_reservee($1) as r', [c])).r;
+  test('lecture : commande réservée = vrai', (await lue('#9001')) === true);
+  test('lecture : commande non réservée = faux', (await lue('#9999')) === false);
   test('paramètre vide refusé', /parametres invalides/.test(await erreur('service_role', "select public.reserver_facture_sms('')") || ''));
   test('paramètre trop long refusé', /parametres invalides/.test(await erreur('service_role', 'select public.reserver_facture_sms($1)', ['#' + '9'.repeat(45)]) || ''));
   // deux réservations dans la même requête (pglite = une seule connexion : la course entre deux connexions n'est PAS simulée ici)
@@ -55,16 +58,20 @@ const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom
     test(role + ' : écriture de la table refusée', !!(await erreur(role, "insert into public.sms_facture_envoi (cmd_id) values ('#x')")));
     test(role + ' : réservation refusée', !!(await erreur(role, "select public.reserver_facture_sms('#9100')")));
     test(role + ' : libération refusée', !!(await erreur(role, "select public.liberer_facture_sms('#9001')")));
+    test(role + ' : lecture de réservation refusée', !!(await erreur(role, "select public.facture_sms_reservee('#9001')")));
   }
   test('RLS active sur la table', (await val("select relrowsecurity as r from pg_class where oid = 'public.sms_facture_envoi'::regclass")).r === true);
 
   console.log('\n4. RETOUR ARRIÈRE (bloc commenté de la migration, exécuté tel quel)');
   const bloc = (M047.match(/-- RETOUR ARRIÈRE[^\n]*\n((?:--[^\n]*\n)+)/) || [])[1] || '';
-  const sqlRetour = bloc.split('\n').map((l) => l.replace(/^--\s?/, '')).filter((l) => /^\s*(begin|commit|update|delete|drop)\b/i.test(l)).join('\n');
+  // seules les lignes du bloc begin … commit (la suppression facultative de la table et de la lecture, plus bas, n'est PAS exécutée)
+  const lignes = bloc.split('\n').map((l) => l.replace(/^--\s?/, ''));
+  const sqlRetour = lignes.slice(lignes.findIndex((l) => /^\s*begin;/.test(l)), lignes.findIndex((l) => /^\s*commit;/.test(l)) + 1).join('\n');
   await db.exec(sqlRetour);
   test('réglages supprimés', Number((await val("select count(*)::int as n from public.parametres where cle like 'facture_sms_auto%'")).n) === 0);
   test('fonctions de réservation supprimées', (await val("select to_regprocedure('public.reserver_facture_sms(text)') is null as a, to_regprocedure('public.liberer_facture_sms(text)') is null as b")).a === true);
   test('table des réservations GARDÉE (preuve des factures parties)', (await val("select to_regclass('public.sms_facture_envoi') is not null as r")).r === true);
+  test('lecture facture_sms_reservee GARDÉE (bloque toujours un second avis)', (await comme('service_role', "select public.facture_sms_reservee('#9002') as r")).r === true);
 
   console.log('\n' + (ko ? 'ÉCHEC DU BANC 047 : ' + ko + ' échec(s), ' + ok + ' réussite(s)' : 'BANC 047 RÉUSSI : ' + ok + ' vérifications'));
   process.exit(ko ? 1 : 0);

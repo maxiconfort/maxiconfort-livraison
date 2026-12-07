@@ -126,16 +126,16 @@ test('ACTIF : livrée + payée → UN SMS « facture + avis » avec SON lien, ma
 test('ACTIF : exclusions — marketplace, fixe, facture déjà envoyée (JARVIS, historique) : SMS d’avis SEUL ; non payée, SAV, annulée : rien', async () => {
   const anc = { id: 'sms_ancien', tel: '0699999999', type_sms: 'jarvis', statut: 'envoyé', date_sms: '2026-11-01',
     msg: 'Bonjour, voici la facture de votre commande 3034 : ' + LIEN(3034) + '\nMaxiconfort' };
-  preparer('actif', [cmd('#3031', { origine: 'Amazon' }), cmd('#3032', { paie: 'TikTok Shop' }), cmd('#3033', { tel: '01 00 00 00 33' }), cmd('#3034'),
+  preparer('actif', [cmd('#3031', { origine: 'Amazon' }), cmd('#3032', { paie: 'TikTok Shop' }), cmd('#3039', { payment_source: 'CDISCOUNT' }), cmd('#3033', { tel: '01 00 00 00 33' }), cmd('#3034'),
     cmd('#3035', { stpaie: 'Non payé' }), cmd('#SAV3036'), cmd('#3037', { statut: 'annulé' }), cmd('#3038', { sms_envoyes: [{ type: 'facture', at: 'x' }] })], [anc]);
   const { j } = await passer();
   assert.equal(j.factureAuto.envoyees, 0);
   for (const m of messages()) assert.doesNotMatch(m, /facture/i);
-  assert.deepEqual(appelsInternes.map((a) => a.cmdId).sort(), ['#3031', '#3032', '#3033', '#3034', '#3038'], 'les demandes d’avis normales partent');
+  assert.deepEqual(appelsInternes.map((a) => a.cmdId).sort(), ['#3031', '#3032', '#3033', '#3034', '#3038', '#3039'], 'les demandes d’avis normales partent');
   for (const a of appelsInternes) assert.equal(a.avecFacture, undefined, a.cmdId);
   const motifs = Object.fromEntries(j.factureAuto.exclues.map((e) => [e.id, e.motif]));
   assert.match(motifs['#3031'], /Amazon/); assert.match(motifs['#3032'], /TikTok Shop/); assert.match(motifs['#3033'], /portable/);
-  assert.match(motifs['#3034'], /historique/); assert.match(motifs['#3038'], /déjà envoyée/);
+  assert.match(motifs['#3034'], /historique/); assert.match(motifs['#3038'], /déjà envoyée/); assert.match(motifs['#3039'], /facturée par CDISCOUNT/);
   for (const id of ['#3035', '#SAV3036', '#3037']) assert.ok(!appelsInternes.some((a) => a.cmdId === id), id + ' : aucune demande');
 });
 
@@ -211,6 +211,46 @@ test('PANNES D’ÉCRITURE après l’envoi (historique ET marques) : la réserv
   globalThis.__PANNES = []; OVH = 'ok'; envoisOvh = [];
   await passer();
   assert.equal(envoisOvh.length, 0, 'indéterminé + pannes d’écriture : jamais de renvoi');
+});
+
+test('ÉTEINT et migration 047 NON appliquée (fonctions absentes) : le SMS d’avis part EXACTEMENT comme avant', async () => {
+  preparer('eteint', [cmd('#3111')]); delete globalThis.__FAUSSE_BASE.sms_facture_envoi;
+  const { j } = await passer();
+  assert.equal(j.sent, 1, JSON.stringify(j.details)); assert.equal(envoisOvh.length, 1);
+  assert.equal(messages()[0], 'Bonjour Client, votre livraison Maxiconfort s\'est bien passee ? Votre avis nous aide beaucoup : https://g.page/r/CbtQ5liS28rbEBM/review');
+  assert.deepEqual(ligne('#3111').sms_envoyes.map((e) => e.type), ['avis']);
+  preparer(null, [cmd('#3112')]); delete globalThis.__FAUSSE_BASE.sms_facture_envoi;
+  assert.equal((await passer()).j.sent, 1, 'réglage absent + migration absente : comme avant');
+});
+
+test('RÉSERVATION existante : aucun nouvel avis, quel que soit le mode, même sans marque ni historique ; lecture illisible : aucun SMS', async () => {
+  for (const mode of ['eteint', 'apercu', 'actif', null]) {
+    // passage 1 (actif) : envoi réussi mais historique ET marques non écrits ; puis le mode change
+    preparer('actif', [cmd('#3121')]); globalThis.__PANNES = ['sms_historique:insert', 'commandes:update'];
+    await passer();
+    assert.equal(envoisOvh.length, 1);
+    globalThis.__PANNES = []; envoisOvh = [];
+    globalThis.__FAUSSE_BASE.parametres = mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }];
+    const { j } = await passer();
+    assert.equal(envoisOvh.length, 0, 'mode ' + mode + ' : aucun avis seul après la réservation : ' + JSON.stringify(j.details));
+    assert.equal(j.details[0].reason, 'facture_deja_reservee', String(mode));
+  }
+  // revue native P2 : résultat INDÉTERMINÉ, seules les marques échouent (l'historique contient le lien) → la facture est
+  // exclue (historique) au passage suivant, l'avis seul est demandé : la réservation le bloque
+  preparer('actif', [cmd('#3122')]); OVH = 'indetermine'; globalThis.__PANNES = ['commandes:update'];
+  await passer();
+  OVH = 'ok'; globalThis.__PANNES = []; envoisOvh = [];
+  const { j } = await passer();
+  assert.match(j.factureAuto.exclues[0]?.motif || '', /historique/);
+  assert.equal(appelsInternes.at(-1).avecFacture, undefined, 'avis seul demandé');
+  assert.equal(envoisOvh.length, 0, 'bloqué par la réservation');
+  // lecture de la réservation en panne (migration appliquée) : aucun SMS, même interrupteur éteint ; reprise ensuite
+  preparer('eteint', [cmd('#3123')]); globalThis.__PANNES = ['rpc:facture_sms_reservee'];
+  const { j: j2 } = await passer();
+  assert.equal(envoisOvh.length, 0); assert.equal(j2.details[0].reason, 'reservation_facture_illisible');
+  assert.deepEqual(ligne('#3123').sms_envoyes, []);
+  globalThis.__PANNES = [];
+  assert.equal((await passer()).j.sent, 1, 'reprise au passage suivant');
 });
 
 test('RÉSERVATION non vérifiable (migration absente, panne de la base) → AUCUN SMS, ni facture ni avis, reprise au passage suivant', async () => {

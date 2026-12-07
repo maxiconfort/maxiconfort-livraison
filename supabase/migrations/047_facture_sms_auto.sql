@@ -34,8 +34,15 @@
 --   drop function if exists public.liberer_facture_sms(text);
 --   commit;
 -- (Sans le réglage, les fonctions lisent 'eteint' : aucun SMS de facture ; sans la fonction de réservation, aucune facture ne
---  part même si le réglage était rallumé. La table sms_facture_envoi est GARDÉE : elle prouve quelles factures sont déjà parties.
---  La supprimer seulement après avoir vérifié qu'elle ne sert plus : drop table if exists public.sms_facture_envoi;)
+--  part même si le réglage était rallumé. La table sms_facture_envoi ET la lecture facture_sms_reservee sont GARDÉES : elles
+--  prouvent quelles factures sont déjà parties et continuent d'empêcher un second SMS d'avis pour ces commandes. Les supprimer
+--  seulement après avoir vérifié qu'elles ne servent plus :
+--  drop function if exists public.facture_sms_reservee(text); drop table if exists public.sms_facture_envoi;)
+--
+-- ORDRE DE MISE EN PLACE (revue Codex #36, 2e retour) : 1) appliquer CETTE migration (interrupteur 'eteint') ; 2) déployer
+-- send-cmd-sms ; 3) déployer sms-avis ; 4) aperçu puis actif sur GO. Déployer les fonctions AVANT la migration reste sans
+-- risque : fonction de lecture absente (erreur « fonction introuvable » avérée) = SMS d'avis comme avant ; aucune facture ne part
+-- tant que reserver_facture_sms n'existe pas. Toute autre erreur de lecture de la réservation = aucun SMS d'avis (reprise plus tard).
 
 begin;
 
@@ -63,6 +70,12 @@ begin
   return jsonb_build_object('reserve', false);
 end $$;
 
+-- Lecture seule : une réservation existe-t-elle pour cette commande ? Consultée avant TOUT SMS d'avis (avis seul compris).
+create or replace function public.facture_sms_reservee(p_cmd text)
+returns boolean language sql stable security definer set search_path = public, pg_catalog as $$
+  select exists (select 1 from public.sms_facture_envoi where cmd_id = p_cmd);
+$$;
+
 -- Libère la réservation (après un refus CERTAIN d'OVH seulement). TRUE si une ligne a bien été supprimée.
 create or replace function public.liberer_facture_sms(p_cmd text)
 returns boolean language plpgsql volatile security definer set search_path = public, pg_catalog as $$
@@ -75,8 +88,10 @@ end $$;
 
 revoke all on function public.reserver_facture_sms(text) from public, anon, authenticated;
 revoke all on function public.liberer_facture_sms(text) from public, anon, authenticated;
+revoke all on function public.facture_sms_reservee(text) from public, anon, authenticated;
 grant execute on function public.reserver_facture_sms(text) to service_role;
 grant execute on function public.liberer_facture_sms(text) to service_role;
+grant execute on function public.facture_sms_reservee(text) to service_role;
 
 do $$
 begin
@@ -85,7 +100,8 @@ begin
   end if;
   if to_regclass('public.sms_facture_envoi') is null
      or to_regprocedure('public.reserver_facture_sms(text)') is null
-     or to_regprocedure('public.liberer_facture_sms(text)') is null then
+     or to_regprocedure('public.liberer_facture_sms(text)') is null
+     or to_regprocedure('public.facture_sms_reservee(text)') is null then
     raise exception 'Auto-contrôle 047 : réservation de la facture absente. Migration annulée.';
   end if;
 end $$;
