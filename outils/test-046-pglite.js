@@ -276,6 +276,25 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('première panne avec journal en panne : alerte créée quand même, aucune ligne au journal', (await alerteOuverte('#P10'))
     && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P10'")) === 0);
   await voir('#P10');
+  // panne de l'événement ET de l'alerte (journal sain) : le jour de la panne reste PARTIEL
+  for (const id of ['#P2', '#P4', '#P5', '#P6', '#P7', '#P8', '#P9', '#P10']) await voir(id);
+  const sain = await jour();
+  await contexte(P); await db.exec(`create function public.test_panne_alerte() returns trigger language plpgsql as $$ begin
+    if new.cle = 'gls_suivi:#P11' then raise exception 'alerte en panne'; end if; return new; end $$;
+    create trigger test_panne_alerte before insert on public.drop_alertes for each row execute function public.test_panne_alerte();`); await db.exec('reset role');
+  await cmd('#P11', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P11'); await livreGls('#P11'); await finPanne('#P11');
+  B = await jour();
+  test('panne de l\'événement ET de l\'alerte : aucune alerte, mais bénéfice du jour PARTIEL grâce au journal',
+    sain.gls_alertes_ouvertes === 0 && sain.gls_pannes_sans_alerte === 0 && !(await alerteOuverte('#P11')) && B.gls_pannes_sans_alerte === 1 && B.benefice_partiel === true,
+    { sain: sain.gls_pannes_sans_alerte, p: B.gls_pannes_sans_alerte });
+  await contexte(P); await db.exec('drop trigger test_panne_alerte on public.drop_alertes'); await db.exec('reset role');
+  // « livré » à la main sans suivi : signalé ; livraison confirmée par le suivi : aucune alerte
+  await cmd('#P12', [{ produitId: 'pa', qte: 1 }], 120); await maj('#P12', "statut = 'livré'");
+  test('N9 CORRIGÉ : « livré » à la main sans suivi → alerte et bénéfice PARTIEL, aucun événement inventé',
+    (await alerteOuverte('#P12')) && (await jour()).benefice_partiel === true && (await ev('#P12')).length === 0);
+  await voir('#P12');
+  await cmd('#P13', [{ produitId: 'pa', qte: 1 }], 120); await maj('#P13', "gls_livraison_etat = 'livre', statut = 'livré'");
+  test('livraison confirmée par le suivi (les deux écrits ensemble) : comptée, aucune alerte', !(await alerteOuverte('#P13')) && (await ev('#P13')).length === 1);
   // aucune exception par préfixe : une alerte ouverte sur une commande « #TEST… » rend aussi le bénéfice partiel
   await q(P, "insert into public.drop_alertes (type, cle, message) values ('a_regulariser', 'gls_suivi:#TEST-REEL', 'essai')");
   test('alerte sur un identifiant commençant par #TEST : comptée, bénéfice PARTIEL', (await jour()).benefice_partiel === true && (await jour()).gls_alertes_ouvertes >= 1);

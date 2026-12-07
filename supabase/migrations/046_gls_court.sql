@@ -15,7 +15,10 @@
 --       l'alerte vue). Livraison absente : inscrite comme en 045, mais « Reprendre » ne ferme JAMAIS l'alerte : le journal
 --       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue.
 --    b. toute panne du suivi rouvre son alerte, même au message identique, et MÊME SI LE JOURNAL EST EN PANNE (en 045 le
---       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte).
+--       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte). Si c'est l'ALERTE qui échoue, la panne
+--       journalisée rend PARTIEL le bénéfice de son jour (gls_pannes_sans_alerte). Limite : base refusant à la fois
+--       l'événement, l'alerte ET le journal : seul un avertissement serveur subsiste (la livraison n'est jamais bloquée).
+--    d. commande GLS marquée « livré » à la main, sans confirmation du suivi : alerte (vente non comptée).
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
 --       l'écran affiche « Bénéfice PARTIEL ».
 --
@@ -137,6 +140,18 @@ declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text;
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
+  -- 046 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
+  if coalesce(new.statut, '') = 'livré' and coalesce(old.statut, '') <> 'livré' and coalesce(new.gls_livraison_etat, '') <> 'livre' then
+    begin
+      if not exists (select 1 from public.gls_benefice_evenements where cmd_id = new.id and nature = 'livre') then
+        perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
+          'À vérifier : ' || new.id || ' marquée livrée sans confirmation du suivi GLS — vente NON comptée dans le bénéfice', null);
+        update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
+         where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is not null;
+      end if;
+    exception when others then raise warning '046 : alerte « livrée à la main » de % impossible', new.id;
+    end;
+  end if;
   begin
     select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
     if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' and v_der.nature is distinct from 'livre' then
@@ -195,13 +210,18 @@ end $$;
 revoke all on function interne.l045_benefice_jour(text) from public, anon, authenticated;
 create or replace function public.liv_benefice_jour(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer;
+declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer;
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
   select count(*) into n from public.drop_alertes
    where type = 'a_regulariser' and cle like 'gls_suivi:%' and vue_at is null;
-  return (r || jsonb_build_object('gls_alertes_ouvertes', n,
-                                  'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0))::json;
+  -- panne journalisée CE JOUR-LÀ sans alerte (écriture de l'alerte en échec) : le jour reste PARTIEL
+  select count(*) into p from public.drop_journal j
+   where j.action = 'gls_suivi_erreur' and to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date
+     and not exists (select 1 from public.drop_alertes a where a.type = 'a_regulariser' and a.cle = 'gls_suivi:' || j.cmd_id
+                       and (a.vue_at is null or a.vue_at >= j.cree_at));
+  return (r || jsonb_build_object('gls_alertes_ouvertes', n, 'gls_pannes_sans_alerte', p,
+                                  'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0 or p > 0))::json;
 end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction 045
