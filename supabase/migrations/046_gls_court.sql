@@ -22,16 +22,7 @@
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
 --       l'écran affiche « Bénéfice PARTIEL ».
 --
--- RETOUR ARRIÈRE (à exécuter tel quel ; aucune donnée supprimée ; joué par outils/test-046-pglite.js) :
---   begin;
---   drop function if exists public.liv_benefice_jour(text);
---   alter function interne.l045_benefice_jour(text) set schema public;
---   alter function public.l045_benefice_jour(text) rename to liv_benefice_jour;
---   grant execute on function public.liv_benefice_jour(text) to anon;
---   -- rejouer, tels quels, les blocs « create or replace function interne.l045_colis », « create or replace function
---   -- interne.l045_cout_piece », « create or replace function public.liv_gls_reprendre » et « create or replace function
---   -- interne.l045_gls_suivi » de la 045 (et leurs « revoke » / « grant ») ;
---   commit;
+-- RETOUR ARRIÈRE : exécuter tel quel supabase/retours/046_gls_court_retour.sql (complet ; aucune donnée supprimée).
 
 begin;
 

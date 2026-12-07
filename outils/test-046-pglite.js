@@ -368,14 +368,12 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await contexte(P); await db.exec(lireMigration('046_gls_court.sql')); await db.exec('reset role');
   test('réapplication : une alerte déjà vue n\'est pas rouverte', !(await alerteOuverte('#R1')));
 
-  console.log('\nC. RETOUR ARRIÈRE de la 046 (texte de son en-tête, blocs de la 045 rejoués tels quels), puis réapplication');
-  const m45 = lireMigration('045_encaissements_gls.sql').split('\r').join(''), m46 = lireMigration('046_gls_court.sql').split('\r').join('');
-  const bloc = (s, debut) => { const i = s.indexOf(debut); const j = s.indexOf('\nrevoke all on function', i); const k = s.indexOf('\n', j + 1);
-    let fin = k; if (s.slice(k + 1).startsWith('grant execute')) fin = s.indexOf('\n', k + 1); return s.slice(i, fin + 1); };
-  const rejeu = bloc(m45, 'create or replace function interne.l045_colis') + bloc(m45, 'create or replace function interne.l045_cout_piece') + bloc(m45, 'create or replace function public.liv_gls_reprendre') + bloc(m45, 'create or replace function interne.l045_gls_suivi');
-  const ra = m46.indexOf('--   begin;'), rb = m46.indexOf('--   commit;', ra);
-  const retour = m46.slice(ra, rb + '--   commit;'.length).split('\n').map((l) => l.replace(/^--   /, '')).filter((l) => !/^-- /.test(l))
-    .map((l) => (l === 'commit;' ? rejeu + l : l)).join('\n');
+  console.log('\nC. RETOUR ARRIÈRE : fichier supabase/retours/046_gls_court_retour.sql exécuté TEL QUEL, puis réapplication');
+  const lf = (t) => t.split('\r').join('');
+  const m45 = lf(lireMigration('045_encaissements_gls.sql'));
+  const retour = lf(fs.readFileSync(path.join(racine, 'supabase', 'retours', '046_gls_court_retour.sql'), 'utf8'));
+  const blocs = retour.split(/\n(?=create or replace function )/).slice(1).map((t) => t.split('\ncommit;')[0].trim());
+  test('retour arrière : ses 4 fonctions sont la copie exacte de la 045', blocs.length === 4 && blocs.every((t) => m45.includes(t)), blocs.length);
   err = null; await contexte(P); try { await db.exec(retour); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
   B = await jour();
   rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P4']);
