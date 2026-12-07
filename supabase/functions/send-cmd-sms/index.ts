@@ -27,7 +27,10 @@
 //     réappliquées sur la commande RELUE ; exclusion, SAV ou historique SMS illisibles = AUCUN SMS (ni facture, ni avis),
 //     réponse { skipped, reporte } : la commande est reprise au passage suivant ;
 //   - les lignes d'historique en échec CERTAIN ne comptent pas comme « facture déjà envoyée » ;
-//   - RÉSERVATION COMMUNE ET ATOMIQUE de TOUS les SMS d'avis de la commande (migration 047, reserver_avis_sms), avis seul
+//   - 7e retour : la réservation (reserver_sms, migration 047, tout ou rien) couvre la COMMANDE (« avis: », définitive), le
+//     NUMÉRO (« tel: », 60 jours : deux commandes du même client, même en passages simultanés, un seul avis) et la FACTURE
+//     (« facture: », définitive, clé prévue pour tous les parcours qui envoient le lien). Refus certain : toutes les clés libérées.
+//   - RÉSERVATION COMMUNE ET ATOMIQUE de TOUS les SMS d'avis de la commande (migration 047, reserver_sms), avis seul
 //     comme « facture + avis », quel que soit l'interrupteur, AVANT l'appel OVH : déjà prise = rien n'est envoyé ; non
 //     vérifiable = rien n'est envoyé ; gardée si l'envoi réussit ou est indéterminé (même si l'historique et les marques ne
 //     s'écrivent pas), libérée seulement après un refus CERTAIN d'OVH (reprise légitime au passage suivant).
@@ -305,8 +308,9 @@ Deno.serve(async (req: Request) => {
     // libérée seulement après un refus CERTAIN d'OVH (reprise légitime au passage suivant ; les relances ne sont pas concernées).
     const avecFacture = !!(dec && 'texte' in dec);
     const texteAvis = dec && 'texte' in dec ? dec.texte : contenu;
-    const resa = await reserverAvis(sb, String(cmd.id), avecFacture);
-    if (resa.etat === 'deja') return json({ skipped: true, reason: 'avis_deja_reserve', motif: 'SMS d’avis de cette commande déjà envoyé, en cours ou au résultat indéterminé (réservation)', facture: false, type });
+    const resa = await reserverAvis(sb, String(cmd.id), avecFacture, cmd.tel);
+    // revue Codex #36 (7e retour) : clé déjà prise = commande (avis), numéro (60 j, autre commande du même client) ou facture
+    if (resa.etat === 'deja') return json({ skipped: true, reason: resa.cle === 'tel' ? 'numero_deja_reserve' : resa.cle === 'facture' ? 'facture_deja_reserve' : 'avis_deja_reserve', motif: 'SMS d’avis déjà envoyé, en cours ou au résultat indéterminé pour ' + (resa.cle === 'tel' ? 'ce numéro (60 jours)' : resa.cle === 'facture' ? 'cette facture' : 'cette commande') + ' (réservation)', facture: false, type });
     // migration 047 NON appliquée (fonction absente AVÉRÉE) : l'avis seul part EXACTEMENT comme avant (parcours historique plus bas) ;
     // la facture, elle, ne part jamais sans réservation
     const commeAvant = resa.etat === 'absente' && !avecFacture;
@@ -319,7 +323,7 @@ Deno.serve(async (req: Request) => {
       const r = await envoyerSMSOVHDetail(cmd.tel, texteAvis);
       const issue = r.ok ? STATUT_ENVOYE : (r.certain ? STATUT_ECHEC : STATUT_INDETERMINE);
       // refus CERTAIN : rien n'est parti, la réservation est libérée AVANT la journalisation (échec de libération signalé)
-      const liberationEchouee = !r.ok && r.certain ? !(await libererAvis(sb, String(cmd.id))) : false;
+      const liberationEchouee = !r.ok && r.certain && resa.etat === 'reserve' ? !(await libererAvis(sb, resa.cles)) : false;
       if (liberationEchouee) console.warn('send-cmd-sms: réservation d’avis NON libérée après un refus certain (cmd ' + cmd.id + ') : l’avis ne repartira pas automatiquement');
       try { await logHistoriqueStrict(cmd, type, texteAvis, issue); } catch (_e) { journalEchoue = true; console.warn('send-cmd-sms: historique de l’avis NON écrit (cmd ' + cmd.id + ')'); }
       if (r.ok || !r.certain) {

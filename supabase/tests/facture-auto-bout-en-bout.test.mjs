@@ -57,13 +57,15 @@ function preparer(mode, commandes, historique = []) {
   globalThis.__FAUSSE_BASE = {
     commandes, sms_historique: historique, avis_google_recus: [], avis_google_controles: [{ jour: aujourdhui, statut: 'ok' }],
     avis_relances_bloquees: [], parametres: mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }],
-    sms_avis_envoi: [], // réservations de la migration 047 (table présente = migration appliquée)
+    sms_reservation: [], // réservations de la migration 047 (table présente = migration appliquée)
   };
   globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok'; A_LA_RELECTURE = null; APPEL_EN_PANNE = false;
   globalThis.__LIGNES_MAX_PAR_REPONSE = undefined; globalThis.__SANS_COMPTE = undefined;
 }
 const passer = async (corps = {}) => { const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify(corps) }));
   return { http: r.status, j: await r.json() }; };
+// 7e retour : clés réservées (avis:<commande>, facture:<commande>, tel:<numéro>)
+const cles = () => globalThis.__FAUSSE_BASE.sms_reservation.map((r) => r.cle).sort();
 const ligne = (id) => globalThis.__FAUSSE_BASE.commandes.find((c) => c.id === id);
 const messages = () => envoisOvh.map((e) => e.message);
 
@@ -163,7 +165,7 @@ test('ACTIF : envoi OVH INDÉTERMINÉ → marques posées quand même (indéterm
   assert.equal(j.failed, 1); assert.equal(envoisOvh.length, 1);
   assert.deepEqual(ligne('#3051').sms_envoyes.map((e) => [e.type, e.indetermine]), [['avis', true], ['facture', true]]);
   assert.match(globalThis.__FAUSSE_BASE.sms_historique[0].statut, /^indéterminé/);
-  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_avis_envoi.map((r) => r.cmd_id), ['#3051'], 'réservation GARDÉE (indéterminé)');
+  assert.deepEqual(cles(), ['avis:#3051', 'facture:#3051', 'tel:' + ligne('#3051').tel.slice(-9)], 'réservation GARDÉE (indéterminé)');
   OVH = 'ok'; envoisOvh = [];
   await passer();
   assert.equal(envoisOvh.length, 0, 'pas de renvoi après un résultat indéterminé');
@@ -172,7 +174,7 @@ test('ACTIF : envoi OVH INDÉTERMINÉ → marques posées quand même (indéterm
   await passer();
   assert.deepEqual(ligne('#3052').sms_envoyes, [], 'refus certain : rien n’est parti, rien de marqué (comme le SMS d’avis d’avant)');
   assert.equal(globalThis.__FAUSSE_BASE.sms_historique[0].statut, 'échec');
-  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_avis_envoi, [], 'refus certain : réservation LIBÉRÉE');
+  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_reservation, [], 'refus certain : réservation LIBÉRÉE');
   // revue native Codex #36 (P2) : la ligne « échec » qui contient le lien ne compte PAS comme facture déjà envoyée
   OVH = 'ok'; envoisOvh = [];
   const { j: j3 } = await passer();
@@ -187,7 +189,7 @@ test('CONCURRENCE : deux passages simultanés de sms-avis → UN SEUL SMS « fac
   assert.equal(a.j.factureAuto.envoyees + b.j.factureAuto.envoyees, 1);
   const perdant = [a.j, b.j].find((j) => j.factureAuto.envoyees === 0);
   assert.equal(perdant.details[0].action, 'skip_send'); assert.equal(perdant.details[0].reason, 'avis_deja_reserve');
-  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_avis_envoi.map((r) => r.cmd_id), ['#3081']);
+  assert.deepEqual(cles().filter((c) => c.startsWith('avis:')), ['avis:#3081']);
 });
 
 test('CONCURRENCE : deux appels directs simultanés à send-cmd-sms { avecFacture } → un seul envoi', async () => {
@@ -218,12 +220,12 @@ test('PANNES D’ÉCRITURE après l’envoi (historique ET marques) : la réserv
 });
 
 test('ÉTEINT et migration 047 NON appliquée (fonctions absentes) : le SMS d’avis part EXACTEMENT comme avant', async () => {
-  preparer('eteint', [cmd('#3111')]); delete globalThis.__FAUSSE_BASE.sms_avis_envoi;
+  preparer('eteint', [cmd('#3111')]); delete globalThis.__FAUSSE_BASE.sms_reservation;
   const { j } = await passer();
   assert.equal(j.sent, 1, JSON.stringify(j.details)); assert.equal(envoisOvh.length, 1);
   assert.equal(messages()[0], 'Bonjour Client, votre livraison Maxiconfort s\'est bien passee ? Votre avis nous aide beaucoup : https://g.page/r/CbtQ5liS28rbEBM/review');
   assert.deepEqual(ligne('#3111').sms_envoyes.map((e) => e.type), ['avis']);
-  preparer(null, [cmd('#3112')]); delete globalThis.__FAUSSE_BASE.sms_avis_envoi;
+  preparer(null, [cmd('#3112')]); delete globalThis.__FAUSSE_BASE.sms_reservation;
   assert.equal((await passer()).j.sent, 1, 'réglage absent + migration absente : comme avant');
 });
 
@@ -252,7 +254,7 @@ test('RÉSERVATION existante : aucun nouvel avis, quel que soit le mode, même s
   const direct = await appelDirect({ cmdId: '#3122', type: 'avis' });
   assert.equal(direct.reason, 'avis_deja_reserve'); assert.equal(envoisOvh.length, 0, 'bloqué par la réservation');
   // lecture de la réservation en panne (migration appliquée) : aucun SMS, même interrupteur éteint ; reprise ensuite
-  preparer('eteint', [cmd('#3123')]); globalThis.__PANNES = ['rpc:reserver_avis_sms'];
+  preparer('eteint', [cmd('#3123')]); globalThis.__PANNES = ['rpc:reserver_sms'];
   const { j: j2 } = await passer();
   assert.equal(envoisOvh.length, 0); assert.equal(j2.details[0].reason, 'reservation_avis_impossible');
   assert.deepEqual(ligne('#3123').sms_envoyes, []);
@@ -261,15 +263,15 @@ test('RÉSERVATION existante : aucun nouvel avis, quel que soit le mode, même s
 });
 
 test('RÉSERVATION non vérifiable (migration absente, panne de la base) → AUCUN SMS, ni facture ni avis, reprise au passage suivant', async () => {
-  for (const panne of ['table absente', 'rpc:reserver_avis_sms']) {
+  for (const panne of ['table absente', 'rpc:reserver_sms']) {
     preparer('actif', [cmd('#3085')]);
-    if (panne === 'table absente') delete globalThis.__FAUSSE_BASE.sms_avis_envoi; else globalThis.__PANNES = [panne];
+    if (panne === 'table absente') delete globalThis.__FAUSSE_BASE.sms_reservation; else globalThis.__PANNES = [panne];
     const { j } = await passer();
     assert.equal(envoisOvh.length, 0, panne);
     assert.equal(j.details[0].action, 'skip_send'); assert.equal(j.details[0].reason, 'reservation_avis_impossible', panne);
     assert.deepEqual(ligne('#3085').sms_envoyes, [], panne + ' : rien de marqué');
   }
-  globalThis.__FAUSSE_BASE.sms_avis_envoi = []; globalThis.__PANNES = [];
+  globalThis.__FAUSSE_BASE.sms_reservation = []; globalThis.__PANNES = [];
   const { j } = await passer();
   assert.equal(j.factureAuto.envoyees, 1, 'repris une fois la base revenue');
 });
@@ -289,7 +291,7 @@ test('RELECTURE : litige ouvert, note « PAS D AVIS » ou SAV lié apparus aprè
     assert.equal(j.details[0].action, 'skip_send', nom); assert.equal(j.details[0].reason, 'avis_bloque_relecture', nom);
     assert.match(j.details[0].facture, /^bloquee : exclusion d’avis à la relecture/, nom);
     assert.deepEqual(ligne('#3091').sms_envoyes, [], nom + ' : rien de marqué');
-    assert.deepEqual(globalThis.__FAUSSE_BASE.sms_avis_envoi, [], nom + ' : rien de réservé');
+    assert.deepEqual(globalThis.__FAUSSE_BASE.sms_reservation, [], nom + ' : rien de réservé');
   }
 });
 
@@ -360,7 +362,7 @@ test('CROISEMENT : un avis seul et un « facture + avis » simultanés pour la m
     assert.equal(envoisOvh.length, 1, ordre + ' : ' + JSON.stringify(rs));
     assert.equal(rs.filter((r) => r.sent).length, 1);
     assert.equal(rs.filter((r) => r.reason === 'avis_deja_reserve').length, 1);
-    assert.equal(globalThis.__FAUSSE_BASE.sms_avis_envoi.length, 1);
+    assert.equal(cles().filter((c) => c.startsWith('avis:')).length, 1);
   }
   // même croisement, interrupteur éteint (deux avis seuls) : un seul SMS
   preparer('eteint', [cmd('#3132')]);
@@ -371,7 +373,7 @@ test('CROISEMENT : un avis seul et un « facture + avis » simultanés pour la m
 test('AVIS SEUL : refus CERTAIN → réservation libérée, reprise légitime au passage suivant ; INDÉTERMINÉ → gardée, aucun renvoi', async () => {
   preparer('eteint', [cmd('#3133')]); OVH = 'refus';
   const { j } = await passer();
-  assert.equal(j.failed, 1); assert.deepEqual(globalThis.__FAUSSE_BASE.sms_avis_envoi, [], 'libérée');
+  assert.equal(j.failed, 1); assert.deepEqual(globalThis.__FAUSSE_BASE.sms_reservation, [], 'libérée');
   assert.equal(globalThis.__FAUSSE_BASE.sms_historique[0].statut, 'échec');
   OVH = 'ok'; envoisOvh = [];
   const { j: j2 } = await passer();
@@ -380,7 +382,7 @@ test('AVIS SEUL : refus CERTAIN → réservation libérée, reprise légitime au
 
   preparer('eteint', [cmd('#3134')]); OVH = 'indetermine';
   await passer();
-  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_avis_envoi.map((r) => [r.cmd_id, r.facture]), [['#3134', false]], 'gardée');
+  assert.deepEqual(cles(), ['avis:#3134', 'tel:' + ligne('#3134').tel.slice(-9)], 'gardée (avis seul : pas de clé facture)');
   assert.match(globalThis.__FAUSSE_BASE.sms_historique[0].statut, /^indéterminé/);
   OVH = 'ok'; envoisOvh = [];
   await passer();
@@ -420,7 +422,7 @@ test('RELECTURE avant TOUT avis : éteint, aperçu, facture exclue à la sélect
       assert.equal(appelsInternes[0].avecFacture, undefined, quoi + ' : avis seul demandé');
       assert.equal(envoisOvh.length, 0, quoi + ' : aucun SMS');
       assert.equal(j.details[0].reason, 'avis_bloque_relecture', quoi);
-      assert.deepEqual(globalThis.__FAUSSE_BASE.sms_avis_envoi, [], quoi + ' : rien de réservé');
+      assert.deepEqual(globalThis.__FAUSSE_BASE.sms_reservation, [], quoi + ' : rien de réservé');
     }
   }
 });
@@ -555,4 +557,49 @@ test('APERÇU et dryRun (6e retour) : réponse en LISTE BLANCHE, aucun texte lib
   }
   const ap = JSON.parse(globalThis.__FAUSSE_BASE.parametres.find((p) => p.cle === 'facture_sms_auto_dernier_apercu')?.valeur || '{}');
   assert.ok(Array.isArray(ap.exclues ?? []));
+});
+
+// ───── revue Codex #36, 7e retour : réservation commune commande + numéro + facture ─────
+test('CONCURRENCE PAR NUMÉRO : deux commandes du même numéro, deux passages ou deux appels simultanés → UN SEUL avis', async () => {
+  const tel = '0687654321';
+  // deux appels directs simultanés, commandes différentes, même numéro (historique vide, aucune marque)
+  preparer('eteint', [cmd('#3221', { tel }), cmd('#3222', { tel: '+33 6 87 65 43 21' })]);
+  const rs = await Promise.all([appelDirect({ cmdId: '#3221', type: 'avis' }), appelDirect({ cmdId: '#3222', type: 'avis' })]);
+  assert.equal(envoisOvh.length, 1, JSON.stringify(rs));
+  assert.equal(rs.filter((r) => r.reason === 'numero_deja_reserve').length, 1);
+  // deux passages sms-avis simultanés, chacun voit les deux commandes
+  preparer('actif', [cmd('#3223', { tel }), cmd('#3224', { tel })]);
+  await Promise.all([passer(), passer()]);
+  assert.equal(envoisOvh.length, 1, 'un seul SMS pour ce numéro');
+  // la clé numéro dure 60 jours ; expirée, une autre commande peut recevoir sa demande
+  preparer('eteint', [cmd('#3225', { tel })]);
+  globalThis.__FAUSSE_BASE.sms_reservation.push({ cle: 'tel:687654321', expire_at: new Date(Date.now() + 86400000).toISOString() });
+  let r = await appelDirect({ cmdId: '#3225', type: 'avis' });
+  assert.equal(r.reason, 'numero_deja_reserve'); assert.equal(envoisOvh.length, 0);
+  globalThis.__FAUSSE_BASE.sms_reservation[0].expire_at = new Date(Date.now() - 1000).toISOString();
+  r = await appelDirect({ cmdId: '#3225', type: 'avis' });
+  assert.equal(r.sent, true, JSON.stringify(r));
+  const t = globalThis.__FAUSSE_BASE.sms_reservation.find((x) => x.cle === 'tel:687654321');
+  assert.ok(Date.parse(t.expire_at) > Date.now() + 59 * 86400000, 'nouvelle clé numéro pour 60 jours');
+  // refus CERTAIN : toutes les clés libérées (commande et numéro), la 2e commande du numéro peut être servie ensuite
+  preparer('eteint', [cmd('#3226', { tel }), cmd('#3227', { tel })]); OVH = 'refus';
+  await appelDirect({ cmdId: '#3226', type: 'avis' });
+  assert.deepEqual(cles(), [], 'refus certain : rien gardé');
+  OVH = 'ok';
+  assert.equal((await appelDirect({ cmdId: '#3227', type: 'avis' })).sent, true);
+});
+
+test('FACTURE réservée par un autre parcours (clé facture:<commande>) : le « facture + avis » automatique ne part pas ; migration absente : éteint inchangé', async () => {
+  preparer('actif', [cmd('#3231')]);
+  globalThis.__FAUSSE_BASE.sms_reservation.push({ cle: 'facture:#3231', expire_at: null });
+  const r = await appelDirect({ cmdId: '#3231', type: 'avis', avecFacture: true });
+  assert.equal(r.reason, 'facture_deja_reserve', JSON.stringify(r)); assert.equal(envoisOvh.length, 0);
+  assert.deepEqual(cles(), ['facture:#3231'], 'tout ou rien : ni avis ni numéro gardés');
+  // sans la 047 : l'avis seul part exactement comme avant (aucune clé), la facture jamais
+  preparer('eteint', [cmd('#3232')]);
+  delete globalThis.__FAUSSE_BASE.sms_reservation;
+  assert.equal((await appelDirect({ cmdId: '#3232', type: 'avis' })).sent, true);
+  preparer('actif', [cmd('#3234')]); delete globalThis.__FAUSSE_BASE.sms_reservation;
+  const r2 = await appelDirect({ cmdId: '#3234', type: 'avis', avecFacture: true });
+  assert.equal(r2.reason, 'reservation_avis_impossible'); assert.equal(envoisOvh.length, 0);
 });

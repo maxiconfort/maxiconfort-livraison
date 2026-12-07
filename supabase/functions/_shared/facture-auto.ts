@@ -20,7 +20,7 @@
 // RELECTURE AVANT ENVOI (send-cmd-sms, revue Codex #36) : les exclusions d'AVIS (litige ouvert, note « PAS D AVIS », SAV lié
 // ouvert…) sont réappliquées sur la commande relue ; une exclusion, un historique SMS ou des SAV illisibles, ou une réservation
 // impossible à vérifier BLOQUENT tout le SMS (ni facture, ni avis : la commande est reprise au passage suivant).
-// RÉSERVATION COMMUNE ET ATOMIQUE de TOUS les SMS d'avis (migration 047, table sms_avis_envoi, avis seul comme facture + avis) :
+// RÉSERVATION COMMUNE ET ATOMIQUE (migration 047, table sms_reservation) : clés commande, numéro (60 j) et facture d'un SMS d'avis :
 // posée AVANT l'appel OVH, une seule par commande ; gardée si
 // l'envoi réussit ou si son résultat est indéterminé, libérée seulement après un refus CERTAIN d'OVH.
 //
@@ -162,29 +162,43 @@ export function fonctionAbsente(erreur: { code?: unknown; message?: unknown } | 
   const code = String(erreur.code ?? '');
   if (code) return code === 'PGRST202' || code === '42883';
   const m = String(erreur.message ?? '').toLowerCase();
-  return /could not find the function/.test(m) || /function [\w.]*reserver_avis_sms\S* does not exist/.test(m);
+  return /could not find the function/.test(m) || /function [\w.]*reserver_sms\S* does not exist/.test(m);
 }
 
-/** Réservation COMMUNE et ATOMIQUE de TOUS les SMS d'avis de cette commande — avis seul comme « facture + avis », quel que soit
- *  l'interrupteur (RPC reserver_avis_sms, migration 047), AVANT l'appel OVH (revue Codex #36, 3e retour : un avis seul ne peut
- *  plus croiser un « facture + avis »).
- *  'reserve' = cet appel a la réservation ; 'deja' = une autre requête l'a (envoi fait, en cours ou indéterminé) ;
+/** Durée de la clé « tel: » = délai de l'anti-doublon par numéro (gardeHistorique). */
+export const JOURS_CLE_NUMERO = 60;
+
+/** Clés réservées pour un SMS d'avis (revue Codex #36, 7e retour) : « avis:<commande> » (définitive), « facture:<commande> »
+ *  (définitive, seulement si la facture est ajoutée), « tel:<9 derniers chiffres> » (60 jours, si le numéro a 9 chiffres). Pur. */
+export function clesAvis(cmdId: unknown, tel: unknown, avecFacture: boolean): { cles: string[]; jours: (number | null)[] } {
+  const cles: string[] = ['avis:' + String(cmdId ?? '')]; const jours: (number | null)[] = [null];
+  if (avecFacture) { cles.push('facture:' + String(cmdId ?? '')); jours.push(null); }
+  const d = String(tel ?? '').replace(/[^0-9]/g, '');
+  if (d.length >= 9) { cles.push('tel:' + d.slice(-9)); jours.push(JOURS_CLE_NUMERO); }
+  return { cles, jours };
+}
+
+/** Réservation COMMUNE et ATOMIQUE (tout ou rien) des clés d'un SMS d'avis — commande, numéro, facture — AVANT l'appel OVH (RPC
+ *  reserver_sms, migration 047 ; revues Codex #36, 3e et 7e retours) : un avis seul ne croise plus un « facture + avis », deux
+ *  commandes du même numéro ne reçoivent qu'un avis même traitées par deux passages simultanés.
+ *  'reserve' = cet appel a toutes les clés ; 'deja' = une clé est déjà prise (cle = avis | facture | tel) ;
  *  'absente' = fonction absente AVÉRÉE (047 non appliquée) : l'avis seul part comme avant, jamais la facture ;
  *  'indisponible' = toute autre erreur ou réponse inattendue : RIEN ne part. Jamais d'exception. */
-export async function reserverAvis(sb: any, cmdId: string, avecFacture: boolean): Promise<{ etat: 'reserve' | 'deja' | 'absente' } | { etat: 'indisponible'; raison: string }> {
+export async function reserverAvis(sb: any, cmdId: string, avecFacture: boolean, tel: unknown): Promise<{ etat: 'reserve'; cles: string[] } | { etat: 'deja'; cle: string } | { etat: 'absente' } | { etat: 'indisponible'; raison: string }> {
+  const { cles, jours } = clesAvis(cmdId, tel, avecFacture);
   try {
-    const { data, error } = await sb.rpc('reserver_avis_sms', { p_cmd: String(cmdId), p_facture: avecFacture === true });
+    const { data, error } = await sb.rpc('reserver_sms', { p_cles: cles, p_jours: jours });
     if (error) return fonctionAbsente(error) ? { etat: 'absente' } : { etat: 'indisponible', raison: String(error.message || error.code || 'erreur base').slice(0, 120) };
-    if (data && data.reserve === true) return { etat: 'reserve' };
-    if (data && data.reserve === false) return { etat: 'deja' };
+    if (data && data.reserve === true) return { etat: 'reserve', cles };
+    if (data && data.reserve === false) return { etat: 'deja', cle: ['avis', 'facture', 'tel'].includes(data.cle) ? data.cle : 'avis' };
     return { etat: 'indisponible', raison: 'réponse inattendue de la base' };
   } catch (e) { return { etat: 'indisponible', raison: String((e as Error)?.message || e).slice(0, 120) }; }
 }
 
-/** Libère la réservation après un refus CERTAIN d'OVH (rien n'est parti : reprise légitime au passage suivant). true seulement si
- *  la base confirme la suppression ; false = réservation gardée (l'avis ne repartira pas tout seul : l'appelant le signale). */
-export async function libererAvis(sb: any, cmdId: string): Promise<boolean> {
-  try { const { data, error } = await sb.rpc('liberer_avis_sms', { p_cmd: String(cmdId) }); return !error && data === true; } catch { return false; }
+/** Libère les clés après un refus CERTAIN d'OVH (rien n'est parti : reprise légitime au passage suivant). true seulement si la base
+ *  confirme la suppression de TOUTES les clés ; false = clés gardées (l'avis ne repartira pas tout seul : l'appelant le signale). */
+export async function libererAvis(sb: any, cles: string[]): Promise<boolean> {
+  try { const { data, error } = await sb.rpc('liberer_sms', { p_cles: cles }); return !error && data === cles.length; } catch { return false; }
 }
 
 /** Texte « facture + avis » (deux lignes). Le texte réellement envoyé est mesuré APRÈS sansAccents (traitement du helper OVH) ;

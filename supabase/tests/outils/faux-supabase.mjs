@@ -85,18 +85,26 @@ class Requete {
   }
   then(ok, ko) { try { return Promise.resolve(this.executer()).then(ok, ko); } catch (e) { return Promise.reject(e).then(ok, ko); } }
 }
-// 07/12/2026 (revue Codex #36) : fonctions RPC de la migration 047, simulées sur la table sms_avis_envoi de la fausse base.
-// Table ABSENTE (globalThis.__FAUSSE_BASE.sms_avis_envoi non défini) = migration non appliquée : erreur « fonction introuvable »
-// (PGRST202). __PANNES 'rpc:<nom>' = erreur de la base. L'insertion unique est faite d'un seul tenant (aucun await entre la
-// vérification et l'écriture), comme l'insertion sur clé primaire en SQL. Toute autre RPC : exception (comme avant, sans rpc).
+// 07/12/2026 (revue Codex #36) : fonctions RPC de la migration 047, simulées sur la table sms_reservation de la fausse base
+// (lignes { cle, expire_at }). Table ABSENTE (globalThis.__FAUSSE_BASE.sms_reservation non défini) = migration non appliquée :
+// erreur « fonction introuvable » (PGRST202). __PANNES 'rpc:<nom>' = erreur de la base. La réservation est faite d'un seul tenant
+// (aucun await entre la vérification et l'écriture), tout ou rien, comme la fonction SQL. Toute autre RPC : exception.
 const RPC = {
-  reserver_avis_sms(t, { p_cmd, p_facture }) {
-    if (t.some((r) => r.cmd_id === p_cmd)) return { reserve: false };
-    t.push({ cmd_id: p_cmd, facture: p_facture === true, cree_at: new Date().toISOString() }); return { reserve: true };
+  reserver_sms(t, { p_cles, p_jours }) {
+    const maintenant = Date.now();
+    const libre = (c) => { const r = t.find((x) => x.cle === c); return !r || (r.expire_at !== null && Date.parse(r.expire_at) <= maintenant); };
+    const tri = p_cles.map((c, i) => [c, p_jours[i]]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
+    const prise = tri.find(([c]) => !libre(c));
+    if (prise) return { reserve: false, cle: prise[0].split(':')[0] };
+    for (const [c, j] of tri) {
+      const i = t.findIndex((x) => x.cle === c); if (i >= 0) t.splice(i, 1);
+      t.push({ cle: c, expire_at: j === null ? null : new Date(maintenant + j * 86400000).toISOString() });
+    }
+    return { reserve: true };
   },
-  liberer_avis_sms(t, { p_cmd }) {
-    const i = t.findIndex((r) => r.cmd_id === p_cmd); if (i < 0) return false;
-    t.splice(i, 1); return true;
+  liberer_sms(t, { p_cles }) {
+    let n = 0; for (const c of p_cles) { const i = t.findIndex((x) => x.cle === c); if (i >= 0) { t.splice(i, 1); n++; } }
+    return n;
   },
 };
 function rpc(nom, args = {}) {
@@ -104,7 +112,7 @@ function rpc(nom, args = {}) {
   (globalThis.__RPC_APPELS ||= []).push({ nom, args: { ...args } });
   const res = (() => {
     if ((globalThis.__PANNES || []).includes('rpc:' + nom)) return { data: null, error: { message: 'panne simulée rpc:' + nom } };
-    const t = globalThis.__FAUSSE_BASE?.sms_avis_envoi;
+    const t = globalThis.__FAUSSE_BASE?.sms_reservation;
     if (!Array.isArray(t)) return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.' + nom } };
     return { data: RPC[nom](t, args), error: null };
   })();
