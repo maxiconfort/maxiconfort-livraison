@@ -607,6 +607,57 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && Number(h10b.vente_ttc) === 120 && Number(h10b.vente_ht) === 100 && h10b.etat === 'reconstitue' && h10b.secours.reconstitue_avec.includes('vente_ht'), { h10a, h10b });
   test('fonction de conversion HT rétablie à l\'identique', (await un(P, "select pg_get_functiondef('interne.l041_ht(numeric, numeric)'::regprocedure) as d")).d === srcHt);
 
+  console.log('\n15. PR 35 (2e avis) : ordre et cycle explicites (identifiants, jamais horodatage), trace du retour du secours, alerte déjà vue');
+  // 1) cycle livraison + retour PUIS nouvelle livraison perdue, le tout dans UNE transaction (now() identique partout)
+  await cmd('#H12', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#H12' and exists (select 1 from public.gls_benefice_evenements where cmd_id = '#H12' and nature = 'retour')");
+  let eT12 = null; await contexte(P);
+  try { await db.exec(`begin;
+    update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H12';
+    update public.commandes set gls_livraison_etat = 'retour' where id = '#H12';
+    update public.commandes set gls_livraison_etat = 'livre' where id = '#H12';
+    commit;`); } catch (err) { eT12 = err.message; await db.exec('rollback'); } finally { await db.exec('reset role'); }
+  await sansPanne();
+  const tn12 = await nb("public.gls_benefice_evenements where cmd_id = '#H12'");
+  const tr12 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H12']);
+  const tj12 = await jours('#H12');
+  test('1 : même transaction (horodatages identiques) : la nouvelle livraison perdue est INSCRITE (pas « déjà »), 3 événements',
+    eT12 === null && tn12 === 2 && tr12.ok && tr12.livraison_creee === true && tj12.length === 3 && tj12[2].nature === 'livre', { eT12, tn12, tr12, tj12 });
+  const tr12b = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H12']);
+  test('1 : reprise répétée : rien de plus', tr12b.ok && tr12b.deja === true && (await nb("public.gls_benefice_evenements where cmd_id = '#H12'")) === 3, tr12b);
+  // 2) livraison en échec avec litige DÉJÀ ouvert, secours écrit (livraison seule) à J-2 : la trace du retrait est dans le cycle
+  await cmd('#H13', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#H13' and new.secours is null");
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré', litige_statut = 'ouvert' where id = '#H13'");
+  await sansPanne();
+  await reculer('#H13', 2);
+  const ts13 = await un(P, "select secours from public.gls_benefice_evenements where cmd_id = '#H13'");
+  const tr13 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H13']);
+  const tj13 = await jours('#H13');
+  test('2 : secours avec litige déjà ouvert : trace du cycle gardée (journal, retrait attendu) ; retour repris daté J-2, pas aujourd\'hui',
+    e === null && ts13.secours.retour_attendu === true && ts13.secours.journal != null && tr13.ok && tr13.retour_cree
+    && tj13.length === 2 && tj13[0].jour === await jourMoins(2) && tj13[1].jour === await jourMoins(2) && tr13.jour_retour_inconnu === false, { ts13, tr13, tj13 });
+  // 3) 1er cycle réparé (alerte VUE), 2e livraison perdue avec le MÊME message (alerte non rouverte), retour appris à J-1
+  await cmd('#H14', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#H14'");
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H14'");
+  await sansPanne();
+  const tr14a = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H14']);
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#H14'");
+  await panne("new.cmd_id = '#H14'");
+  const te14 = await echec(P, "update public.commandes set gls_livraison_etat = 'livre' where id = '#H14'");
+  const tvue14 = (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#H14'")).vue_at;
+  await reculer('#H14', 3);
+  const te14b = await echec(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#H14'");
+  await sansPanne();
+  await reculer('#H14', 1);
+  const tr14 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H14']);
+  const tj14 = await jours('#H14');
+  test('3 : alerte déjà vue (même message) : retour appris pendant l\'attente quand même noté ; reprise : livraison J-3, retour J-1',
+    e === null && te14 === null && te14b === null && tr14a.ok && tvue14 !== null && tr14.ok && tr14.livraison_creee && tr14.retour_cree
+    && tj14.length === 4 && tj14[2].nature === 'livre' && tj14[2].jour === await jourMoins(3) && tj14[3].nature === 'retour' && tj14[3].jour === await jourMoins(1)
+    && (await nb("public.drop_journal where action = 'gls_suivi_retour_differe' and cmd_id = '#H14'")) === 1, { tr14a, tvue14, tr14, tj14 });
+
   // RETOUR ARRIÈRE de la 046 (texte de son en-tête ; blocs de la 045 rejoués tels quels), puis réapplication
   const src46 = lireMigration('046_gls_correctifs.sql').split('\r').join('');
   const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);

@@ -22,6 +22,11 @@
 --    reprise date la livraison par SA propre erreur et le retour par la SIENNE (jamais celle de la livraison, jamais le jour de la
 --    reprise s'il existe une trace) ; sans aucune trace (journal d'avant la 046), le retour est daté du jour de la reprise et
 --    c'est SIGNALÉ (jour_retour_inconnu). Une nouvelle livraison perdue après un cycle livraison + retour est aussi reprise.
+--    (PR 35, 2e avis) ORDRE ET CYCLE EXPLICITES, jamais par horodatage (now() est identique dans une transaction) : chaque
+--    journal d'erreur note « dernier_evenement » (identifiant du dernier événement GLS au moment de l'erreur) ; une livraison est
+--    PERDUE tant qu'aucun événement n'a été écrit après son erreur (interne.l046_livraison_perdue) ; le secours garde le journal
+--    qui l'a produit et si un retrait était attendu dans la même écriture (litige déjà ouvert) ; un retour appris pendant
+--    l'attente est noté dès qu'une livraison est perdue, quel que soit l'état « vu » de l'alerte.
 -- Aucune valeur commerciale ici (dépôt public).
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune commande, aucun événement n'est supprimé ; joué par outils/test-046-pglite.js) :
@@ -30,7 +35,8 @@
 --   -- interne.l045_gls_completer » et « create or replace function public.liv_gls_reprendre » de la 045 (et leurs « revoke » /
 --   -- « grant ») ;
 --   -- ensuite seulement :
---   drop function if exists interne.l046_cout_piece_regul(bigint), interne.l046_gls_secours(text, numeric, jsonb, date, text);
+--   drop function if exists interne.l046_cout_piece_regul(bigint), interne.l046_gls_secours(text, numeric, jsonb, date, text),
+--     interne.l046_gls_secours(text, numeric, jsonb, date, text, jsonb), interne.l046_livraison_perdue(text);
 --   -- la colonne gls_benefice_evenements.secours peut rester (lue par rien d'autre)
 --   commit;
 
@@ -65,7 +71,9 @@ revoke all on function interne.l046_cout_piece_regul(bigint) from public, anon, 
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- 3. Événement de SECOURS : tout ce qui est disponible à l'échec, chaque élément protégé ; le reste est déclaré manquant
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-create or replace function interne.l046_gls_secours(p_cmd text, p_prix numeric, p_lignes jsonb, p_jour date, p_err text) returns void
+-- (PR 35, 2e avis) p_trace : trace du CYCLE (journal d'erreur qui a produit ce secours, retrait attendu dans la même écriture)
+drop function if exists interne.l046_gls_secours(text, numeric, jsonb, date, text);
+create or replace function interne.l046_gls_secours(p_cmd text, p_prix numeric, p_lignes jsonb, p_jour date, p_err text, p_trace jsonb default null) returns void
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare v_vht numeric; v_pieces jsonb; v_cout numeric; v_inc integer; v_colis integer; v_tx numeric; v_ch numeric; v_manque text[] := '{}';
 begin
@@ -89,9 +97,26 @@ begin
   values (p_cmd, 'livre', p_jour, p_prix, v_vht, v_cout, v_inc, v_colis,
           case when v_ch is not null and v_colis is not null then round(v_colis * v_ch, 2) end, v_tx, v_ch,
           'incomplet', v_pieces, p_lignes,
-          jsonb_build_object('erreur', p_err, 'manquant', to_jsonb(v_manque), 'at', now()));
+          jsonb_build_object('erreur', p_err, 'manquant', to_jsonb(v_manque), 'at', now()) || coalesce(p_trace, '{}'::jsonb));
 end $$;
-revoke all on function interne.l046_gls_secours(text, numeric, jsonb, date, text) from public, anon, authenticated;
+revoke all on function interne.l046_gls_secours(text, numeric, jsonb, date, text, jsonb) from public, anon, authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- (PR 35, 2e avis) ORDRE EXPLICITE, sans horodatage : chaque journal d'erreur du suivi note « dernier_evenement », l'identifiant
+-- du dernier événement GLS de la commande au moment de l'erreur (après annulation de l'écriture en échec). Une erreur de
+-- LIVRAISON est « perdue » tant qu'aucun événement n'a été écrit après elle (identifiant max inchangé) : ni secours, ni reprise,
+-- ni nouvelle livraison réussie. Identifiants croissants : fiable même dans une seule transaction (now() identique).
+-- Renvoie le journal de la PREMIÈRE erreur de livraison perdue du cycle en cours (null : aucune). Lecture seule.
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+create or replace function interne.l046_livraison_perdue(p_cmd text) returns bigint
+language sql stable security definer set search_path = public, interne, pg_catalog as $$
+  with m as (select max(id) as id from public.gls_benefice_evenements where cmd_id = p_cmd)
+  select j.id from public.drop_journal j, m
+   where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd
+     and ((coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'livre' and (j.details ->> 'dernier_evenement')::bigint is not distinct from m.id)
+          or (not coalesce(j.details, '{}'::jsonb) ? 'attendu' and m.id is null))   -- journal d'avant la 046 : aucun événement
+   order by j.id limit 1 $$;
+revoke all on function interne.l046_livraison_perdue(text) from public, anon, authenticated;
 
 -- déclencheur GLS (045) : identique, sauf l'événement de secours (point 3)
 create or replace function interne.l045_gls_suivi() returns trigger
@@ -100,7 +125,7 @@ language plpgsql security definer set search_path = public, interne, pg_catalog 
 -- tout ce qui est disponible et déclare ce qui manque (colonne secours).
 declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_lignes jsonb;
-  v_livre_tr boolean; v_retour_tr boolean; v_attendu text[];
+  v_livre_tr boolean; v_retour_tr boolean; v_attendu text[]; v_snap bigint; v_jid bigint;
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
   -- (PR 35) ce que cette écriture attend du suivi : livraison et/ou retrait (noté au journal d'erreur, pour dater une reprise)
@@ -127,16 +152,20 @@ begin
          or (coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule'))) then
       insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
       values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
-    elsif v_retour_tr and v_der.nature is distinct from 'livre'
-          and exists (select 1 from public.drop_alertes where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is null) then
-      -- (PR 35) retour appris alors que la livraison attend sa reprise : le JOUR du retour est noté (la reprise le datera ainsi)
-      perform interne.l041_journal('gls_suivi_retour_differe', new.id, null, null, null, jsonb_build_object('attendu', jsonb_build_array('retour')));
+    elsif v_retour_tr and v_der.nature is distinct from 'livre' and interne.l046_livraison_perdue(new.id) is not null then
+      -- (PR 35) retour appris alors qu'une livraison PERDUE attend sa reprise (quel que soit l'état « vu » de l'alerte) :
+      -- le JOUR du retour est noté, avec la position dans le cycle (la reprise le datera ainsi)
+      perform interne.l041_journal('gls_suivi_retour_differe', new.id, null, null, null,
+        jsonb_build_object('attendu', jsonb_build_array('retour'), 'dernier_evenement', v_der.id));
     end if;
   exception when others then
     v_err := left(sqlerrm, 200);
     begin
-      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null,
-        jsonb_build_object('erreur', v_err, 'attendu', to_jsonb(coalesce(v_attendu, '{}'::text[]))));
+      v_snap := (select max(id) from public.gls_benefice_evenements where cmd_id = new.id);   -- après annulation de l'écriture en échec
+      insert into public.drop_journal (action, cmd_id, details, acteur)
+      values ('gls_suivi_erreur', new.id, jsonb_build_object('erreur', v_err, 'attendu', to_jsonb(coalesce(v_attendu, '{}'::text[])),
+                                                             'dernier_evenement', v_snap), interne.l041_acteur())
+      returning id into v_jid;
       perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
     exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
@@ -147,7 +176,8 @@ begin
                            and id > coalesce((select max(id) from public.gls_benefice_evenements where cmd_id = new.id and nature = 'retour'), 0)) then
         v_lignes := case when jsonb_typeof(new.lignes) = 'array' and jsonb_array_length(new.lignes) > 0 then new.lignes
                          else jsonb_build_array(jsonb_build_object('produit', new.produit, 'qte', new.qte)) end;
-        perform interne.l046_gls_secours(new.id, new.prix, v_lignes, v_jour, v_err);
+        perform interne.l046_gls_secours(new.id, new.prix, v_lignes, v_jour, v_err,
+          jsonb_build_object('journal', v_jid, 'retour_attendu', coalesce(v_retour_tr, false)));   -- (PR 35) trace du cycle
       end if;
     exception when others then
       raise warning '046 : suivi GLS de % non enregistré (%)', new.id, v_err;   -- jamais bloquant ; « Reprendre » le répare
@@ -239,7 +269,7 @@ revoke all on function interne.l045_gls_completer(bigint) from public, anon, aut
 create or replace function public.liv_gls_reprendre(p_cmd text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare c record; v_liv record; v_id bigint; v_ret bigint; v_jour date; v_jret date; v_err text; v_retour_attendu boolean;
-  v_fin_cycle timestamptz; v_borne timestamptz; v_jret_inconnu boolean; v_a_liv boolean;
+  v_max bigint; v_perdu bigint; v_recree boolean := false; v_jret_inconnu boolean; v_a_liv boolean;
   v_aujourdhui date := (now() at time zone 'Europe/Paris')::date;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
 begin
@@ -252,38 +282,42 @@ begin
   begin
     select * into v_liv from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'livre' order by id desc limit 1;
     v_a_liv := found;
-    v_fin_cycle := (select max(cree_at) from public.gls_benefice_evenements where cmd_id = p_cmd);
-    -- (PR 35) livraison à inscrire : aucune, OU erreur de LIVRAISON (journal 046, attendu « livre ») postérieure au dernier
-    -- événement (nouvelle livraison perdue après un cycle livraison + retour ; le secours écrit en même temps n'est pas « postérieur »)
-    if not v_a_liv or exists (select 1 from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd
-                              and coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'livre' and j.cree_at > v_fin_cycle) then
+    -- (PR 35, 2e avis) ORDRE EXPLICITE par identifiants (jamais par horodatage) : livraison PERDUE = journal d'erreur de livraison
+    -- après lequel aucun événement n'a été écrit (interne.l046_livraison_perdue) ; aucune livraison du tout = à inscrire aussi
+    v_max := (select max(id) from public.gls_benefice_evenements where cmd_id = p_cmd);
+    v_perdu := interne.l046_livraison_perdue(p_cmd);
+    if v_perdu is not null or not v_a_liv then
       if coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then
         return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee');   -- alerte gardée
       end if;
-      -- jour de la PREMIÈRE erreur de livraison de ce cycle (journal 046 « livre », ou journal d'avant la 046 sans « attendu »)
-      select j.cree_at into v_borne from public.drop_journal j
-       where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd and j.cree_at > coalesce(v_fin_cycle, '-infinity'::timestamptz)
-         and (coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'livre' or not coalesce(j.details, '{}'::jsonb) ? 'attendu')
-       order by j.cree_at, j.id limit 1;
-      v_jour := coalesce((v_borne at time zone 'Europe/Paris')::date, v_aujourdhui);
+      -- jour de la PREMIÈRE erreur de livraison perdue de ce cycle (sinon aujourd'hui)
+      v_jour := coalesce((select (j.cree_at at time zone 'Europe/Paris')::date from public.drop_journal j where j.id = v_perdu), v_aujourdhui);
       v_id := interne.l045_gls_livre_inserer(p_cmd, v_jour);
-      -- valeurs lues À LA REPRISE (pas au jour de la livraison) : marquées « reconstitue », jamais en silence
+      v_recree := true;
+      -- valeurs lues À LA REPRISE (pas au jour de la livraison) : marquées « reconstitue », jamais en silence ; trace du cycle
       update public.gls_benefice_evenements set etat = case when etat in ('complet', 'estime') then 'reconstitue' else etat end,
-             secours = coalesce(secours, '{}'::jsonb) || jsonb_build_object('reprise', true,
+             secours = coalesce(secours, '{}'::jsonb) || jsonb_build_object('reprise', true, 'journal', v_perdu,
                          'reconstitue_avec', jsonb_build_array('vente', 'couts', 'colis', 'reglages'), 'reconstitue_at', now())
        where id = v_id;
       select * into v_liv from public.gls_benefice_evenements where id = v_id;
-      v_borne := coalesce(v_borne, now());
-    else
-      v_borne := v_liv.cree_at;
     end if;
     if v_retour_attendu and not exists (select 1 from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'retour' and id > v_liv.id) then
-      -- (PR 35) jour de l'erreur PROPRE AU RETOUR (journal 046 « attendu » retour, ou retour noté pendant l'attente de la reprise),
-      -- à partir de la livraison de ce cycle ; journal d'avant la 046 : seulement s'il est STRICTEMENT postérieur à la livraison
+      -- (PR 35, 2e avis) jour du retour = trace PROPRE AU RETOUR dans CE cycle :
+      --  livraison recréée : erreurs « attendu » retour (même écriture que la livraison, ou retour noté pendant l'attente) écrites
+      --    dans le cycle perdu (même « dernier_evenement », à partir de la première erreur perdue) ;
+      --  livraison existante : retour attendu dans la MÊME écriture que son secours (trace du secours), ou erreur de retour écrite
+      --    après elle (« dernier_evenement » >= la livraison) ;
+      --  journal d'avant la 046 (sans « attendu ») : seulement s'il suit la livraison (identifiant, ou horodatage faute de mieux).
       v_jret := (select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j
                   where j.cmd_id = p_cmd and j.action in ('gls_suivi_erreur', 'gls_suivi_retour_differe')
-                    and ((coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'retour' and j.cree_at >= v_borne)
-                         or (j.action = 'gls_suivi_erreur' and not coalesce(j.details, '{}'::jsonb) ? 'attendu' and j.cree_at > v_borne)));
+                    and ((coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'retour'
+                          and ((v_recree and (j.details ->> 'dernier_evenement')::bigint is not distinct from v_max and j.id >= coalesce(v_perdu, 0))
+                               or (not v_recree and (j.id = (v_liv.secours ->> 'journal')::bigint
+                                                     or (j.details ->> 'dernier_evenement')::bigint >= v_liv.id))))
+                         or (j.action = 'gls_suivi_erreur' and not coalesce(j.details, '{}'::jsonb) ? 'attendu'
+                             and ((v_recree and v_perdu is not null and j.id > v_perdu) or (not v_recree and j.cree_at > v_liv.cree_at)))));
+      -- retrait attendu dans la même écriture que le secours (trace écrite DANS l'événement, même si le journal a échoué)
+      if not v_recree and coalesce((v_liv.secours ->> 'retour_attendu')::boolean, false) then v_jret := least(coalesce(v_jret, v_liv.jour), v_liv.jour); end if;
       v_jret_inconnu := v_jret is null;   -- aucune trace du jour du retour : jour de la reprise, SIGNALÉ
       v_jret := coalesce(v_jret, v_aujourdhui);
       insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
@@ -316,6 +350,9 @@ begin
   if position('l046_cout_piece_regul' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_gls_completer')) = 0 then
     raise exception 'Auto-contrôle 046 : régularisation non remplacée. Migration annulée.'; end if;
+  if position('l046_livraison_perdue' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname = 'liv_gls_reprendre')) = 0 then
+    raise exception 'Auto-contrôle 046 : reprise non remplacée. Migration annulée.'; end if;
   if not exists (select 1 from pg_trigger where tgrelid = 'public.commandes'::regclass and tgname = 'commandes_gls_045' and not tgisinternal) then
     raise exception 'Auto-contrôle 046 : déclencheur GLS absent. Migration annulée.'; end if;
 end $$;
