@@ -17,7 +17,14 @@
 // elles-mêmes, facture déjà envoyée par SMS (une seule fois : marque « facture » de sms_envoyes OU lien de CETTE facture déjà
 // présent dans l'historique SMS, envoi manuel par JARVIS compris).
 //
-// Module PUR (aucun accès base ni réseau) : testé par supabase/tests/facture-auto.test.mjs.
+// RELECTURE AVANT ENVOI (send-cmd-sms, revue Codex #36) : les exclusions d'AVIS (litige ouvert, note « PAS D AVIS », SAV lié
+// ouvert…) sont réappliquées sur la commande relue ; une exclusion, un historique SMS ou des SAV illisibles, ou une réservation
+// impossible à vérifier BLOQUENT tout le SMS (ni facture, ni avis : la commande est reprise au passage suivant).
+// RÉSERVATION ATOMIQUE (migration 047, table sms_facture_envoi) : posée AVANT l'appel OVH, une seule par commande ; gardée si
+// l'envoi réussit ou si son résultat est indéterminé, libérée seulement après un refus CERTAIN d'OVH.
+//
+// Fonctions pures, sauf reserverFacture / libererFacture (un appel RPC chacune, client fourni par l'appelant) : testé par
+// supabase/tests/facture-auto.test.mjs et supabase/tests/facture-auto-bout-en-bout.test.mjs.
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { factureSms, mesureSms } from './jarvis-action-logique.ts';
@@ -78,15 +85,58 @@ export function admissibiliteFacture(c: Record<string, unknown> | null): Admissi
   return { ok: true, tel: f.tel, lien: f.lien };
 }
 
-/** Motif ajouté quand le lien de CETTE facture figure déjà dans un SMS de l'historique (une seule fois, tous canaux). */
-export function motifHistorique(msgs: (string | null | undefined)[], lien: string): string | null {
-  return msgs.some((m) => String(m || '').includes(lien)) ? 'facture déjà envoyée par SMS (historique)' : null;
+/** Statut d'historique = échec CERTAIN (refus explicite d'OVH : rien n'est parti). « indéterminé (peut-être parti) », « envoyé »,
+ *  un statut vide ou inconnu ne le sont PAS (le SMS est peut-être parti). Pur. */
+export function echecCertainHistorique(statut: unknown): boolean {
+  return /^echec\b/.test(sansAccents(String(statut ?? '')).trim().toLowerCase());
 }
 
-/** Prénom pour le SMS : sans civilité, premier mot, lettres / tiret / apostrophe seulement, 20 caractères au plus. */
+/** Motif ajouté quand le lien de CETTE facture figure déjà dans un SMS de l'historique (une seule fois, tous canaux). Les lignes
+ *  en échec CERTAIN sont ignorées (revue Codex #36 : rien n'est parti, la facture reste à envoyer). Accepte des lignes
+ *  { msg, statut } ou de simples textes (statut inconnu = compté comme parti). */
+export function motifHistorique(lignes: (string | { msg?: unknown; statut?: unknown } | null | undefined)[], lien: string): string | null {
+  return lignes.some((l) => {
+    const msg = typeof l === 'string' ? l : l?.msg;
+    if (!String(msg || '').includes(lien)) return false;
+    return !(l && typeof l === 'object' && echecCertainHistorique(l.statut));
+  }) ? 'facture déjà envoyée par SMS (historique)' : null;
+}
+
+/** Prénom pour le SMS : sans civilité, PREMIER MOT QUI CONTIENT UNE LETTRE une fois nettoyé (lettres / tiret / apostrophe
+ *  seulement : un emoji ou un signe isolé en tête est sauté), 20 caractères au plus. */
 export function prenomSms(client: unknown): string {
-  const premier = sansAccents(String(client || '')).replace(/^\s*(M\.|Mme\.?|Mr\.?|Mlle\.?|Monsieur|Madame)\s+/i, '').trim().split(/\s+/)[0] || '';
-  return premier.replace(/[^A-Za-z'-]/g, '').slice(0, 20);
+  const mots = sansAccents(String(client || '')).replace(/^\s*(M\.|Mme\.?|Mr\.?|Mlle\.?|Monsieur|Madame)\s+/i, '').trim().split(/\s+/);
+  for (const m of mots) {
+    const p = m.replace(/[^A-Za-z'-]/g, '');
+    if (/[A-Za-z]/.test(p)) return p.slice(0, 20);
+  }
+  return '';
+}
+
+/** Champs d'un détail de sms-avis qui portent une donnée client (nom, téléphone, nom Google). */
+export const CHAMPS_CLIENT = ['client', 'to', 'tel', 'nomGoogle'];
+/** Réponse en mode aperçu ou dryRun (revue Codex #36) : chaque détail est renvoyé SANS nom ni téléphone. Pur. */
+export function detailsSansClient(details: Record<string, unknown>[]): Record<string, unknown>[] {
+  return details.map((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !CHAMPS_CLIENT.includes(k))));
+}
+
+/** Réservation ATOMIQUE de l'envoi de la facture de cette commande (RPC reserver_facture_sms, migration 047), AVANT l'appel OVH.
+ *  'reserve' = cet appel a la réservation ; 'deja' = une autre requête l'a (envoi fait, en cours ou indéterminé) ; 'indisponible' =
+ *  réservation non vérifiable (base injoignable, migration absente, réponse inattendue) : RIEN ne doit partir. Jamais d'exception. */
+export async function reserverFacture(sb: any, cmdId: string): Promise<{ etat: 'reserve' } | { etat: 'deja' } | { etat: 'indisponible'; raison: string }> {
+  try {
+    const { data, error } = await sb.rpc('reserver_facture_sms', { p_cmd: String(cmdId) });
+    if (error) return { etat: 'indisponible', raison: String(error.message || error.code || 'erreur base').slice(0, 120) };
+    if (data && data.reserve === true) return { etat: 'reserve' };
+    if (data && data.reserve === false) return { etat: 'deja' };
+    return { etat: 'indisponible', raison: 'réponse inattendue de la base' };
+  } catch (e) { return { etat: 'indisponible', raison: String((e as Error)?.message || e).slice(0, 120) }; }
+}
+
+/** Libère la réservation après un refus CERTAIN d'OVH (rien n'est parti). true seulement si la base confirme la suppression ;
+ *  false = réservation gardée (la facture ne repartira pas toute seule : l'appelant le signale). */
+export async function libererFacture(sb: any, cmdId: string): Promise<boolean> {
+  try { const { data, error } = await sb.rpc('liberer_facture_sms', { p_cmd: String(cmdId) }); return !error && data === true; } catch { return false; }
 }
 
 /** Texte « facture + avis » (deux lignes). Le texte réellement envoyé est mesuré APRÈS sansAccents (traitement du helper OVH) ;

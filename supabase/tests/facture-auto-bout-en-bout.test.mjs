@@ -16,6 +16,8 @@ globalThis.Deno = { env: { get: (k) => ENV[k] }, serve: (h) => { gestionnaires.p
 
 // Faux réseau : OVH (heure + envoi), appel interne vers send-cmd-sms ; toute autre adresse = échec du test
 let OVH = 'ok'; let envoisOvh = []; let appelsInternes = [];
+// A_LA_RELECTURE : modification de la base faite ENTRE la sélection par sms-avis et la relecture par send-cmd-sms (revue Codex #36)
+let A_LA_RELECTURE = null;
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url);
   if (u === 'https://eu.api.ovh.com/1.0/auth/time') return new Response(String(Math.floor(Date.now() / 1000)));
@@ -27,6 +29,7 @@ globalThis.fetch = async (url, init = {}) => {
   }
   if (u === SB_URL + '/functions/v1/send-cmd-sms') {
     appelsInternes.push(JSON.parse(init.body));
+    if (A_LA_RELECTURE) A_LA_RELECTURE(JSON.parse(init.body));
     return envoyer(new Request('http://x/', { method: 'POST', headers: init.headers, body: init.body }));
   }
   throw new Error('appel réseau inattendu : ' + u);
@@ -50,8 +53,9 @@ function preparer(mode, commandes, historique = []) {
   globalThis.__FAUSSE_BASE = {
     commandes, sms_historique: historique, avis_google_recus: [], avis_google_controles: [{ jour: aujourdhui, statut: 'ok' }],
     avis_relances_bloquees: [], parametres: mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }],
+    sms_facture_envoi: [], // réservations de la migration 047 (table présente = migration appliquée)
   };
-  globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok';
+  globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok'; A_LA_RELECTURE = null;
 }
 const passer = async (corps = {}) => { const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify(corps) }));
   return { http: r.status, j: await r.json() }; };
@@ -155,6 +159,7 @@ test('ACTIF : envoi OVH INDÉTERMINÉ → marques posées quand même (indéterm
   assert.equal(j.failed, 1); assert.equal(envoisOvh.length, 1);
   assert.deepEqual(ligne('#3051').sms_envoyes.map((e) => [e.type, e.indetermine]), [['avis', true], ['facture', true]]);
   assert.match(globalThis.__FAUSSE_BASE.sms_historique[0].statut, /^indéterminé/);
+  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_facture_envoi.map((r) => r.cmd_id), ['#3051'], 'réservation GARDÉE (indéterminé)');
   OVH = 'ok'; envoisOvh = [];
   await passer();
   assert.equal(envoisOvh.length, 0, 'pas de renvoi après un résultat indéterminé');
@@ -163,6 +168,113 @@ test('ACTIF : envoi OVH INDÉTERMINÉ → marques posées quand même (indéterm
   await passer();
   assert.deepEqual(ligne('#3052').sms_envoyes, [], 'refus certain : rien n’est parti, rien de marqué (comme le SMS d’avis d’avant)');
   assert.equal(globalThis.__FAUSSE_BASE.sms_historique[0].statut, 'échec');
+  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_facture_envoi, [], 'refus certain : réservation LIBÉRÉE');
+  // revue native Codex #36 (P2) : la ligne « échec » qui contient le lien ne compte PAS comme facture déjà envoyée
+  OVH = 'ok'; envoisOvh = [];
+  const { j: j3 } = await passer();
+  assert.equal(j3.factureAuto.envoyees, 1, JSON.stringify(j3.details));
+  assert.equal(envoisOvh.length, 1); assert.match(messages()[0], /Votre facture Maxiconfort : /);
+});
+
+test('CONCURRENCE : deux passages simultanés de sms-avis → UN SEUL SMS « facture + avis » (réservation atomique avant OVH)', async () => {
+  preparer('actif', [cmd('#3081')]);
+  const [a, b] = await Promise.all([passer(), passer()]);
+  assert.equal(envoisOvh.length, 1, 'jamais deux envois : ' + JSON.stringify([a.j.details, b.j.details]));
+  assert.equal(a.j.factureAuto.envoyees + b.j.factureAuto.envoyees, 1);
+  const perdant = [a.j, b.j].find((j) => j.factureAuto.envoyees === 0);
+  assert.equal(perdant.details[0].action, 'skip_send'); assert.equal(perdant.details[0].reason, 'facture_deja_reservee');
+  assert.deepEqual(globalThis.__FAUSSE_BASE.sms_facture_envoi.map((r) => r.cmd_id), ['#3081']);
+});
+
+test('CONCURRENCE : deux appels directs simultanés à send-cmd-sms { avecFacture } → un seul envoi', async () => {
+  preparer('actif', [cmd('#3082')]);
+  const appel = () => envoyer(new Request('http://x/', { method: 'POST', headers: { Authorization: 'Bearer sb_secret_fictif' }, body: JSON.stringify({ cmdId: '#3082', type: 'avis', avecFacture: true }) })).then((r) => r.json());
+  const rs = await Promise.all([appel(), appel(), appel()]);
+  assert.equal(envoisOvh.length, 1, JSON.stringify(rs));
+  assert.equal(rs.filter((r) => r.sent).length, 1);
+});
+
+test('PANNES D’ÉCRITURE après l’envoi (historique ET marques) : la réservation persiste, aucun renvoi au passage suivant', async () => {
+  preparer('actif', [cmd('#3083')]);
+  globalThis.__PANNES = ['sms_historique:insert', 'commandes:update'];
+  const { j } = await passer();
+  assert.equal(j.factureAuto.envoyees, 1); assert.equal(envoisOvh.length, 1);
+  assert.deepEqual(ligne('#3083').sms_envoyes, [], 'marques non écrites (panne)');
+  assert.equal(globalThis.__FAUSSE_BASE.sms_historique.length, 0, 'historique non écrit (panne)');
+  globalThis.__PANNES = []; envoisOvh = [];
+  const { j: j2 } = await passer();
+  assert.equal(envoisOvh.length, 0, 'aucun renvoi : ' + JSON.stringify(j2.details));
+  assert.equal(j2.details[0].reason, 'facture_deja_reservee');
+  // même panne d'écriture avec un résultat INDÉTERMINÉ : réservation gardée, aucun renvoi
+  preparer('actif', [cmd('#3084')]); OVH = 'indetermine'; globalThis.__PANNES = ['sms_historique:insert', 'commandes:update'];
+  await passer();
+  globalThis.__PANNES = []; OVH = 'ok'; envoisOvh = [];
+  await passer();
+  assert.equal(envoisOvh.length, 0, 'indéterminé + pannes d’écriture : jamais de renvoi');
+});
+
+test('RÉSERVATION non vérifiable (migration absente, panne de la base) → AUCUN SMS, ni facture ni avis, reprise au passage suivant', async () => {
+  for (const panne of ['table absente', 'rpc:reserver_facture_sms']) {
+    preparer('actif', [cmd('#3085')]);
+    if (panne === 'table absente') delete globalThis.__FAUSSE_BASE.sms_facture_envoi; else globalThis.__PANNES = [panne];
+    const { j } = await passer();
+    assert.equal(envoisOvh.length, 0, panne);
+    assert.equal(j.details[0].action, 'skip_send'); assert.equal(j.details[0].reason, 'reservation_facture_impossible', panne);
+    assert.deepEqual(ligne('#3085').sms_envoyes, [], panne + ' : rien de marqué');
+  }
+  globalThis.__FAUSSE_BASE.sms_facture_envoi = []; globalThis.__PANNES = [];
+  const { j } = await passer();
+  assert.equal(j.factureAuto.envoyees, 1, 'repris une fois la base revenue');
+});
+
+test('RELECTURE : litige ouvert, note « PAS D AVIS » ou SAV lié apparus après la sélection → AUCUN SMS (ni facture, ni avis)', async () => {
+  const cas = {
+    'litige ouvert': (id) => { ligne(id).litige_statut = 'ouvert'; },
+    'note PAS D AVIS': (id) => { ligne(id).instr = 'PAS D AVIS client mécontent'; },
+    'SAV lié ouvert': (id) => { globalThis.__FAUSSE_BASE.commandes.push(cmd('#SAV9' + id.slice(1), { statut: 'en-route', instr: 'cmd origine ' + id })); },
+  };
+  for (const [nom, modifier] of Object.entries(cas)) {
+    preparer('actif', [cmd('#3091')]);
+    A_LA_RELECTURE = (corps) => modifier(corps.cmdId);
+    const { j } = await passer();
+    assert.equal(appelsInternes.length, 1, nom + ' : sms-avis avait bien sélectionné la commande');
+    assert.equal(envoisOvh.length, 0, nom + ' : aucun SMS');
+    assert.equal(j.details[0].action, 'skip_send', nom); assert.equal(j.details[0].reason, 'facture_avis_bloque', nom);
+    assert.match(j.details[0].facture, /^bloquee : exclusion d’avis à la relecture/, nom);
+    assert.deepEqual(ligne('#3091').sms_envoyes, [], nom + ' : rien de marqué');
+    assert.deepEqual(globalThis.__FAUSSE_BASE.sms_facture_envoi, [], nom + ' : rien de réservé');
+  }
+});
+
+test('RELECTURE : historique SMS ou SAV illisibles à la SECONDE vérification → AUCUN SMS (pas d’avis seul)', async () => {
+  for (const panne of ['sms_historique:recherche', 'commandes:recherche']) {
+    preparer('actif', [cmd('#3095')]);
+    A_LA_RELECTURE = () => { globalThis.__PANNES = [panne]; };
+    const { j } = await passer();
+    assert.equal(appelsInternes.length, 1, panne);
+    assert.equal(envoisOvh.length, 0, panne + ' : aucun SMS');
+    assert.equal(j.details[0].reason, 'facture_avis_bloque', panne);
+    assert.deepEqual(ligne('#3095').sms_envoyes, [], panne);
+    globalThis.__PANNES = []; A_LA_RELECTURE = null;
+    const { j: j2 } = await passer();
+    assert.equal(j2.factureAuto.envoyees, 1, panne + ' : repris au passage suivant');
+  }
+});
+
+test('APERÇU et dryRun : AUCUNE donnée client (nom, téléphone) dans la réponse', async () => {
+  const commandes = () => [cmd('#3101', { client: 'Mme Nomfictif Unique' }), cmd('#3102', { client: 'Autre Nomfictif', instr: 'PAS D AVIS' }),
+    cmd('#3103', { client: 'Troisieme Nomfictif', transporteur: 'GLS' })];
+  for (const [mode, corps] of [['apercu', {}], ['eteint', { dryRun: true }], ['actif', { dryRun: true }], ['eteint', { cmdIds: ['#3101', '#3102', '#3103'] }]]) {
+    preparer(mode, commandes());
+    const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify(corps) }));
+    const texte = await r.text(); const j = JSON.parse(texte);
+    assert.ok(j.details.length >= 2, mode + ' ' + JSON.stringify(corps));
+    assert.doesNotMatch(texte, /Nomfictif|0600000|\+336/, mode + ' ' + JSON.stringify(corps) + ' : ' + texte);
+    for (const d of j.details) for (const k of ['client', 'to', 'tel', 'nomGoogle']) assert.equal(d[k], undefined, k);
+  }
+  preparer('actif', [cmd('#3104', { client: 'Mme Nomfictif Reel' })]);
+  const { j } = await passer();
+  assert.ok(j.details[0].to, 'mode actif réel : le destinataire reste dans la réponse (comportement d’avant)');
 });
 
 test('send-cmd-sms relit l’interrupteur et la commande : avecFacture sans « actif » = SMS d’avis seul ; depuis l’appli = refusé', async () => {
@@ -174,7 +286,9 @@ test('send-cmd-sms relit l’interrupteur et la commande : avecFacture sans « a
 
   preparer('actif', [cmd('#3062', { stpaie: 'Non payé' })]);
   const j2 = await (await envoyer(new Request('http://x/', { method: 'POST', headers: { Authorization: 'Bearer sb_secret_fictif' }, body: JSON.stringify({ cmdId: '#3062', type: 'avis', avecFacture: true }) }))).json();
-  assert.equal(j2.facture, false); assert.match(j2.factureMotif, /non payée/);
+  // revue Codex #36 : « non payée » est aussi une exclusion d'AVIS (evaluerAvis) réappliquée à la relecture → AUCUN SMS
+  assert.equal(j2.skipped, true); assert.equal(j2.reason, 'facture_avis_bloque'); assert.match(j2.motif, /paiement non confirme/);
+  assert.equal(envoisOvh.length, 0);
 
   preparer('actif', [cmd('#3063')]);
   const r3 = await envoyer(new Request('http://x/', { method: 'POST', headers: { 'x-app-secret': 'faux' }, body: JSON.stringify({ cmdId: '#3063', type: 'avis', avecFacture: true }) }));

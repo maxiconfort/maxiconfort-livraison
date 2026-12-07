@@ -20,8 +20,16 @@
 //   commande RELUE est admissible (_shared/facture-auto.ts : livrée, payée, hors annulée / SAV / marketplace, portable
 //   06 / 07, jeton, facture jamais envoyée — marque sms_envoyes ET historique SMS), le SMS d'avis devient
 //   « facture + avis » (2 SMS au plus) ; sinon le SMS d'avis part SEUL, comme avant (réponse facture:false + motif).
-//   Historique vérifié illisible = facture non ajoutée. Résultat OVH indéterminé = marques « avis » et « facture »
-//   posées quand même (indetermine:true) : jamais de second envoi automatique.
+//   Résultat OVH indéterminé = marques « avis » et « facture » posées quand même (indetermine:true) : jamais de second
+//   envoi automatique.
+//   Revue Codex #36 (relecture juste avant l'envoi) :
+//   - les exclusions d'AVIS (evaluerAvis : litige ouvert, note « PAS D AVIS », SAV lié ouvert, GLS contesté…) sont
+//     réappliquées sur la commande RELUE ; exclusion, SAV ou historique SMS illisibles = AUCUN SMS (ni facture, ni avis),
+//     réponse { skipped, reporte } : la commande est reprise au passage suivant ;
+//   - les lignes d'historique en échec CERTAIN ne comptent pas comme « facture déjà envoyée » ;
+//   - RÉSERVATION ATOMIQUE (migration 047, reserver_facture_sms) AVANT l'appel OVH : une autre requête l'a = rien n'est
+//     envoyé ; réservation non vérifiable = rien n'est envoyé ; gardée si l'envoi réussit ou est indéterminé (même si
+//     l'historique et les marques ne s'écrivent pas), libérée seulement après un refus CERTAIN d'OVH.
 //
 // Secrets requis :
 //   - Secrets OVH (OVH_APP_KEY/SECRET, OVH_CONSUMER_KEY, OVH_SMS_SERVICE,
@@ -37,7 +45,8 @@ import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/co
 import { texteConfirmation, expeditionAutorisee } from '../_shared/sms-garde.ts';
 import { envoyerAvecReservation, phraseIndetermine, insererHistorique, cmdIdHistorique } from '../_shared/sms-prevenir.ts';
 import { STATUT_ENVOYE, STATUT_ECHEC, STATUT_INDETERMINE } from '../_shared/ovh-resultat.ts';
-import { admissibiliteFacture, CLE_FACTURE_AUTO, marquesAvisFacture, modeFacture, motifHistorique, texteAvisFacture } from '../_shared/facture-auto.ts';
+import { admissibiliteFacture, CLE_FACTURE_AUTO, libererFacture, marquesAvisFacture, modeFacture, motifHistorique, reserverFacture, texteAvisFacture } from '../_shared/facture-auto.ts';
+import { evaluerAvis, indexerSav } from '../_shared/avis-garde.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
 const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -143,20 +152,31 @@ async function logHistoriqueStrict(c: any, type: string, contenu: string, statut
   if (error) throw new Error(error.message);
 }
 
-/** v3.3 : la facture peut-elle être ajoutée au SMS d'avis de cette commande (relue) ? Tout doute = non (le SMS d'avis part seul). */
-async function decisionFacture(cmd: any): Promise<{ texte: string } | { motif: string }> {
+/** v3.3 : décision sur la commande RELUE juste avant l'envoi.
+ *  { bloque } = AUCUN SMS (exclusion d'avis, SAV ou historique illisibles : reprise au passage suivant) ;
+ *  { motif }  = la facture n'est pas ajoutée, le SMS d'avis part seul (interrupteur non actif, commande non admissible…) ;
+ *  { texte }  = SMS « facture + avis » à envoyer (après réservation). */
+async function decisionFacture(cmd: any): Promise<{ texte: string } | { motif: string } | { bloque: string }> {
+  // revue Codex #36 : les exclusions d'avis (litige, PAS D AVIS, SAV lié…) sont réappliquées sur la commande relue
+  const { data: savs, error: eS } = await sb.from('commandes').select('id,statut,instr,date_livraison,updated_at').ilike('id', '%sav%').neq('statut', 'annulé');
+  if (eS) return { bloque: 'SAV illisibles à la relecture' };
+  const ev = evaluerAvis(cmd, indexerSav(savs || []));
+  if (ev.bloque) return { bloque: 'exclusion d’avis à la relecture : ' + ev.bloque };
   const { data: p, error: eP } = await sb.from('parametres').select('valeur').eq('cle', CLE_FACTURE_AUTO).maybeSingle();
   if (eP) return { motif: 'interrupteur illisible' };
   if (modeFacture(p?.valeur) !== 'actif') return { motif: 'interrupteur non actif (' + modeFacture(p?.valeur) + ')' };
   const a = admissibiliteFacture(cmd);
   if (!a.ok) return { motif: a.motif };
-  const { data: h, error: eH } = await sb.from('sms_historique').select('msg').ilike('msg', '%' + a.lien + '%').limit(5);
-  if (eH) return { motif: 'historique SMS illisible' };
-  const dejaH = motifHistorique((h || []).map((x: any) => x.msg), a.lien);
+  // revue Codex #36 : historique illisible à la seconde vérification = AUCUN envoi (pas d'avis seul) ; échecs certains ignorés
+  const { data: h, error: eH } = await sb.from('sms_historique').select('msg,statut').ilike('msg', '%' + a.lien + '%').limit(50);
+  if (eH) return { bloque: 'historique SMS illisible à la relecture' };
+  const dejaH = motifHistorique((h || []) as any[], a.lien);
   if (dejaH) return { motif: dejaH };
   const t = texteAvisFacture(cmd.client, a.lien, LIEN_AVIS);
   return 'erreur' in t ? { motif: t.erreur } : { texte: t.texte };
 }
+
+const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
 
 Deno.serve(async (req: Request) => {
   // 27/09/2026 : controle d'appelant (crons/fonctions = x-cron-secret ou cle secrete ; app = x-app-secret + session PIN valide)
@@ -249,21 +269,34 @@ Deno.serve(async (req: Request) => {
   // v3.3 : « facture + avis » — demandé par sms-avis (appel interne seulement), décidé ici sur la commande relue
   const factureDemandee = type === 'avis' && body.avecFacture === true && appelInterne(req);
   const dec = factureDemandee ? await decisionFacture(cmd) : null;
+  if (dec && 'bloque' in dec) {
+    // revue Codex #36 : aucun SMS (ni facture, ni avis) ; rien n'est marqué, la commande est reprise au passage suivant
+    return json({ skipped: true, reason: 'facture_avis_bloque', motif: dec.bloque, facture: false, reporte: true, type });
+  }
   if (dec && 'texte' in dec) {
+    // revue Codex #36 : RÉSERVATION ATOMIQUE AVANT l'appel OVH (une seule par commande, gardée si envoyé ou indéterminé)
+    const resa = await reserverFacture(sb, String(cmd.id));
+    if (resa.etat === 'deja') return json({ skipped: true, reason: 'facture_deja_reservee', motif: 'facture + avis déjà envoyé, en cours ou au résultat indéterminé (réservation)', facture: false, type });
+    if (resa.etat !== 'reserve') {
+      console.warn('send-cmd-sms: réservation facture NON vérifiable (cmd ' + cmd.id + ') : ' + resa.raison + ' — rien n’est envoyé');
+      return json({ skipped: true, reason: 'reservation_facture_impossible', motif: 'réservation non vérifiable (' + resa.raison + ')', facture: false, reporte: true, type });
+    }
     const r = await envoyerSMSOVHDetail(cmd.tel, dec.texte);
     const issue = r.ok ? STATUT_ENVOYE : (r.certain ? STATUT_ECHEC : STATUT_INDETERMINE);
+    // refus CERTAIN : rien n'est parti, la réservation est libérée AVANT la journalisation (son échec est signalé : la facture ne repartira pas seule)
+    const liberationEchouee = !r.ok && r.certain ? !(await libererFacture(sb, String(cmd.id))) : false;
+    if (liberationEchouee) console.warn('send-cmd-sms: réservation facture NON libérée après un refus certain (cmd ' + cmd.id + ') : la facture ne repartira pas automatiquement');
     try { await logHistoriqueStrict(cmd, type, dec.texte, issue); } catch (_e) { journalEchoue = true; console.warn('send-cmd-sms: historique facture+avis NON écrit (cmd ' + cmd.id + ')'); }
     if (r.ok || !r.certain) {
-      // envoyé, ou peut-être parti : les deux marques sont posées (jamais de second envoi automatique de la facture)
+      // envoyé, ou peut-être parti : les deux marques sont posées (la réservation, elle, est déjà persistée en base)
       const { error: eM } = await sb.from('commandes').update({ sms_envoyes: [...dejaEnvoyes, ...marquesAvisFacture(new Date().toISOString(), !r.ok)] }).eq('id', cmdId);
-      if (eM) console.warn('send-cmd-sms: marques facture+avis NON posées (cmd ' + cmd.id + ') : ' + eM.message);
+      if (eM) console.warn('send-cmd-sms: marques facture+avis NON posées (cmd ' + cmd.id + ') : ' + eM.message + ' (réservation gardée : aucun renvoi)');
     }
+    const drapeaux = { ...(journalEchoue ? { journal_echoue: true } : {}), ...(liberationEchouee ? { liberation_echouee: true } : {}) };
     if (!r.ok) {
-      return new Response(JSON.stringify({ error: r.certain ? 'envoi OVH échoué' : 'envoi OVH INDÉTERMINÉ : le SMS facture + avis est peut-être parti, vérifier l’historique SMS', ...(r.certain ? {} : { indetermine: true }), facture: true, ...(journalEchoue ? { journal_echoue: true } : {}) }),
-        { status: 502, headers: { 'Content-Type': 'application/json' } });
+      return json({ error: r.certain ? 'envoi OVH échoué' : 'envoi OVH INDÉTERMINÉ : le SMS facture + avis est peut-être parti, vérifier l’historique SMS', ...(r.certain ? {} : { indetermine: true }), facture: true, ...drapeaux }, 502);
     }
-    return new Response(JSON.stringify({ sent: true, type, cmdId, to: cmd.tel, facture: true, ...(journalEchoue ? { journal_echoue: true } : {}) }),
-      { headers: { 'Content-Type': 'application/json' } });
+    return json({ sent: true, type, cmdId, to: cmd.tel, facture: true, ...drapeaux });
   }
   if (type === 'veille') {
     const issue = await envoyerAvecReservation({

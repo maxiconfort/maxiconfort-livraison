@@ -84,4 +84,29 @@ class Requete {
   }
   then(ok, ko) { try { return Promise.resolve(this.executer()).then(ok, ko); } catch (e) { return Promise.reject(e).then(ok, ko); } }
 }
-export function createClient() { return { from: (t) => new Requete(t) }; }
+// 07/12/2026 (revue Codex #36) : fonctions RPC de la migration 047, simulées sur la table sms_facture_envoi de la fausse base.
+// Table ABSENTE (globalThis.__FAUSSE_BASE.sms_facture_envoi non défini) = migration non appliquée : erreur « fonction
+// introuvable ». __PANNES 'rpc:<nom>' = erreur de la base. L'insertion unique est faite d'un seul tenant (aucun await entre la
+// vérification et l'écriture), comme l'insertion sur clé primaire en SQL. Toute autre RPC : exception (comme avant, sans rpc).
+const RPC = {
+  reserver_facture_sms(t, { p_cmd }) {
+    if (t.some((r) => r.cmd_id === p_cmd)) return { reserve: false };
+    t.push({ cmd_id: p_cmd, cree_at: new Date().toISOString() }); return { reserve: true };
+  },
+  liberer_facture_sms(t, { p_cmd }) {
+    const i = t.findIndex((r) => r.cmd_id === p_cmd); if (i < 0) return false;
+    t.splice(i, 1); return true;
+  },
+};
+function rpc(nom, args = {}) {
+  if (!RPC[nom]) throw new Error('rpc non simulée : ' + nom);
+  (globalThis.__RPC_APPELS ||= []).push({ nom, args: { ...args } });
+  const res = (() => {
+    if ((globalThis.__PANNES || []).includes('rpc:' + nom)) return { data: null, error: { message: 'panne simulée rpc:' + nom } };
+    const t = globalThis.__FAUSSE_BASE?.sms_facture_envoi;
+    if (!Array.isArray(t)) return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.' + nom } };
+    return { data: RPC[nom](t, args), error: null };
+  })();
+  return { then: (ok, ko) => Promise.resolve(res).then(ok, ko) };
+}
+export function createClient() { return { from: (t) => new Requete(t), rpc }; }

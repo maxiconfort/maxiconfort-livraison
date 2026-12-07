@@ -66,6 +66,38 @@ test('une seule fois : marque « facture » de sms_envoyes (même indéterminée
   assert.equal(F.motifHistorique(['autre SMS', null, 'facture.html?t=autre-jeton-0000'], LIEN), null);
 });
 
+test('historique : un échec CERTAIN ne compte pas comme facture envoyée ; envoyé, indéterminé, statut vide ou inconnu comptent', () => {
+  const msg = 'Bonjour, merci pour votre confiance. Votre facture Maxiconfort : ' + LIEN;
+  assert.equal(F.motifHistorique([{ msg, statut: 'échec' }], LIEN), null);
+  assert.equal(F.motifHistorique([{ msg, statut: 'echec' }, { msg, statut: 'Échec' }], LIEN), null);
+  for (const statut of ['envoyé', 'indéterminé (peut-être parti)', '', null, undefined, 'inconnu']) {
+    assert.match(F.motifHistorique([{ msg, statut }], LIEN), /historique/, String(statut));
+  }
+  assert.match(F.motifHistorique([{ msg, statut: 'échec' }, { msg, statut: 'indéterminé (peut-être parti)' }], LIEN), /historique/);
+  assert.equal(F.echecCertainHistorique('indéterminé (peut-être parti)'), false);
+  assert.equal(F.echecCertainHistorique('échec'), true);
+});
+
+test('aperçu / dryRun : les détails sont renvoyés sans nom, téléphone ni nom Google', () => {
+  const d = F.detailsSansClient([{ id: '#1', action: 'would_send', client: 'Nom Fictif', to: '0600000000', facture: 'inclurait' },
+    { id: '#2', action: 'skip_avis_google_deja_recu', nomGoogle: 'Nom Google Fictif', tel: '0700000000', motif: 'm' }]);
+  assert.deepEqual(d, [{ id: '#1', action: 'would_send', facture: 'inclurait' }, { id: '#2', action: 'skip_avis_google_deja_recu', motif: 'm' }]);
+});
+
+test('réservation : réservée / déjà prise / non vérifiable (erreur, exception, réponse inattendue) ; libération confirmée seulement', async () => {
+  const sb = (r) => ({ rpc: async () => { if (r instanceof Error) throw r; return r; } });
+  assert.deepEqual(await F.reserverFacture(sb({ data: { reserve: true }, error: null }), '#1'), { etat: 'reserve' });
+  assert.deepEqual(await F.reserverFacture(sb({ data: { reserve: false }, error: null }), '#1'), { etat: 'deja' });
+  assert.equal((await F.reserverFacture(sb({ data: null, error: { message: 'base HS' } }), '#1')).etat, 'indisponible');
+  assert.equal((await F.reserverFacture(sb(new Error('réseau')), '#1')).etat, 'indisponible');
+  assert.equal((await F.reserverFacture(sb({ data: { autre: 1 }, error: null }), '#1')).etat, 'indisponible');
+  assert.equal((await F.reserverFacture({}, '#1')).etat, 'indisponible', 'client sans rpc');
+  assert.equal(await F.libererFacture(sb({ data: true, error: null }), '#1'), true);
+  assert.equal(await F.libererFacture(sb({ data: false, error: null }), '#1'), false);
+  assert.equal(await F.libererFacture(sb({ data: null, error: { message: 'x' } }), '#1'), false);
+  assert.equal(await F.libererFacture(sb(new Error('x')), '#1'), false);
+});
+
 test('texte facture + avis : deux lignes, sans accent, lien de la facture puis lien d’avis, 2 SMS au plus', () => {
   const t = F.texteAvisFacture('Mme Éloïse Fictive', LIEN, LIEN_AVIS);
   assert.equal(t.texte, 'Bonjour Eloise, merci pour votre confiance. Votre facture Maxiconfort : ' + LIEN + '\nVotre avis nous aide beaucoup : ' + LIEN_AVIS);
@@ -78,7 +110,12 @@ test('prénom : civilité retirée, caractères spéciaux retirés, nom absent o
   assert.equal(F.prenomSms('M. Jean-Pierre Fictif'), 'Jean-Pierre');
   assert.equal(F.prenomSms('Madame Zoé'), 'Zoe');
   assert.equal(F.prenomSms('😀 Test'), 'Test', 'emoji retiré');
+  assert.equal(F.prenomSms('😀Test'), 'Test', 'emoji collé retiré');
+  assert.equal(F.prenomSms('- Test'), 'Test', 'signe isolé en tête sauté');
+  assert.equal(F.prenomSms('Mme 😀 Zoé'), 'Zoe');
   assert.equal(F.prenomSms('😀'), '');
+  assert.equal(F.prenomSms('😀 - 123'), '', 'aucun mot avec une lettre');
+  assert.match(F.texteAvisFacture('😀 Test', LIEN, LIEN_AVIS).texte, /^Bonjour Test, merci/);
   assert.equal(F.prenomSms(''), '');
   assert.equal(F.prenomSms('A'.repeat(50)).length, 20);
   assert.match(F.texteAvisFacture('', LIEN, LIEN_AVIS).texte, /^Bonjour, merci/);
@@ -96,12 +133,24 @@ test('marques posées après envoi : avis + facture, indéterminé noté', () =>
   assert.deepEqual(F.marquesAvisFacture('T', true).map((m) => m.indetermine), [true, true]);
 });
 
-test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais écrasée, retour arrière fourni', () => {
+test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais écrasée, réservation atomique serveur seulement, retour arrière fourni', () => {
   const sql = fs.readFileSync(new URL('../migrations/047_facture_sms_auto.sql', import.meta.url), 'utf8');
   const actif = sql.split(/\r?\n/).map((l) => l.replace(/--.*$/, '')).join('\n');
   assert.match(actif, /insert into public\.parametres \(cle, valeur\) values\s+\('facture_sms_auto', 'eteint'\)/);
   assert.match(actif, /on conflict \(cle\) do nothing/);
   assert.doesNotMatch(actif, /'actif'|'apercu'/, 'la migration n’allume jamais rien');
-  assert.doesNotMatch(actif, /\b(update|delete|drop|create)\b/i, 'aucune autre écriture, aucun objet créé');
+  assert.doesNotMatch(actif, /\b(update|drop|truncate|alter\s+table\s+public\.(?!sms_facture_envoi))\b/i, 'aucune modification de l’existant');
+  assert.deepEqual([...actif.matchAll(/\bcreate\b[^(;]*/gi)].map((m) => m[0].replace(/\s+/g, ' ').trim()),
+    ['create table if not exists public.sms_facture_envoi', 'create or replace function public.reserver_facture_sms', 'create or replace function public.liberer_facture_sms'], 'seuls objets créés');
+  assert.deepEqual([...actif.matchAll(/\bdelete from ([\w.]+)/gi)].map((m) => m[1]), ['public.sms_facture_envoi'], 'seule suppression : la réservation, dans liberer_facture_sms');
+  assert.match(actif, /cmd_id\s+text\s+primary key/, 'une seule réservation par commande (clé primaire)');
+  assert.match(actif, /on conflict \(cmd_id\) do nothing/);
+  assert.match(actif, /alter table public\.sms_facture_envoi enable row level security/);
+  assert.match(actif, /revoke all on table public\.sms_facture_envoi from public, anon, authenticated/);
+  for (const f of ['reserver_facture_sms', 'liberer_facture_sms']) {
+    assert.match(actif, new RegExp('revoke all on function public\\.' + f + '\\(text\\) from public, anon, authenticated'));
+    assert.match(actif, new RegExp('grant execute on function public\\.' + f + '\\(text\\) to service_role;'));
+  }
+  assert.doesNotMatch(actif, /grant [^;]* to (anon|authenticated|public)/i);
   assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu'\)/);
 });

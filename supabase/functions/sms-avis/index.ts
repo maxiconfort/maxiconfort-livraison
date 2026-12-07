@@ -57,6 +57,9 @@
 //     facture deja envoyee par SMS (sms_envoyes OU lien deja dans sms_historique). Historique illisible en mode actif :
 //     la commande est REPORTEE au passage suivant (fenetre de 3 jours), jamais envoyee sans la verification.
 //   - dryRun / cmdIds : la decision facture est montree quel que soit l'interrupteur (aucun envoi).
+//   - revue Codex #36 : en apercu et en dryRun / cmdIds, les details de la reponse sont SANS nom ni telephone
+//     (numeros de commande, actions et motifs seulement) ; l'historique en echec CERTAIN ne compte pas comme facture
+//     envoyee ; un refus de send-cmd-sms (exclusion relue, reservation) = aucun SMS, commande reprise plus tard.
 //
 // ⏸️ PAUSE PROVINCE/GLS (v1.2, demande Borhen 17/07/2026) — levee le 14/09
 //   (v1.4) pour les livraisons GLS a partir de AVIS_GLS_DEPUIS ; remplacee le
@@ -78,7 +81,7 @@ import { livraisonGlsContestee } from '../_shared/avis-gls.ts';
 import {
   type AvisRecu, avisGoogleDejaRecu, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, demandeDueAujourdhui, envoiAutomatiqueAutorise, estSav, evaluerAvis, gardeHistorique, indexerSav, type LigneHisto,
 } from '../_shared/avis-garde.ts';
-import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_DERNIER_APERCU, modeFacture, motifHistorique, type ModeFacture } from '../_shared/facture-auto.ts';
+import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_DERNIER_APERCU, detailsSansClient, modeFacture, motifHistorique, type ModeFacture } from '../_shared/facture-auto.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
 const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -102,9 +105,10 @@ const COLS = 'id,client,tel,statut,stpaie,transporteur,tracking_transporteur,sms
 async function factureAdmissible(c: any): Promise<{ ok: true } | { ok: false; motif: string; verifImpossible?: true }> {
   const a = admissibiliteFacture(c);
   if (!a.ok) return { ok: false, motif: a.motif };
-  const { data, error } = await sb.from('sms_historique').select('msg').ilike('msg', '%' + a.lien + '%').limit(5);
+  // revue Codex #36 : les lignes en echec CERTAIN (rien n'est parti) ne comptent pas comme facture deja envoyee
+  const { data, error } = await sb.from('sms_historique').select('msg,statut').ilike('msg', '%' + a.lien + '%').limit(50);
   if (error) return { ok: false, motif: 'historique SMS illisible', verifImpossible: true };
-  const deja = motifHistorique((data || []).map((x: any) => x.msg), a.lien);
+  const deja = motifHistorique((data || []) as any[], a.lien);
   return deja ? { ok: false, motif: deja } : { ok: true };
 }
 
@@ -307,10 +311,10 @@ Deno.serve(async (req: Request) => {
       const data = await resp.json().catch(() => ({}));
       // v2.1 : memoriser l'essai pour la suite du passage (2e commande du meme client)
       if (!data.skipped) histo.push({ tel, type_sms: 'avis', statut: data.sent ? 'envoyé' : 'échec', date_sms: aujourdhui });
-      if (avecFacture) facture = data.facture === true ? (data.sent ? 'envoyee' : 'envoi_echoue_ou_indetermine') : ('non ajoutee : ' + (data.factureMotif || data.reason || data.error || '?'));
+      if (avecFacture) facture = data.skipped ? ('bloquee : ' + (data.motif || data.reason || '?')) : data.facture === true ? (data.sent ? 'envoyee' : 'envoi_echoue_ou_indetermine') : ('non ajoutee : ' + (data.factureMotif || data.reason || data.error || '?'));
       if (data.sent && data.facture === true) factureAuto.envoyees++;
       if (data.sent) { sent++; details.push({ ...base, action: 'sent', to: data.to, facture }); }
-      else if (data.skipped) { skipped++; details.push({ ...base, action: 'skip_send', reason: data.reason }); }
+      else if (data.skipped) { skipped++; details.push({ ...base, action: 'skip_send', reason: data.reason, ...(avecFacture ? { facture } : {}) }); }
       else { failed++; details.push({ ...base, action: 'failed', error: data.error }); }
     } catch (e: any) {
       failed++; details.push({ ...base, action: 'exception', error: e.message });
@@ -325,6 +329,7 @@ Deno.serve(async (req: Request) => {
 
   return new Response(JSON.stringify({
     ok: true, version: 'v2.6', dryRun, simulation, valides: valides ? valides.length : undefined, controleGoogle, demandesRetenues: false, dateCible, scanned, sent, skipped, failed,
-    factureAuto, duration_ms: Date.now() - t0, details,
+    // revue Codex #36 : en apercu et en dryRun, la reponse ne contient AUCUNE donnee client (ni nom, ni telephone)
+    factureAuto, duration_ms: Date.now() - t0, details: (dryRun || factureMode === 'apercu') ? detailsSansClient(details) : details,
   }), { headers: CORS });
 });
