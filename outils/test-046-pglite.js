@@ -1,0 +1,255 @@
+// Banc de test RÉEL de la migration 046 courte (bénéfice GLS) sur une base PostgreSQL JETABLE, EN MÉMOIRE (@electric-sql/pglite
+// 0.2.17 : rien n'est écrit sur le disque, aucune connexion à la vraie base).
+// Partie A : 045 SEULE — chaque cas de fonctionnement normal relevé en relecture est joué ; le chiffre faux est montré (ou le
+// défaut dit « non reproduit ») ; les deux défauts de panne visés sont montrés. Partie B : 046 appliquée (deux fois), mêmes cas.
+// Usage : node outils/test-046-pglite.js   (SAUTER_PGLITE=1 : « SAUTÉ », ne vaut jamais preuve)
+// VALEURS FICTIVES uniquement (dépôt PUBLIC) : aucun client, aucun fournisseur, aucun prix ni taux réel.
+const fs = require('fs'), path = require('path');
+const racine = path.join(__dirname, '..');
+let PGlite;
+try { ({ PGlite } = require('@electric-sql/pglite')); } catch (e) {
+  if (process.env.SAUTER_PGLITE === '1') { console.log('BANC 046 SAUTÉ VOLONTAIREMENT (SAUTER_PGLITE=1) : la 046 n\'a PAS été testée.'); process.exit(0); }
+  console.error('ÉCHEC DU BANC 046 : dépendance @electric-sql/pglite absente — rien n\'a été testé.'); process.exit(2);
+}
+const lireMigration = (n) => fs.readFileSync(path.join(racine, 'supabase', 'migrations', n), 'utf8');
+let ok = 0, ko = 0;
+const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (det !== undefined ? ' — ' + JSON.stringify(det) : '')); } };
+const src = fs.readFileSync(path.join(__dirname, 'test-041-integration-pglite.js'), 'utf8');
+const i0 = src.indexOf('// RELEVÉ de la vraie base'), i1 = src.indexOf('(async () => {');
+if (i0 < 0 || i1 < i0) { console.error('ÉCHEC DU BANC 046 : relevé du banc d\'intégration introuvable.'); process.exit(2); }
+const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { RELEVE, SQL_ROLES, SQL_BASE };')();
+
+(async () => {
+  const db = new PGlite();
+  const SESS = { admin: ['admin', ''], livreur: ['livreur', 'livreur-a'] };
+  async function contexte(qui) {
+    await db.exec('reset role');
+    const s = SESS[qui] || ['', ''];
+    await db.query("select set_config('l41i.session_role', $1, false), set_config('l41i.session_livreur', $2, false)", s);
+    if (qui === 'proprio') await db.exec('set role l41i_postgres'); else await db.exec('set role anon');
+  }
+  async function q(qui, sql, params) { await contexte(qui); try { return (await db.query(sql, params || [])).rows; } finally { await db.exec('reset role'); } }
+  async function echec(qui, sql, params) { await contexte(qui); try { await db.query(sql, params || []); return null; } catch (e) { return String(e && e.message || e); } finally { await db.exec('reset role'); } }
+  const un = async (qui, sql, params) => (await q(qui, sql, params))[0];
+  const rpc = async (qui, appel, params) => (await un(qui, 'select ' + appel + ' as r', params)).r;
+  const P = 'proprio';
+  const AUJ = (await db.query("select to_char((now() at time zone 'Europe/Paris')::date, 'YYYY-MM-DD') as d")).rows[0].d;
+  const nb = async (sql, params) => Number((await un(P, 'select count(*)::int as n from ' + sql, params)).n);
+  const interrupteur = (v) => q(P, "update public.parametres set valeur = $1 where cle = 'livreur_auto_actif'", [v]);
+  const cmd = (id, lignes, prix) => q(P, 'insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8)',
+    [id, 'Client fictif', JSON.stringify(lignes), prix, '', 'GLS', 'en-route', AUJ]);
+  const maj = (id, set) => q(P, 'update public.commandes set ' + set + ' where id = $1', [id]);
+  const livreGls = (id) => maj(id, "gls_livraison_etat = 'livre', statut = 'livré'");
+  const ev = (id) => q(P, 'select nature, jour, vente_ht, cout_ht, cout_inconnu, colis, benefice, etat from public.gls_benefice_evenements where cmd_id = $1 order by id', [id]);
+  const regul = () => rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const jour = () => rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const somme = (B, id) => (B.gls || []).filter((x) => x.cmd_id === id && x.benefice !== null).reduce((s, x) => s + Number(x.benefice), 0);
+  const alerteOuverte = async (id) => (await nb("public.drop_alertes where type = 'a_regulariser' and cle = $1 and vue_at is null", ['gls_suivi:' + id])) === 1;
+  const voir = (id) => q(P, "update public.drop_alertes set vue_at = now(), vue_par = 'essai' where cle = $1", ['gls_suivi:' + id]);
+  // pièces déclarées « Dépôt » puis confirmées livrées (écran Dropshipping) : la 041 fige le coût de chaque pièce
+  const confirmerDepot = async (id, livrees) => {
+    await interrupteur('0');
+    const pcs = (await rpc('admin', 'public.drop_pieces($1)', [id])).pieces;
+    for (const p of pcs) await rpc('admin', 'public.drop_declarer($1, $2, null, null)', [p.id, 'depot']);
+    const r = await rpc('admin', 'public.drop_confirmer_livraison($1, $2::jsonb)', [id, JSON.stringify(pcs.map((p, k) => ({ id: p.id, livree: livrees ? livrees[k] : true })))]);
+    await interrupteur('1');
+    return r;
+  };
+
+  console.log('\n0. SCHÉMA RELEVÉ, MIGRATIONS 004 → 045 TELLES QUELLES');
+  await db.exec(SQL_ROLES);
+  await db.exec('set role l41i_postgres');
+  await db.exec(SQL_BASE);
+  const m019 = lireMigration('019_incident_cles_2026-09-27.sql');
+  const iG = m019.indexOf('create or replace function public._garde_livreur_commandes()');
+  const fG = m019.indexOf('for each row execute function public._garde_livreur_commandes();', iG);
+  await db.exec(m019.slice(iG, fG) + 'for each row execute function public._garde_livreur_commandes();');
+  await db.exec('alter table public.commandes add column if not exists gls_livraison_etat text; alter table public.commandes add column if not exists gls_livraison_detail text; alter table public.commandes add column if not exists litige_statut text;');
+  for (const m of ['004_add_composants_to_produits.sql', '020_depenses_livreur_restreint.sql', '024_stock_correspondance.sql', '025_stock_comptage_fiabilite.sql',
+                   '031_ancienne_offre.sql', '038b_depenses_verrou_caisse_validee.sql', '039_arrivages_prix_revient.sql', '040_deduction_stock_serveur.sql',
+                   '041_dropshipping_provenance.sql', '042_livre_garde_non_concernee.sql', '043_tournees_ordre_ecritures.sql', '044_livreur_automatique.sql',
+                   '045_encaissements_gls.sql']) {
+    try { await db.exec(lireMigration(m)); } catch (e) { console.log('ÉCHEC migration ' + m + ' : ' + e.message); process.exit(1); }
+  }
+  // panne SIMULÉE de l'écriture d'un événement GLS : (commande, nature) listées dans test_pannes (nature vide = toutes)
+  await db.exec(`create table public.test_pannes (cmd_id text, nature text);
+    create function public.test_panne_gls() returns trigger language plpgsql as $$ begin
+      if exists (select 1 from public.test_pannes t where t.cmd_id = new.cmd_id and (t.nature is null or t.nature = new.nature)) then raise exception 'panne simulée'; end if;
+      return new; end $$;
+    create trigger test_panne_gls before insert on public.gls_benefice_evenements for each row execute function public.test_panne_gls();`);
+  await db.exec('reset role');
+  const panne = (id, nature) => q(P, 'insert into public.test_pannes values ($1, $2)', [id, nature || null]);
+  const finPanne = (id) => q(P, 'delete from public.test_pannes where cmd_id = $1', [id]);
+
+  // Données FICTIVES : TVA 20 % (défaut), taux de charges GLS 5 %, coût par colis 12
+  await q(P, `insert into public.produits (id, nom, cat, prix, stock, composants) values
+    ('pa', 'Article fictif A', 'Accessoire', 100, 20, null), ('pb', 'Article fictif B', 'Accessoire', 100, 20, null),
+    ('pz1', 'Article fictif sans coût 1', 'Accessoire', 100, 20, null), ('pz2', 'Article fictif sans coût 2', 'Accessoire', 100, 20, null)`);
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pa', 10, 'CUMP'), ('pb', 20, 'CUMP')");
+  await q(P, "update public.parametres set valeur = '5' where cle = 'benefice_taux_charges_gls_pct'");
+  await q(P, "update public.parametres set valeur = '12' where cle = 'gls_cout_colis_ht'");
+  await q(P, "update public.parametres set valeur = '10' where cle = 'benefice_taux_charges_pct'");
+  await interrupteur('1');
+
+  // =========================================================================================================================
+  console.log('\nA. 045 SEULE — FONCTIONNEMENT NORMAL (aucune erreur SQL, aucune panne)');
+  // N1. coût d'article inconnu à la confirmation « Dépôt » : coût FIGÉ VIDE, puis prix de revient saisi, puis « Régulariser »
+  await cmd('#N1', [{ produitId: 'pz1', qte: 1 }], 120);
+  let r = await confirmerDepot('#N1');
+  const fige1 = await un(P, "select pc.cout_ht, pc.source from public.pieces_couts pc join public.commande_pieces q on q.id = pc.piece_id where q.cmd_id = '#N1'");
+  await livreGls('#N1');
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz1', 7, 'CUMP')");
+  await regul(); await regul();
+  let B = await jour();
+  let n1 = (await ev('#N1'))[0];
+  test('N1 REPRODUIT (045) : coût figé vide à la confirmation, revient saisi ensuite, « Régulariser » deux fois → toujours « incomplet », vente jamais comptée',
+    r && r.ok && fige1 && fige1.cout_ht === null && fige1.source === 'inconnu' && n1.etat === 'incomplet' && n1.benefice === null && somme(B, '#N1') === 0, { r, fige1, n1 });
+  // N2. prix modifié après la livraison, puis retour : retrait = valeurs figées
+  await cmd('#N2', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#N2');
+  await maj('#N2', 'prix = 600'); await maj('#N2', "gls_livraison_etat = 'retour'");
+  let e2 = await ev('#N2');
+  test('N2 non reproduit : prix modifié après livraison puis retour → +73 puis −73 (100 × 0,95 − 10 − 12)', e2.length === 2 && Number(e2[0].benefice) === 73 && Number(e2[1].benefice) === 73 && e2[1].nature === 'retour', e2);
+  // N3. lignes modifiées après une livraison au coût inconnu, puis régularisation : lignes FIGÉES
+  await cmd('#N3', [{ produitId: 'pz2', qte: 1 }], 120); await livreGls('#N3');
+  await maj('#N3', `lignes = '[{"produitId":"pb","qte":3}]'::jsonb`);
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz2', 9, 'CUMP')");
+  await regul();
+  let e3 = (await ev('#N3'))[0];
+  test('N3 non reproduit : lignes changées après livraison → régularisation sur les lignes figées (100 × 0,95 − 9 − 12 = 74, 1 colis)', Number(e3.benefice) === 74 && e3.colis === 1, e3);
+  // N4. livraison partielle (une pièce sur deux) : vente au prorata, coût de la seule pièce livrée
+  await cmd('#N4', [{ produitId: 'pa', qte: 1 }, { produitId: 'pb', qte: 1 }], 240);
+  r = await confirmerDepot('#N4', [true, false]); await livreGls('#N4');
+  let e4 = (await ev('#N4'))[0];
+  test('N4 non reproduit (vente et coût) : partielle → vente HT 100 sur 200, coût 10 (pièce livrée) ; colis : les 2 lignes (2 × 12)',
+    r.ok && Number(e4.vente_ht) === 100 && Number(e4.cout_ht) === 10 && e4.colis === 2 && Number(e4.benefice) === 61, { r, e4 });
+  // N5. nouvelle livraison après retour ; N6. annulation après livraison ; N7. litige clos puis rouvert
+  await cmd('#N5', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#N5'); await maj('#N5', "gls_livraison_etat = 'retour'");
+  await maj('#N5', "gls_livraison_etat = 'en_transit', statut = 'en-route'"); await livreGls('#N5');
+  test('N5 non reproduit : livraison, retour, relivraison → +73 −73 +73', (await ev('#N5')).map((x) => x.nature + Number(x.benefice)).join(',') === 'livre73,retour73,livre73');
+  await cmd('#N6', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#N6'); await maj('#N6', "statut = 'annulé'");
+  test('N6 non reproduit : annulation après livraison → retrait', (await ev('#N6')).map((x) => x.nature).join(',') === 'livre,retour');
+  await cmd('#N7', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#N7');
+  await maj('#N7', "litige_statut = 'ouvert'"); await maj('#N7', "litige_statut = 'clos'"); await maj('#N7', "litige_statut = 'ouvert'");
+  test('N7 non reproduit : litige ouvert, clos, rouvert → un seul retrait', (await ev('#N7')).map((x) => x.nature).join(',') === 'livre,retour');
+  // N8. réglage absent le jour de la livraison, renseigné ensuite
+  await q(P, "update public.parametres set valeur = '' where cle = 'gls_cout_colis_ht'");
+  await cmd('#N8', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#N8');
+  const e8a = (await ev('#N8'))[0];
+  await q(P, "update public.parametres set valeur = '12' where cle = 'gls_cout_colis_ht'"); await regul();
+  const e8b = (await ev('#N8'))[0];
+  test('N8 non reproduit : réglage absent → « non calculé », puis renseigné et régularisé → 73', e8a.etat === 'reglage_gls_manquant' && e8a.benefice === null && Number(e8b.benefice) === 73, { e8a, e8b });
+  // N9 (hors relectures) : commande GLS passée « livré » À LA MAIN avant que le suivi ne la confirme : gls-sync ne la relit plus
+  await cmd('#N9', [{ produitId: 'pa', qte: 1 }], 120); await maj('#N9', "statut = 'livré'");
+  B = await jour();
+  test('N9 constaté (hors relectures, non corrigé) : « livré » à la main sans suivi → aucun événement, rien signalé', (await ev('#N9')).length === 0 && !(B.gls || []).some((x) => x.cmd_id === '#N9'));
+
+  console.log('\nA bis. 045 SEULE — PANNES DU SUIVI');
+  // P1. le RETRAIT ne s'écrit pas (panne) : alerte ; « Reprendre » la ferme sans retirer la vente
+  await cmd('#P1', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#P1');
+  await panne('#P1', 'retour'); await maj('#P1', "gls_livraison_etat = 'retour'"); await finPanne('#P1');
+  const ouv1 = await alerteOuverte('#P1');
+  let rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P1']);
+  test('P1 REPRODUIT (045) : retrait perdu, « Reprendre » répond « déjà » et FERME l\'alerte ; la vente retournée reste comptée (+73)',
+    ouv1 && rp.ok && rp.deja === true && !(await alerteOuverte('#P1')) && (await ev('#P1')).length === 1, rp);
+  // P2. alerte vue, nouvelle panne au message identique : pas rouverte
+  await cmd('#P2', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#P2');
+  await panne('#P2', 'retour'); await maj('#P2', "litige_statut = 'ouvert'"); await voir('#P2');
+  await maj('#P2', "litige_statut = 'clos'"); await maj('#P2', "litige_statut = 'ouvert'"); await finPanne('#P2');
+  test('P2 REPRODUIT (045) : alerte vue puis nouvelle panne au même message → alerte NON rouverte',
+    (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P2'")) === 2 && !(await alerteOuverte('#P2')));
+  // P3 : un jour où #P1 est la seule vente (jour déplacé pour l'essai) : +73 affiché comme sûr alors qu'elle est revenue
+  await q(P, "update public.gls_benefice_evenements set jour = '2001-01-01' where cmd_id = '#P1'");
+  let B1 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2001-01-01']);
+  test('P3 REPRODUIT (045) : jour de #P1 → +73 sans aucun avertissement (benefice_partiel faux) alors que la vente est revenue',
+    Number(B1.benefice) === 73 && B1.benefice_partiel === false, { b: B1.benefice, p: B1.benefice_partiel });
+  const B045 = await jour();
+
+  // =========================================================================================================================
+  console.log('\nB. 046 APPLIQUÉE (deux fois)');
+  let err = null;
+  await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  test('046 appliquée deux fois telle quelle (auto-contrôle passé)', err === null, err);
+  const lignes046 = lireMigration('046_gls_court.sql').split('\n').filter((l) => l.trim() && !/^\s*--/.test(l)).length;
+  test('046 courte : ' + lignes046 + ' lignes de SQL hors commentaires (< 200)', lignes046 < 200);
+  B = await jour();
+  const memes = ['benefice', 'charges_ht', 'livraisons', 'commandes_comptees', 'commandes_incompletes', 'ventes_ht_comptees', 'couts_ht_comptes'].every((k) => JSON.stringify(B[k]) === JSON.stringify(B045[k]));
+  test('bénéfice du jour : mêmes montants que la 045 (rien recalculé), aucune alerte ouverte (celle de #P1 fermée par la 045, celle de #P2 restée vue)', memes && B.benefice_partiel === B045.benefice_partiel && B.gls_alertes_ouvertes === 0, { b: B.benefice, n: B.gls_alertes_ouvertes });
+  test('bénéfice du jour : toujours réservé à l\'administrateur ; fonction 045 déplacée inaccessible directement',
+    (await rpc('livreur', 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis' && (await echec('admin', 'select interne.l045_benefice_jour($1)', [AUJ])) !== null);
+  // N1 corrigé : la livraison inscrite sous la 045 se régularise maintenant
+  await regul();
+  n1 = (await ev('#N1'))[0];
+  test('N1 CORRIGÉ : même livraison, « Régulariser » relit le coût figé vide à sa source actuelle → 100 × 0,95 − 7 − 12 = 76', n1.etat !== 'incomplet' && Number(n1.benefice) === 76 && n1.cout_inconnu === 0, n1);
+  // coût figé CONNU : inchangé même si le revient change ; nouvelle livraison au coût figé vide puis revient saisi AVANT le suivi
+  await cmd('#N10', [{ produitId: 'pa', qte: 1 }], 120); await confirmerDepot('#N10');
+  await q(P, "update public.produits_revient set prix_revient_ht = 55 where produit_id = 'pa'"); await livreGls('#N10');
+  test('coût figé CONNU (10) jamais remplacé par le revient actuel (55) → 73', Number((await ev('#N10'))[0].benefice) === 73);
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz3', 'Article fictif sans coût 3', 'Accessoire', 100, 20)");
+  await cmd('#N11', [{ produitId: 'pz3', qte: 1 }], 120); await confirmerDepot('#N11');
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz3', 8, 'CUMP')"); await livreGls('#N11');
+  test('coût figé vide, revient saisi avant la confirmation GLS → compté dès la livraison (100 × 0,95 − 8 − 12 = 75)', Number((await ev('#N11'))[0].benefice) === 75);
+  const nosLivreurs = await un(P, "select (interne.l041_marge('#N1') ->> 'cout_inconnu')::int as n");
+  test('bénéfice de nos livreurs (041) non touché : le coût figé vide y reste inconnu', nosLivreurs.n === 1, nosLivreurs);
+
+  console.log('\nB bis. 046 — PANNES : jamais d\'alerte fermée ni de chiffre faux présenté comme sûr');
+  // P1 rejoué : retrait perdu
+  await cmd('#P4', [{ produitId: 'pb', qte: 1 }], 120); await livreGls('#P4');
+  await panne('#P4', 'retour'); await maj('#P4', "gls_livraison_etat = 'retour'"); await finPanne('#P4');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P4']);
+  B = await jour();
+  test('P1 CORRIGÉ : retrait perdu → « Reprendre » refuse (cycle_a_verifier), n\'écrit rien, alerte GARDÉE, bénéfice signalé PARTIEL',
+    rp.ok === false && rp.erreur === 'cycle_a_verifier' && (await alerteOuverte('#P4')) && (await ev('#P4')).length === 1 && B.benefice_partiel === true
+    && (await nb("public.drop_journal where action = 'gls_suivi_reprise_refusee' and cmd_id = '#P4'")) === 1, { rp, p: B.benefice_partiel });
+  // P2 rejoué : alerte vue puis nouvelle panne au même message → rouverte
+  await voir('#P4'); await panne('#P4', 'retour');
+  await maj('#P4', "gls_livraison_etat = 'en_transit'"); await maj('#P4', "gls_livraison_etat = 'retour'"); await finPanne('#P4');
+  test('P2 CORRIGÉ : alerte vue, nouvelle panne au même message → alerte ROUVERTE', await alerteOuverte('#P4'));
+  await q(P, "update public.gls_benefice_evenements set jour = '2002-01-01' where cmd_id = '#P4'");
+  B1 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2002-01-01']);
+  test('P3 CORRIGÉ : jour de #P4 (seule vente, retrait perdu) → même montant mais signalé PARTIEL tant que l\'alerte est ouverte',
+    Number(B1.benefice) === 63 && B1.benefice_partiel === true && B1.gls_alertes_ouvertes >= 1, { b: B1.benefice, p: B1.benefice_partiel });
+  // secours : l'événement « incomplet » est écrit, la reprise ne ferme pas l'alerte
+  await cmd('#P5', [{ produitId: 'pa', qte: 1 }], 120);
+  await q(P, "create or replace function interne.test_casse() returns void language plpgsql as $$ begin raise exception 'calcul cassé'; end $$");
+  const srcIns = (await un(P, "select pg_get_functiondef('interne.l045_gls_livre_inserer(text, date)'::regprocedure) as d")).d;
+  await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'#P5\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
+  await livreGls('#P5');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P5']);
+  test('secours (livraison notée « incomplet » sans valeurs du jour) : « Reprendre » refuse, alerte GARDÉE', (await ev('#P5')).length === 1 && (await ev('#P5'))[0].etat === 'incomplet'
+    && rp.erreur === 'cycle_a_verifier' && (await alerteOuverte('#P5')), { rp, e: await ev('#P5') });
+  await contexte(P); await db.exec(srcIns); await db.exec('reset role');
+  // panne totale (ni événement ni secours) : la reprise inscrit (règle 045) et ne ferme l'alerte que si c'est certain
+  await cmd('#P6', [{ produitId: 'pb', qte: 1 }], 120); await panne('#P6'); await livreGls('#P6'); await finPanne('#P6');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P6']);
+  test('panne totale, une seule panne, ni retour ni litige : livraison inscrite (100 × 0,95 − 20 − 12 = 63), alerte fermée', rp.ok && rp.alerte_gardee === false
+    && (await ev('#P6')).map((x) => x.nature + Number(x.benefice)).join(',') === 'livre63' && !(await alerteOuverte('#P6')), rp);
+  await cmd('#P7', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P7'); await livreGls('#P7'); await maj('#P7', "gls_livraison_etat = 'retour'"); await finPanne('#P7');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P7']);
+  test('panne totale puis retour : livraison et retrait inscrits (net 0) mais jour du retrait deviné → alerte GARDÉE', rp.ok && rp.retour === true && rp.alerte_gardee === true
+    && (await ev('#P7')).map((x) => x.nature).join(',') === 'livre,retour' && (await alerteOuverte('#P7')), rp);
+  const rL = await rpc('livreur', 'public.liv_gls_reprendre($1)', ['#P7']);
+  test('reprise toujours refusée au livreur', rL.erreur === 'admin_requis');
+  // l'administrateur a vérifié et marque les alertes vues : plus de signal PARTIEL dû au suivi
+  for (const id of ['#P2', '#P4', '#P5', '#P7']) await voir(id);
+  B = await jour();
+  test('alertes vues par l\'administrateur : gls_alertes_ouvertes = 0', B.gls_alertes_ouvertes === 0, B.gls_alertes_ouvertes);
+
+  console.log('\nC. RETOUR ARRIÈRE de la 046 (texte de son en-tête, blocs de la 045 rejoués tels quels), puis réapplication');
+  const m45 = lireMigration('045_encaissements_gls.sql').split('\r').join(''), m46 = lireMigration('046_gls_court.sql').split('\r').join('');
+  const bloc = (s, debut) => { const i = s.indexOf(debut); const j = s.indexOf('\nrevoke all on function', i); const k = s.indexOf('\n', j + 1);
+    let fin = k; if (s.slice(k + 1).startsWith('grant execute')) fin = s.indexOf('\n', k + 1); return s.slice(i, fin + 1); };
+  const rejeu = bloc(m45, 'create or replace function interne.l045_cout_piece') + bloc(m45, 'create or replace function public.liv_gls_reprendre');
+  const ra = m46.indexOf('--   begin;'), rb = m46.indexOf('--   commit;', ra);
+  const retour = m46.slice(ra, rb + '--   commit;'.length).split('\n').map((l) => l.replace(/^--   /, '')).filter((l) => !/^-- /.test(l))
+    .map((l) => (l === 'commit;' ? rejeu + l : l)).join('\n');
+  err = null; await contexte(P); try { await db.exec(retour); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  B = await jour();
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P4']);
+  test('retour arrière joué : bénéfice et reprise de la 045 rétablis, déclencheur retiré', err === null && B.ok && B.gls_alertes_ouvertes === undefined && rp.deja === true
+    && (await nb("pg_trigger where tgname = 'drop_journal_gls_046'")) === 0 && (await nb("pg_proc where proname = 'l046_gls_alerte_rouvrir'")) === 0, { err, rp });
+  err = null; await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  test('046 réappliquée après le retour arrière', err === null && (await jour()).gls_alertes_ouvertes !== undefined, err);
+
+  console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})().catch((e) => { console.error('ÉCHEC DU BANC 046 :', e && e.stack || e); process.exit(1); });
