@@ -1009,3 +1009,9 @@ test('v2.25 revue #39 : commune composée sans particule lue sans son complémen
   for (const a of ['93100 Montreuil de Dupont', '93100 Montreuil du Pont', '93100 Montreuil Dupont']) assert.deepEqual(lu(a), ['93100', null], a);
   assert.deepEqual(lu('69003 Lyon Dupont'), ['69003', 'Lyon']);
 });
+
+test('v2.25 revue #39 : « digicode » seul n’est pas un code postal ; commune officielle à traits d’union gardée entière', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  for (const a of ['94140 Alfortville, digicode 45678 gauche', '94140 Alfortville digicode 45678 gauche', '94140 Alfortville, Digicode: 45678 gauche']) assert.deepEqual(lu(a), ['94140', 'Alfortville'], a);
+  assert.deepEqual(lu('38380 Saint-Pierre-de-Chartreuse'), ['38380', 'Saint-Pierre-de-Chartreuse']);
+});
