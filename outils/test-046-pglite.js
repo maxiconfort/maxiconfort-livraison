@@ -242,6 +242,14 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P7']);
   test('panne totale puis retour : livraison et retrait inscrits (net 0) mais jour du retrait deviné → alerte GARDÉE', rp.ok && rp.retour === true && rp.alerte_gardee === true
     && (await ev('#P7')).map((x) => x.nature).join(',') === 'livre,retour' && (await alerteOuverte('#P7')), rp);
+  // livraison perdue, retour, relivraison RÉUSSIE, puis « Reprendre » : le cycle n'est pas établi, l'alerte doit rester
+  await cmd('#P8', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P8'); await livreGls('#P8'); await finPanne('#P8');
+  await maj('#P8', "gls_livraison_etat = 'retour'"); await maj('#P8', "gls_livraison_etat = 'en_transit', statut = 'en-route'"); await livreGls('#P8');
+  const e8p = await ev('#P8');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P8']);
+  test('livraison perdue, retour, relivraison réussie : « Reprendre » refuse, alerte GARDÉE, bénéfice PARTIEL', rp.ok === false && rp.erreur === 'cycle_a_verifier'
+    && (await alerteOuverte('#P8')) && (await jour()).benefice_partiel === true, { rp, e8p });
+  await voir('#P8');
   const rL = await rpc('livreur', 'public.liv_gls_reprendre($1)', ['#P7']);
   test('reprise toujours refusée au livreur', rL.erreur === 'admin_requis');
   // l'administrateur a vérifié et marque les alertes vues : plus de signal PARTIEL dû au suivi
