@@ -6383,7 +6383,8 @@ var dropBenef = { date: '', corps: null, achats: null, at: 0, enCours: false };
 function dropBeneficeHtmlDe(b) {
   if (!b) return '<div style="font-size:13px;color:var(--t3)">Chargement…</div>';
   if (!b.ok) return '<div style="font-size:13px;color:var(--t3)">' + dropEchap(DROP_ERREURS[b.erreur] || 'Bénéfice indisponible (migration 044 pas encore appliquée ?)') + '</div>';
-  var ETAT = { complet: '', estime: ' <small style="color:var(--t3)">(coût estimé au revient)</small>', incomplet: ' <strong style="color:var(--orange)">incomplet</strong>', reglage_manquant: '' };
+  var ETAT = { complet: '', estime: ' <small style="color:var(--t3)">(coût estimé au revient)</small>', incomplet: ' <strong style="color:var(--orange)">incomplet</strong>', reglage_manquant: '',
+    reconstitue: ' <small style="color:var(--orange)">(reconstitué : valeurs actuelles, pas celles du jour de livraison)</small>' };   // 046
   var h = '<div style="font-size:30px;font-weight:900;color:' + (b.benefice == null ? 'var(--t3)' : (b.benefice >= 0 ? 'var(--green)' : 'var(--red)')) + '">' +
     (b.benefice == null ? 'non calculé' : dropEur(b.benefice)) + '</div>';
   if (b.reglage_manquant) h += '<div style="font-size:12px;font-weight:700;color:var(--orange)">Taux de charges non renseigné (page Dropshipping, Réglages) : bénéfice non calculé.</div>';
