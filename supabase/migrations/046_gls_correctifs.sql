@@ -21,8 +21,8 @@
 --    reprise. Une écriture en panne met en FILE ce qu'elle attendait (gls_suivi_erreur : « attendu », « applique ») ; tant que la
 --    file n'est pas reprise, les écritures suivantes y sont ajoutées dans l'ordre (gls_suivi_differe) sans toucher au registre.
 --    La reprise rejoue la file dans l'ordre des identifiants du journal (jamais des horodatages), chaque entrée au jour où elle a
---    été apprise, puis note le point atteint (« jusqu_a ») et seulement alors ferme l'alerte. Sans trace : filet sur l'état
---    actuel, au jour de la reprise, SIGNALÉ (jour_inconnu / jour_retour_inconnu). Chaque nouvelle panne ou mise en file ROUVRE
+--    été apprise, puis note le point atteint (« jusqu_a ») et seulement alors ferme l'alerte (7e avis : seulement
+--    si c'est CERTAIN, sinon « cycle_incertain », voir point 7). Chaque nouvelle panne ou mise en file ROUVRE
 --    l'alerte gls_suivi:<commande>, même message identique (les autres alertes de la 041 ne changent pas).
 -- 5. (PR 35, 5e avis) VALEURS FIGÉES, toutes passées en revue (vente TTC, vente HT, coûts, colis, taux GLS, coût par colis,
 --    lignes, jour) : une valeur du jour PERDUE (erreur de lecture d'un réglage, prix absent, calcul en panne) est déclarée
@@ -31,9 +31,14 @@
 --    vente figée à 0. Lecture actuelle en erreur pendant la régularisation : rien d'inventé, pas d'interruption.
 -- 6. (PR 35, 6e avis) UNE SEULE inscription (interne.l046_livre_inscrire) pour le chemin normal, le secours et la reprise ; vente
 --    reconnue (prorata des pièces livrées de interne.l041_marge) par interne.l046_vente_ht, aussi pour reconstruire le HT ; état
---    et bénéfice par interne.l046_etat / interne.l046_benefice ; réglages GLS par interne.l046_reglage_gls. Filet de la reprise
---    sur le DERNIER événement du cycle (colonne suivi_etat : retrait par retour de colis ou par litige) ; alerte ouverte même si
---    la trace est perdue, fermée seulement après réparation (origine inconnue : « cycle_indetermine », alerte gardée).
+--    et bénéfice par interne.l046_etat / interne.l046_benefice ; réglages GLS par interne.l046_reglage_gls. Contrôle de la
+--    reprise sur le DERNIER événement du cycle (colonne suivi_etat : retrait par retour de colis ou par litige) ; alerte ouverte
+--    même si la trace est perdue.
+-- 7. (PR 35, 7e avis) CERTITUDE AVANT TOUT : la reprise ne conclut (écrit, ferme l'alerte) que si le cycle est reconstitué avec
+--    certitude. Doute — trace perdue (drop_alertes.trace_perdue, posé par le déclencheur quand le journal ne s'écrit pas),
+--    journal d'avant la 046, ou registre rejoué incompatible avec l'état du suivi — : rien n'est écrit, alerte gardée, réponse
+--    « cycle_incertain » avec le motif, correction manuelle. Prorata de la vente reconnue calculé depuis les POIDS (ou les NOMBRES)
+--    de pièces, arrondi une seule fois (interne.l046_vente_ht, parité avec interne.l041_marge vérifiée par le banc).
 -- Aucune valeur commerciale ici (dépôt public).
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune commande, aucun événement n'est supprimé ; joué par outils/test-046-pglite.js) :
@@ -47,7 +52,7 @@
 --     interne.l046_appliquer(text, text[], date, text[], jsonb, text), interne.l046_attente(text), interne.l046_point_repris(text),
 --     interne.l046_livre_inscrire(text, date, text, text, jsonb), interne.l046_vente_ht(text, numeric), interne.l046_reglage_gls(text),
 --     interne.l046_etat(boolean, numeric, numeric, boolean, boolean), interne.l046_benefice(text, numeric, numeric, numeric, integer, numeric);
---   -- les colonnes gls_benefice_evenements.secours et suivi_etat peuvent rester (lues par rien d'autre)
+--   -- les colonnes gls_benefice_evenements.secours, suivi_etat et drop_alertes.trace_perdue peuvent rester (lues par rien d'autre)
 --   commit;
 
 begin;
@@ -92,6 +97,8 @@ drop function if exists interne.l046_gls_secours(text, numeric, jsonb, date, tex
 -- état du suivi GLS au moment de l'événement (« livre », « retour »…) : distingue un retrait par retour de colis (une
 -- relivraison est alors possible) d'un retrait par litige ou annulation (colis toujours chez le client)
 alter table public.gls_benefice_evenements add column if not exists suivi_etat text;
+-- (PR 35, 7e avis) l'alerte GLS porte la perte d'une trace (journal en panne) : la reprise ne conclut jamais sur un cycle incertain
+alter table public.drop_alertes add column if not exists trace_perdue boolean;
 
 -- réglage GLS avec les bornes de la 045 (absent, illisible ou hors bornes → null) ; une ERREUR de lecture remonte à l'appelant
 create or replace function interne.l046_reglage_gls(p_cle text) returns numeric
@@ -104,22 +111,25 @@ begin
 end $$;
 revoke all on function interne.l046_reglage_gls(text) from public, anon, authenticated;
 
--- vente HT RECONNUE pour un prix TTC : celle de interne.l041_marge (même TVA, même prorata des pièces livrées). Prix de la
--- commande changé depuis (reconstruction depuis un TTC figé) : HT du TTC figé avec la TVA de interne.l041_marge, multiplié par
--- la MÊME part reconnue (pièces livrées / toutes ; 1 si la livraison n'est pas partielle). Part impossible à connaître : null.
+-- vente HT RECONNUE pour un prix TTC (PR 35, 7e avis : prorata calculé depuis les POIDS ou les NOMBRES de pièces, AVANT tout
+-- arrondi). Règle de interne.l041_marge, au calcul près : HT = interne.l041_ht(TTC, TVA de la 041) ; commande non découpée : tout
+-- le HT ; découpée : HT × poids des pièces livrées / poids de toutes (poids = prix catalogue > 0 du produit), à défaut
+-- HT × pièces livrées / pièces, arrondi UNE fois au centime. Même résultat que interne.l041_marge pour le prix courant (épreuve
+-- de parité du banc 046, section 19) ; pour un TTC figé, même règle appliquée à ce TTC. TTC inconnu : null.
 create or replace function interne.l046_vente_ht(p_cmd text, p_ttc numeric) returns numeric
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare m jsonb; v_prix numeric; v_part numeric;
+declare v_ht numeric; v_poids_tot numeric := 0; v_poids_liv numeric := 0; v_n_tot integer := 0; v_n_liv integer := 0; p record; v_w numeric;
 begin
   if p_ttc is null then return null; end if;
-  select prix into v_prix from public.commandes where id = p_cmd;
-  m := interne.l041_marge(p_cmd);
-  if v_prix is not distinct from p_ttc then return (m ->> 'vente_ht')::numeric; end if;   -- exactement le chemin normal
-  if not coalesce((m ->> 'livraison_partielle')::boolean, false) then v_part := 1;
-  elsif (m ->> 'vente_ht_commande')::numeric > 0 then v_part := (m ->> 'vente_ht')::numeric / (m ->> 'vente_ht_commande')::numeric;
-  else return null; end if;
-  -- TVA : expression de interne.l041_marge (seule ligne qui la reprend : la 041 n'expose pas sa TVA)
-  return round(interne.l041_ht(p_ttc, coalesce(interne.l041_reglage('drop_tva_pct'), 20)) * v_part, 2);
+  v_ht := interne.l041_ht(p_ttc, coalesce(interne.l041_reglage('drop_tva_pct'), 20));   -- TVA : expression de interne.l041_marge
+  for p in select q.produit_id, q.livraison from public.commande_pieces q where q.cmd_id = p_cmd loop
+    v_w := coalesce((select x.prix from public.produits x where x.id = p.produit_id and x.prix > 0), 0);
+    v_poids_tot := v_poids_tot + v_w; v_n_tot := v_n_tot + 1;
+    if coalesce(p.livraison, 'livree') = 'livree' then v_poids_liv := v_poids_liv + v_w; v_n_liv := v_n_liv + 1; end if;
+  end loop;
+  return case when v_n_tot = 0 then v_ht
+              when v_poids_tot > 0 then round(v_ht * v_poids_liv / v_poids_tot, 2)
+              else round(v_ht * v_n_liv / v_n_tot, 2) end;
 end $$;
 revoke all on function interne.l046_vente_ht(text, numeric) from public, anon, authenticated;
 
@@ -252,7 +262,7 @@ language plpgsql security definer set search_path = public, interne, pg_catalog 
 -- RÈGLE : le suivi GLS ne bloque JAMAIS l'enregistrement d'une livraison (045). Tout est dans des blocs protégés.
 declare v_jour date := (now() at time zone 'Europe/Paris')::date;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text;
-  v_livre_tr boolean; v_retour_tr boolean; v_attendu text[] := '{}'; v_attente boolean; v_applique text[] := '{}';
+  v_livre_tr boolean; v_retour_tr boolean; v_attendu text[] := '{}'; v_attente boolean; v_applique text[] := '{}'; v_trace_ok boolean := false;
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
   v_livre_tr := coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre';
@@ -292,13 +302,17 @@ begin
     begin   -- trace dans la file (ce qui reste à appliquer)
       perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null,
         jsonb_build_object('erreur', v_err, 'attendu', to_jsonb(v_attendu), 'applique', to_jsonb(v_applique), 'suivi', new.gls_livraison_etat));
+      v_trace_ok := true;
     exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin   -- (PR 35, 6e avis) alerte dans son PROPRE bloc : ouverte même si la trace n'a pas pu s'écrire ; (ré)ouverte même message (3e avis)
       perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
-      update public.drop_alertes set vue_par = null, vue_at = null, cree_at = now()
-       where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is not null;
+      -- (PR 35, 7e avis) trace PERDUE (journal en panne) : l'alerte le porte (trace_perdue) ; la reprise refusera alors de
+      -- conclure (cycle incertain, correction manuelle). Alerte déjà vue : rouverte avec l'état de CETTE panne ; encore ouverte : cumul.
+      update public.drop_alertes set trace_perdue = case when vue_at is not null then not v_trace_ok else coalesce(trace_perdue, false) or not v_trace_ok end,
+             cree_at = case when vue_at is not null then now() else cree_at end, vue_par = null, vue_at = null
+       where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id;
     exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
   end;
@@ -395,14 +409,17 @@ end $$;
 revoke all on function interne.l045_gls_completer(bigint) from public, anon, authenticated;
 
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- 1. Reprise : TOUT le cycle réparé (file rejouée dans l'ordre, chaque entrée à son jour) avant de fermer l'alerte
+-- 1. Reprise : TOUT le cycle réparé (file rejouée dans l'ordre, chaque entrée à son jour) avant de fermer l'alerte.
+--    (PR 35, 7e avis) PRINCIPE : la reprise ne conclut que sur une CERTITUDE. En cas de doute — trace perdue (alerte marquée
+--    trace_perdue), journal d'avant la 046 (sans « attendu »), ou registre rejoué qui ne correspond pas à l'état actuel du suivi
+--    (événement manquant sans trace : relivraison, retour, livraison d'avant la 046) — elle n'écrit RIEN (rejeu annulé), garde
+--    l'alerte ouverte et répond « cycle_incertain » avec le motif : correction manuelle (puis l'administrateur marque l'alerte vue).
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 create or replace function public.liv_gls_reprendre(p_cmd text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare c record; j record; v_err text; v_retour_attendu boolean; v_point bigint; v_jusqu bigint; v_n integer[];
-  v_livres integer := 0; v_retours integer := 0; v_entrees integer := 0; v_jour date; v_jret date;
-  v_jour_inconnu boolean := false; v_jret_inconnu boolean := false; v_der record; v_liv record; v_indetermine boolean := false;
-  v_aujourdhui date := (now() at time zone 'Europe/Paris')::date;
+  v_livres integer := 0; v_retours integer := 0; v_entrees integer := 0; v_jour date; v_jret date; v_der record; v_liv record;
+  v_motif text;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
@@ -412,69 +429,62 @@ begin
   v_retour_attendu := coalesce(c.gls_livraison_etat, '') = 'retour' or coalesce(c.statut, '') in ('annulé', 'annule')
                       or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes));
   v_point := interne.l046_point_repris(p_cmd);
+  -- doutes connus AVANT tout rejeu
+  if exists (select 1 from public.drop_alertes where type = 'a_regulariser' and cle = 'gls_suivi:' || p_cmd and vue_at is null and trace_perdue) then
+    v_motif := 'trace_perdue';
+  elsif exists (select 1 from public.drop_journal x where x.cmd_id = p_cmd and x.action in ('gls_suivi_erreur', 'gls_suivi_differe') and x.id > v_point
+                  and jsonb_typeof(x.details -> 'attendu') is distinct from 'array') then
+    v_motif := 'journal_ancien';
+  end if;
+  if v_motif is not null then
+    perform interne.l041_journal('gls_suivi_reprise_incertaine', p_cmd, null, null, null, jsonb_build_object('motif', v_motif));
+    return json_build_object('ok', false, 'erreur', 'cycle_incertain', 'motif', v_motif);   -- rien rejoué, alerte gardée
+  end if;
   begin
-    -- (PR 35, 4e avis) la FILE, dans l'ordre du journal : même règle que le déclencheur, chaque entrée au jour où elle a été apprise
+    -- la FILE, dans l'ordre du journal : même règle que le déclencheur, chaque entrée au jour où elle a été apprise
     for j in select x.id, x.cree_at, x.details from public.drop_journal x
               where x.cmd_id = p_cmd and x.action in ('gls_suivi_erreur', 'gls_suivi_differe') and x.id > v_point order by x.id loop
-      if jsonb_typeof(j.details -> 'attendu') = 'array' then
-        v_n := interne.l046_appliquer(p_cmd,
-                 array(select jsonb_array_elements_text(j.details -> 'attendu')), (j.cree_at at time zone 'Europe/Paris')::date,
-                 array(select jsonb_array_elements_text(coalesce(j.details -> 'applique', '[]'::jsonb))), jsonb_build_object('journal', j.id),
-                 j.details ->> 'suivi');
-      else   -- journal d'avant la 046 (sans « attendu ») : livraison à son jour si la commande est livrée et qu'aucune n'est inscrite
-        v_n := array[0, 0];
-        if coalesce(c.gls_livraison_etat, '') in ('livre', 'retour')
-           and not exists (select 1 from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'livre') then
-          v_n := interne.l046_appliquer(p_cmd, array['livre'], (j.cree_at at time zone 'Europe/Paris')::date, null, jsonb_build_object('journal', j.id), null);
-        end if;
-      end if;
+      v_n := interne.l046_appliquer(p_cmd,
+               array(select jsonb_array_elements_text(j.details -> 'attendu')), (j.cree_at at time zone 'Europe/Paris')::date,
+               array(select jsonb_array_elements_text(coalesce(j.details -> 'applique', '[]'::jsonb))), jsonb_build_object('journal', j.id),
+               j.details ->> 'suivi');
       if v_n[1] > 0 then v_jour := (j.cree_at at time zone 'Europe/Paris')::date; end if;
       if v_n[2] > 0 then v_jret := (j.cree_at at time zone 'Europe/Paris')::date; end if;
       v_livres := v_livres + v_n[1]; v_retours := v_retours + v_n[2]; v_entrees := v_entrees + 1; v_jusqu := j.id;
     end loop;
-    -- FILET (aucune trace exploitable, ex. journal perdu) : le DERNIER événement du cycle comparé à l'état actuel (6e avis).
-    -- Suivi « livre » et dernier événement qui n'est pas une livraison : aucun événement, ou retrait par RETOUR DE COLIS (suivi
-    -- « retour » à ce moment) → la (re)livraison a été perdue : inscrite au jour de la reprise, SIGNALÉ. Retrait par litige ou
-    -- annulation (colis resté chez le client) : rien. Retrait d'origine inconnue (événement d'avant ce correctif) : indéterminé,
-    -- l'alerte reste ouverte. Suivi « retour » sans livraison connue = colis jamais livré : rien n'est inventé.
+    -- CONTRÔLE de cohérence du registre rejoué avec l'état actuel du suivi (dernier événement du cycle)
     select * into v_der from public.gls_benefice_evenements where cmd_id = p_cmd order by id desc limit 1;
     if coalesce(c.gls_livraison_etat, '') = 'livre' and v_der.nature is distinct from 'livre' then
-      if v_der.id is null or v_der.suivi_etat = 'retour' then
-        v_n := interne.l046_appliquer(p_cmd, array['livre'], v_aujourdhui, null, jsonb_build_object('jour_inconnu', true), c.gls_livraison_etat);
-        if v_n[1] > 0 then v_livres := v_livres + 1; v_jour := v_aujourdhui; v_jour_inconnu := true; end if;
-      elsif v_der.suivi_etat is null then
-        v_indetermine := true;
-      end if;
+      if v_der.id is null then v_motif := 'livraison_sans_trace';                          -- livrée, aucune livraison inscrite
+      elsif v_der.suivi_etat = 'retour' then v_motif := 'relivraison_sans_trace';          -- colis revenu puis relivré
+      elsif v_der.suivi_etat is null then v_motif := 'retrait_d_origine_inconnue';         -- événement d'avant ce correctif
+      end if;                                                                               -- retrait par litige : colis chez le client
+    elsif v_retour_attendu and v_der.nature = 'livre' then
+      v_motif := 'retour_sans_trace';
     end if;
-    select * into v_der from public.gls_benefice_evenements where cmd_id = p_cmd order by id desc limit 1;
-    if v_retour_attendu and v_der.nature = 'livre' then
-      v_n := interne.l046_appliquer(p_cmd, array['retour'], v_aujourdhui, null, null, c.gls_livraison_etat);
-      if v_n[2] > 0 then v_retours := v_retours + 1; v_jret := v_aujourdhui; v_jret_inconnu := true; end if;
-    end if;
-    if v_entrees = 0 and v_livres = 0 and not exists (select 1 from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'livre')
-       and coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then
-      return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee');   -- alerte gardée
+    if v_motif is not null then raise exception using errcode = 'P0001', message = 'gls_cycle_incertain', detail = v_motif; end if;
+    if v_entrees = 0 and v_der.id is null and coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then
+      return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee');   -- rien à réparer, alerte gardée
     end if;
   exception when others then
     v_err := left(sqlerrm, 200);
+    if v_err = 'gls_cycle_incertain' then   -- rejeu ANNULÉ (aucune écriture), alerte gardée
+      perform interne.l041_journal('gls_suivi_reprise_incertaine', p_cmd, null, null, null, jsonb_build_object('motif', v_motif));
+      return json_build_object('ok', false, 'erreur', 'cycle_incertain', 'motif', v_motif);
+    end if;
     perform interne.l041_journal('gls_suivi_reprise_echec', p_cmd, null, null, null, jsonb_build_object('erreur', v_err));
     return json_build_object('ok', false, 'erreur', 'reprise_impossible', 'detail', v_err);   -- alerte gardée, file intacte
   end;
-  if v_entrees > 0 or v_livres > 0 or v_retours > 0 then
+  if v_entrees > 0 then
     perform interne.l041_journal('gls_suivi_repris', p_cmd, null, null, null,
-      jsonb_build_object('jusqu_a', coalesce(v_jusqu, v_point), 'entrees', v_entrees, 'livraisons', v_livres, 'retours', v_retours,
-                         'jour', v_jour, 'jour_inconnu', v_jour_inconnu, 'jour_retour', v_jret, 'jour_retour_inconnu', v_jret_inconnu));
+      jsonb_build_object('jusqu_a', v_jusqu, 'entrees', v_entrees, 'livraisons', v_livres, 'retours', v_retours, 'jour', v_jour, 'jour_retour', v_jret));
   end if;
-  if v_indetermine then   -- réparation impossible à décider : alerte GARDÉE (la file rejouée est notée ci-dessus)
-    return json_build_object('ok', false, 'erreur', 'cycle_indetermine', 'livraisons_creees', v_livres, 'retours_crees', v_retours);
-  end if;
-  -- l'alerte n'est fermée qu'APRÈS la réparation complète (file rejouée, filets appliqués)
+  -- CERTITUDE : registre conforme à l'état du suivi, file vide → l'alerte est fermée
   update public.drop_alertes set vue_par = interne.l041_acteur(), vue_at = now() where type = 'a_regulariser' and cle = 'gls_suivi:' || p_cmd and vue_at is null;
   select * into v_liv from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'livre' order by id desc limit 1;
   return json_build_object('ok', true, 'deja', v_livres = 0 and v_retours = 0, 'livraison_creee', v_livres > 0, 'retour_cree', v_retours > 0,
                            'livraisons_creees', v_livres, 'retours_crees', v_retours, 'entrees_rejouees', v_entrees,
-                           'evenement', v_liv.id, 'jour', v_liv.jour, 'jour_retour', v_jret, 'jour_inconnu', v_jour_inconnu,
-                           'jour_retour_inconnu', v_jret_inconnu, 'etat', v_liv.etat);
+                           'evenement', v_liv.id, 'jour', v_liv.jour, 'jour_retour', v_jret, 'etat', v_liv.etat);
 end $$;
 revoke all on function public.liv_gls_reprendre(text) from public, anon, authenticated;
 grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle administrateur vérifié DANS la fonction
