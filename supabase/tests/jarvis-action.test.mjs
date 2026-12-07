@@ -990,3 +990,9 @@ test('v2.25 aperçu : « code d’accès » n’est pas un code postal ; lieu-di
   assert.deepEqual(lu('75012, lieu-dit Les Lilas'), ['75012', null]);
   assert.deepEqual(lu('75012, 12 rue Fictive'), ['75012', null]);
 });
+
+test('v2.25 aperçu : doute = code postal seul ; un nom de personne collé à la ville n’est jamais transmis', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  for (const a of ['75012 Paris M. Dupont', '75012 Paris Dupont', '75012 Paris Mme Fictive', '75012, Paris Monsieur Fictif Jean', '75012 Paris de M. Dupont']) assert.deepEqual(lu(a), ['75012', null], a);
+  for (const v of ['Noisy le Grand', 'Villeneuve Saint Georges', 'Saint Maur des Fossés', 'Aulnay sous Bois', 'Le Perreux sur Marne', 'Ivry sur Seine', 'Saint Cyr au Mont d’Or', 'La Courneuve', 'Fontenay aux Roses']) assert.deepEqual(lu('1 rue Fictive 94000 ' + v), ['94000', v], v);
+});

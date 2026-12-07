@@ -397,12 +397,17 @@ const MOTS_VOIE = 'rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|rou
 const MOTS_ACCES = 'b[âa]t|b[âa]timent|escalier|[ée]tage|appartement|appt|apt|code|digicode|interphone|chez|t[ée]l|lieu[- ]?dit|hameau|quartier|lotissement|domaine|villa|zone|zac';
 // Là où couper la ville : en tête, un mot suivi d'autre chose (« rue Fictive », jamais « Rue » ou « Apt » seuls) ; ensuite, tout mot de voie ou d'accès.
 const MOT_HORS_VILLE = new RegExp(`^(?=(?:${MOTS_VOIE}|${MOTS_ACCES})[\\s.])|^(?=(?:${MOTS_ACCES})-)|\\s(?=(?:${MOTS_VOIE}|${MOTS_ACCES})(?:[\\s.-]|$))|-(?=(?:${MOTS_ACCES})(?:[\\s.-]|$))`, 'i');
+// Doute = pas de ville (le code postal reste) : après le premier mot, chaque mot doit être une particule de nom de commune ou en suivre une
+// (« Noisy le Grand », « Villeneuve Saint Georges »). « Paris M. Dupont » ou « Paris Dupont » ne passent pas : jamais un nom de personne.
+const PARTICULE = /^(?:le|la|les|de|des|du|en|sur|sous|aux|au|à|lès|lez|et|saint|sainte|st\.?|ste\.?)$/i;
+const formeDeCommune = (v: string) => v.split(/\s+/).every((m, i, l) => i === 0 || PARTICULE.test(m) || PARTICULE.test(l[i - 1]) || /^[dl]['’]/i.test(m));
 function villeSeule(suite: string): string | null {
   const reste = suite.replace(/\s+cedex(\s+\d+)?\b.*$/i, '').replace(/\s+France\s*$/i, '');
   const arr = reste.match(/^(?:Paris|Lyon|Marseille)\s+\d{1,2}\s*(?:er|e|ème|eme)(?![\p{L}\d])/iu);
   let v = arr ? arr[0] : (reste.match(/^[\p{L}'’. -]+/u)?.[0] ?? '').split(/\s-\s/)[0];
   const mot = v.match(MOT_HORS_VILLE); if (mot) v = v.slice(0, mot.index);
-  return texte(v.replace(/[\s.'’-]+$/, ''), 40).trim() || null;
+  const ville = texte(v.replace(/[\s.'’-]+$/, ''), 40).trim();
+  return ville && (arr || formeDeCommune(ville)) ? ville : null;
 }
 function cpVilleApercu(adresse: string): { cp: string | null; ville: string | null } {
   const entree = (i: number) => ENTREE_AVANT.test(adresse.slice(0, i));
