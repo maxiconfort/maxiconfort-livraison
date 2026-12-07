@@ -941,3 +941,14 @@ test('audit 07/12, lire_stock : « 140x190 » trouve « 140×190 » et « 140X19
   assert.equal(produitCherche(p('Autre'), ''), true);
   assert.equal(produitCherche(p('Autre'), '×'), false, 'aucun mot lisible : rien, jamais tout le catalogue');
 });
+
+test('revue #40 : un nombre cherché n’est jamais le morceau d’un autre nombre (pas de stock d’une mauvaise taille)', async () => {
+  const { produitCherche } = await import('../functions/_shared/jarvis-action-logique.ts');
+  const p = (nom) => ({ id: 'pr1', nom });
+  assert.equal(produitCherche(p('Matelas 140x1900'), 'matelas 140x190'), false);
+  assert.equal(produitCherche(p('Matelas 1140x190'), 'matelas 140x190'), false);
+  assert.equal(produitCherche(p('Matelas 190×190'), 'matelas 90x190'), false);
+  assert.equal(produitCherche(p('Matelas 140×190×15'), 'matelas 140x190'), true);
+  assert.equal(produitCherche(p('Matelas 140×190×15'), '15'), true);
+  assert.equal(produitCherche(p('Matelas mémoire de forme'), 'memo'), true, 'un début de mot en lettres suffit toujours');
+});
