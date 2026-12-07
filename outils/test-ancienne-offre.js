@@ -215,13 +215,15 @@ let ok = 0, ko = 0; const test = (nom, cond, det) => { if (cond) { ok++; console
     const els = {}; const el = () => ({ value: '', innerHTML: '', textContent: '', style: {}, remove() {}, appendChild() {}, after() {}, before() {}, insertAdjacentElement() {}, closest() { return null; }, parentElement: { appendChild() {}, parentElement: { appendChild() {} } } });
     const M = nouveauBac(); const b = M.bac;
     b.document.getElementById = id => id === 'stk-footer' ? null : (els[id] = els[id] || el()); b.document.createElement = () => (els._pied = el());
-    b.produits = [{ id: 'a', nom: 'Visible', cat: 'Matelas', dim: '', prix: 100, stock: 3, seuil: 1 }, { id: 'z', nom: 'Masquee', cat: 'Canapé', dim: '', prix: 349, stock: 0, seuil: 2, actif: false }];
+    b.produits = [{ id: 'a', nom: 'Visible', cat: 'Matelas', dim: '', prix: 100, stock: 3, seuil: 1 }, { id: 'z', nom: 'Masquee', cat: 'Canapé', dim: '', prix: 349, stock: 7, seuil: 2, actif: false }];
     b.getStockDispo = p => p.stock; b.produitsRefusesAfficher = () => {}; b.role = 'admin'; b.stkMouvements = []; b.stkApplyRoleVisibility = () => {};
     vm.runInContext(extraireFonction('function stkRender()'), b);
     let err = null; try { b.stkRender(); } catch (x) { err = x.message; }
     const tout = Object.values(els).map(x => x.innerHTML).join(' ');
     test('écran Stock réel : la fiche masquée n\'apparaît ni en liste ni en alerte', !err && tout.includes('Visible') && !tout.includes('Masquee'), err);
-    test('écran Stock réel : compteurs sans la fiche masquée', els['stk-kpi-total'] && els['stk-kpi-total'].textContent === 1 && els['stk-kpi-rupture'].textContent === 0, err); }
+    test('écran Stock réel : compteurs sans la fiche masquée', els['stk-kpi-total'] && els['stk-kpi-total'].textContent === 1 && els['stk-kpi-rupture'].textContent === 0, err);
+    const pied = String((els._pied || {}).innerHTML || '').replace(/[s  ]/g, '');
+    test('écran Stock réel : valeur du stock = fiches visibles seulement (300 €, pas 2 743 €)', /(^|[^0-9])300([^0-9]|$)/.test(pied) && !pied.includes('2743') && !pied.includes('2443'), pied.slice(0, 300)); }
   { const M = nouveauBac(); const b = M.bac; vm.runInContext(extraireFonction('async function sbSyncCatalogueInitial()'), b);
     const appels = []; b.fetch = async (url, opt) => { appels.push((opt && opt.method) || 'GET'); return { ok: false, status: 500, json: async () => [] }; };
     await b.sbSyncCatalogueInitial();
