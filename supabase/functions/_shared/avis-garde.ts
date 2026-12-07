@@ -239,12 +239,30 @@ export function telCle(tel: string | null | undefined): string {
 export type LigneHisto = { tel: string; type_sms: string; statut: string; date_sms: string };
 
 /** Motif de blocage d'après sms_historique (null = envoi autorisé). */
+/** Statut d'historique « indéterminé (peut-être parti) » (ovh-resultat.ts) : le SMS est PEUT-ÊTRE parti. Revue Codex #36 (5e retour) :
+ *  il compte comme un envoi pour l'anti-doublon par numéro (jamais comme un échec), en mémoire comme en base. Pur. */
+export function statutIndetermine(statut: unknown): boolean {
+  return /^ind[ée]termin[ée]/i.test(String(statut ?? '').trim());
+}
+
+/** Statut à noter dans l'historique EN MÉMOIRE d'un passage après l'appel à send-cmd-sms (revue Codex #36, 5e retour) :
+ *  null = rien n'est parti (refus avant envoi : skipped) ; 'envoyé' ; 'échec' seulement pour un refus CERTAIN d'OVH (réponse
+ *  d'erreur sans « indetermine ») ; TOUT le reste (indéterminé, réponse illisible, exception de l'appel) = indéterminé. Pur. */
+export function statutApresAppel(data: any, exception = false): string | null {
+  if (exception) return 'indéterminé (peut-être parti)';
+  if (data && data.skipped) return null;
+  if (data && data.sent === true) return 'envoyé';
+  if (data && typeof data.error === 'string' && data.indetermine !== true) return 'échec';
+  return 'indéterminé (peut-être parti)';
+}
+
 export function gardeHistorique(type: string, tel: string, histo: LigneHisto[], aujourdhui: string): string | null {
   const cle = telCle(tel);
   if (!cle) return null;
   const depuis = ajouterJours(aujourdhui, -DELAI_ANTI_DOUBLON_JOURS);
   const memes = (histo || []).filter((h) => h && h.type_sms === type && telCle(h.tel) === cle);
-  const envoye = memes.filter((h) => h.statut === 'envoyé' && String(h.date_sms || '') >= depuis)
+  // revue Codex #36 (5e retour) : un envoi au résultat INDÉTERMINÉ compte comme envoyé (le SMS est peut-être parti)
+  const envoye = memes.filter((h) => (h.statut === 'envoyé' || statutIndetermine(h.statut)) && String(h.date_sms || '') >= depuis)
     .map((h) => String(h.date_sms)).sort().pop();
   if (envoye) return `${type} deja envoye a ce numero le ${envoye} (< ${DELAI_ANTI_DOUBLON_JOURS} j)`;
   const d7 = ajouterJours(aujourdhui, -7);

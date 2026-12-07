@@ -17,7 +17,7 @@ globalThis.Deno = { env: { get: (k) => ENV[k] }, serve: (h) => { gestionnaires.p
 // Faux réseau : OVH (heure + envoi), appel interne vers send-cmd-sms ; toute autre adresse = échec du test
 let OVH = 'ok'; let envoisOvh = []; let appelsInternes = [];
 // A_LA_RELECTURE : modification de la base faite ENTRE la sélection par sms-avis et la relecture par send-cmd-sms (revue Codex #36)
-let A_LA_RELECTURE = null;
+let A_LA_RELECTURE = null; let APPEL_EN_PANNE = false;
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url);
   if (u === 'https://eu.api.ovh.com/1.0/auth/time') return new Response(String(Math.floor(Date.now() / 1000)));
@@ -30,6 +30,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (u === SB_URL + '/functions/v1/send-cmd-sms') {
     appelsInternes.push(JSON.parse(init.body));
     if (A_LA_RELECTURE) A_LA_RELECTURE(JSON.parse(init.body));
+    if (APPEL_EN_PANNE) throw new Error('appel interne interrompu (test)');
     return envoyer(new Request('http://x/', { method: 'POST', headers: init.headers, body: init.body }));
   }
   throw new Error('appel réseau inattendu : ' + u);
@@ -41,6 +42,7 @@ await import('../functions/sms-avis/index.ts');
 const smsAvis = gestionnaires[1];
 await import('../functions/sms-avis-relance/index.ts');
 const smsAvisRelance = gestionnaires[2];
+const appelDirect = (corps) => envoyer(new Request('http://x/', { method: 'POST', headers: { Authorization: 'Bearer sb_secret_fictif' }, body: JSON.stringify(corps) })).then((r) => r.json());
 
 const aujourdhui = new Date().toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });
 const hier = (() => { const d = new Date(aujourdhui + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })();
@@ -57,7 +59,7 @@ function preparer(mode, commandes, historique = []) {
     avis_relances_bloquees: [], parametres: mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }],
     sms_avis_envoi: [], // réservations de la migration 047 (table présente = migration appliquée)
   };
-  globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok'; A_LA_RELECTURE = null;
+  globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok'; A_LA_RELECTURE = null; APPEL_EN_PANNE = false; globalThis.__AVANT_LECTURE = undefined;
   globalThis.__LIGNES_MAX_PAR_REPONSE = undefined; globalThis.__SANS_COMPTE = undefined;
 }
 const passer = async (corps = {}) => { const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify(corps) }));
@@ -244,9 +246,12 @@ test('RÉSERVATION existante : aucun nouvel avis, quel que soit le mode, même s
   await passer();
   OVH = 'ok'; globalThis.__PANNES = []; envoisOvh = [];
   const { j } = await passer();
-  assert.match(j.factureAuto.exclues[0]?.motif || '', /historique/);
-  assert.equal(appelsInternes.at(-1).avecFacture, undefined, 'avis seul demandé');
-  assert.equal(envoisOvh.length, 0, 'bloqué par la réservation');
+  // 5e retour : l'historique « indéterminé » de ce numéro bloque désormais dès la sélection (anti-doublon par numéro) ;
+  // la réservation, elle, bloquerait de toute façon l'avis seul (vérifié par appel direct ci-dessous)
+  assert.equal(j.details[0].action, 'skip_doublon_numero', JSON.stringify(j.details));
+  assert.equal(envoisOvh.length, 0);
+  const direct = await appelDirect({ cmdId: '#3122', type: 'avis' });
+  assert.equal(direct.reason, 'avis_deja_reserve'); assert.equal(envoisOvh.length, 0, 'bloqué par la réservation');
   // lecture de la réservation en panne (migration appliquée) : aucun SMS, même interrupteur éteint ; reprise ensuite
   preparer('eteint', [cmd('#3123')]); globalThis.__PANNES = ['rpc:reserver_avis_sms'];
   const { j: j2 } = await passer();
@@ -347,7 +352,6 @@ test('dryRun : la décision facture est montrée même interrupteur éteint, AUC
 });
 
 // ───── revue Codex #36, 3e retour ─────
-const appelDirect = (corps) => envoyer(new Request('http://x/', { method: 'POST', headers: { Authorization: 'Bearer sb_secret_fictif' }, body: JSON.stringify(corps) })).then((r) => r.json());
 
 test('CROISEMENT : un avis seul et un « facture + avis » simultanés pour la même commande → UN SEUL SMS (réservation commune)', async () => {
   for (const ordre of [['seul', 'facture'], ['facture', 'seul']]) {
@@ -487,4 +491,54 @@ test('sms-avis et sms-avis-relance : SAV, historique et avis Google lus EN ENTIE
   preparer('eteint', [cmd('#3186', { sms_envoyes: [{ type: 'avis', at: 'x' }] })]); globalThis.__SANS_COMPTE = true;
   const rr2 = await smsAvisRelance(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify({ cmdIds: ['#3186'] }) }));
   assert.equal(rr2.status, 500);
+});
+
+// ───── revue Codex #36, 5e retour ─────
+test('LECTURE COHÉRENTE : un SAV ouvert inséré AVANT le curseur entre deux pages de la relecture est vu (reprise) → aucun SMS', async () => {
+  preparer('eteint', [cmd('#3191'), cmd('#SAV5001', { statut: 'livré', instr: 'cmd origine #3191', date_livraison: '2026-01-01' }),
+    cmd('#SAV5002', { statut: 'livré', instr: 'cmd origine #3191', date_livraison: '2026-01-02' })]);
+  globalThis.__LIGNES_MAX_PAR_REPONSE = 1;
+  let n = 0;
+  globalThis.__AVANT_LECTURE = (table) => { if (table === 'commandes' && ++n === 3) globalThis.__FAUSSE_BASE.commandes.push(cmd('#SAV1000', { statut: 'en-route', instr: 'cmd origine #3191' })); };
+  const r = await appelDirect({ cmdId: '#3191', type: 'avis' });
+  assert.equal(r.reason, 'avis_bloque_relecture', JSON.stringify(r)); assert.match(r.motif, /SAV ouvert #SAV1000/);
+  assert.equal(envoisOvh.length, 0);
+  // la liste change à chaque lecture : refus après 3 essais, aucun SMS
+  preparer('eteint', [cmd('#3192'), cmd('#SAV5003', { statut: 'livré', instr: 'cmd origine #3192', date_livraison: '2026-01-01' }),
+    cmd('#SAV5004', { statut: 'livré', instr: 'cmd origine #3192', date_livraison: '2026-01-02' })]);
+  globalThis.__LIGNES_MAX_PAR_REPONSE = 1; let k = 0;
+  globalThis.__AVANT_LECTURE = (table) => { if (table === 'commandes' && ++k > 1) globalThis.__FAUSSE_BASE.commandes.push(cmd('#SAV6' + k, { statut: 'livré', instr: 'cmd origine #3192', date_livraison: '2026-01-03' })); };
+  const r2 = await appelDirect({ cmdId: '#3192', type: 'avis' });
+  assert.equal(r2.reason, 'avis_bloque_relecture'); assert.match(r2.motif, /changé pendant la lecture/);
+  assert.equal(envoisOvh.length, 0);
+});
+
+test('MÊME NUMÉRO dans un passage : après un résultat INDÉTERMINÉ (ou un appel interrompu), la 2e commande ne reçoit RIEN — sms-avis et sms-avis-relance', async () => {
+  const tel = '0612345678';
+  // sms-avis, OVH indéterminé
+  preparer('eteint', [cmd('#3201', { tel }), cmd('#3202', { tel })]); OVH = 'indetermine';
+  let { j } = await passer();
+  assert.equal(envoisOvh.length, 1, JSON.stringify(j.details));
+  assert.equal(j.details.find((d) => d.action === 'skip_doublon_numero')?.motif?.includes('deja envoye'), true, JSON.stringify(j.details));
+  // passage suivant : l'historique en base « indéterminé » bloque aussi ce numéro
+  OVH = 'ok'; envoisOvh = [];
+  ({ j } = await passer());
+  assert.equal(envoisOvh.length, 0, 'historique indéterminé en base : aucun envoi au même numéro');
+  // sms-avis, appel à send-cmd-sms interrompu
+  preparer('eteint', [cmd('#3203', { tel }), cmd('#3204', { tel })]); APPEL_EN_PANNE = true;
+  ({ j } = await passer());
+  assert.equal(appelsInternes.length, 1, 'une seule commande tentée'); assert.ok(j.details.some((d) => d.action === 'skip_doublon_numero'));
+  // sms-avis, refus CERTAIN : la 2e commande est tentée (comportement d'avant, échec isolé réessayé)
+  preparer('eteint', [cmd('#3205', { tel }), cmd('#3206', { tel })]); OVH = 'refus';
+  await passer();
+  assert.equal(envoisOvh.length, 2, 'refus certain : rien n’est parti, la 2e commande est tentée');
+  // sms-avis-relance, OVH indéterminé sur la 1re relance
+  const jour = (() => { const d = new Date(aujourdhui + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - 4); return d.toISOString().slice(0, 10); })();
+  const deja = [{ type: 'avis', at: 'x' }];
+  preparer('eteint', [cmd('#3207', { tel, date_livraison: jour, sms_envoyes: deja }), cmd('#3208', { tel, date_livraison: jour, sms_envoyes: deja })]); OVH = 'indetermine';
+  const rr = await smsAvisRelance(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify({ dateCible: jour, etape: 1 }) }));
+  const jr = await rr.json();
+  assert.equal(envoisOvh.length, 1, JSON.stringify(jr.details));
+  assert.ok(jr.details.some((d) => d.action === 'skip_doublon_numero'), JSON.stringify(jr.details));
+  assert.match(globalThis.__FAUSSE_BASE.sms_historique[0].statut, /^indéterminé/, 'relance indéterminée notée telle quelle');
 });

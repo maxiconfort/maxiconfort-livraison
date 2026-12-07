@@ -80,7 +80,7 @@ import { appelInterne, refus } from '../_shared/controle-appelant.ts';
 import { livraisonGlsContestee } from '../_shared/avis-gls.ts';
 import { lireComplet } from '../_shared/lecture-complete.ts';   // revue Codex #36 (4e retour) : lectures complètes, jamais tronquées en silence
 import {
-  type AvisRecu, avisGoogleDejaRecu, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, demandeDueAujourdhui, envoiAutomatiqueAutorise, estSav, evaluerAvis, gardeHistorique, indexerSav, type LigneHisto,
+  type AvisRecu, statutApresAppel, avisGoogleDejaRecu, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, demandeDueAujourdhui, envoiAutomatiqueAutorise, estSav, evaluerAvis, gardeHistorique, indexerSav, type LigneHisto,
 } from '../_shared/avis-garde.ts';
 import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_DERNIER_APERCU, detailsSansClient, modeFacture, motifHistorique, ORS_STATUTS_QUI_COMPTENT, type ModeFacture } from '../_shared/facture-auto.ts';
 
@@ -116,9 +116,9 @@ async function factureAdmissible(c: any): Promise<{ ok: true } | { ok: false; mo
 // v2.1 (02/10/2026) : journal durable des SMS d'avis (anti-doublon par NUMERO, 60 j)
 async function chargerHistoAvis(aujourdhui: string): Promise<LigneHisto[]> {
   // revue Codex #36 (4e retour) : lecture paginée et vérifiée (avant : limit(5000), plafonnée en silence par le service)
-  const r = await lireComplet((de, a) => sb.from('sms_historique').select('id,tel,type_sms,statut,date_sms', { count: 'exact' })
+  const r = await lireComplet(() => sb.from('sms_historique').select('id,tel,type_sms,statut,date_sms', { count: 'exact' })
     .in('type_sms', ['avis', 'avis-relance', 'avis-relance2'])
-    .gte('date_sms', ajouterJours(aujourdhui, -DELAI_ANTI_DOUBLON_JOURS)).order('id').range(de, a));
+    .gte('date_sms', ajouterJours(aujourdhui, -DELAI_ANTI_DOUBLON_JOURS)));
   if ('erreur' in r) throw new Error('select sms_historique failed: ' + r.erreur);
   return r.lignes as LigneHisto[];
 }
@@ -172,8 +172,8 @@ Deno.serve(async (req: Request) => {
 
   // SAV (non annules) pour savoir quelles commandes ont un SAV ouvert / clos
   // revue Codex #36 (4e retour) : liste des SAV lue EN ENTIER (paginée, vérifiée) : un SAV lié manquant laisserait partir l'avis
-  const lusSav = await lireComplet((de, a) => sb.from('commandes')
-    .select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé').order('id').range(de, a));
+  const lusSav = await lireComplet(() => sb.from('commandes')
+    .select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé'));
   if ('erreur' in lusSav) return new Response(JSON.stringify({ error: 'select SAV failed', details: lusSav.erreur }), { status: 500, headers: CORS });
   const savIdx = indexerSav(lusSav.lignes);
   let histo: LigneHisto[];
@@ -183,7 +183,7 @@ Deno.serve(async (req: Request) => {
 
   // v2.4 : avis Google deja rapproches d'un client (certains ou valides par le dirigeant)
   // revue Codex #36 (4e retour) : lecture paginée et vérifiée (avant : limit(5000), plafonnée en silence par le service)
-  const lusRecus = await lireComplet((de, a) => sb.from('avis_google_recus').select('id,cmd_id,tel_cle,nom_google,note,date_avis,type_match', { count: 'exact' }).order('id').range(de, a));
+  const lusRecus = await lireComplet(() => sb.from('avis_google_recus').select('id,cmd_id,tel_cle,nom_google,note,date_avis,type_match', { count: 'exact' }));
   if ('erreur' in lusRecus) return new Response(JSON.stringify({ error: 'select avis_google_recus failed', details: lusRecus.erreur }), { status: 500, headers: CORS });
   const recus = lusRecus.lignes as AvisRecu[];
 
@@ -314,13 +314,17 @@ Deno.serve(async (req: Request) => {
       });
       const data = await resp.json().catch(() => ({}));
       // v2.1 : memoriser l'essai pour la suite du passage (2e commande du meme client)
-      if (!data.skipped) histo.push({ tel, type_sms: 'avis', statut: data.sent ? 'envoyé' : 'échec', date_sms: aujourdhui });
+      // revue Codex #36 (5e retour) : un résultat indéterminé n'est JAMAIS noté « échec » (2e commande du même numéro bloquée)
+      const stMem = statutApresAppel(data);
+      if (stMem) histo.push({ tel, type_sms: 'avis', statut: stMem, date_sms: aujourdhui });
       if (avecFacture) facture = data.skipped ? ('bloquee : ' + (data.motif || data.reason || '?')) : data.facture === true ? (data.sent ? 'envoyee' : 'envoi_echoue_ou_indetermine') : ('non ajoutee : ' + (data.factureMotif || data.reason || data.error || '?'));
       if (data.sent && data.facture === true) factureAuto.envoyees++;
       if (data.sent) { sent++; details.push({ ...base, action: 'sent', to: data.to, facture }); }
       else if (data.skipped) { skipped++; details.push({ ...base, action: 'skip_send', reason: data.reason, ...(avecFacture ? { facture } : {}) }); }
       else { failed++; details.push({ ...base, action: 'failed', error: data.error }); }
     } catch (e: any) {
+      // appel interrompu : le SMS est peut-être parti (indéterminé, jamais « échec »)
+      histo.push({ tel, type_sms: 'avis', statut: statutApresAppel(null, true) as string, date_sms: aujourdhui });
       failed++; details.push({ ...base, action: 'exception', error: e.message });
     }
   }

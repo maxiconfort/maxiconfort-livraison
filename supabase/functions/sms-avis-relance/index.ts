@@ -65,7 +65,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appelInterne, refus } from '../_shared/controle-appelant.ts';
 import {
-  type AvisRecu, avisGoogleDejaRecu, etapeSuspendue, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, envoiAutomatiqueAutorise, evaluerAvis, gardeHistorique, indexerSav, noteExclut, type LigneHisto,
+  type AvisRecu, statutApresAppel, avisGoogleDejaRecu, etapeSuspendue, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, envoiAutomatiqueAutorise, evaluerAvis, gardeHistorique, indexerSav, noteExclut, type LigneHisto,
 } from '../_shared/avis-garde.ts';
 import { livraisonGlsContestee } from '../_shared/avis-gls.ts';
 import { lireComplet } from '../_shared/lecture-complete.ts';   // revue Codex #36 (4e retour) : lectures complètes, jamais tronquées en silence
@@ -97,9 +97,9 @@ const CORS = {
 // v2.1 (02/10/2026) : journal durable des SMS d'avis (anti-doublon par NUMERO, 60 j)
 async function chargerHistoAvis(aujourdhui: string): Promise<LigneHisto[]> {
   // revue Codex #36 (4e retour) : lecture paginée et vérifiée (avant : limit(5000), plafonnée en silence par le service)
-  const r = await lireComplet((de, a) => sb.from('sms_historique').select('id,tel,type_sms,statut,date_sms', { count: 'exact' })
+  const r = await lireComplet(() => sb.from('sms_historique').select('id,tel,type_sms,statut,date_sms', { count: 'exact' })
     .in('type_sms', ['avis', 'avis-relance', 'avis-relance2'])
-    .gte('date_sms', ajouterJours(aujourdhui, -DELAI_ANTI_DOUBLON_JOURS)).order('id').range(de, a));
+    .gte('date_sms', ajouterJours(aujourdhui, -DELAI_ANTI_DOUBLON_JOURS)));
   if ('erreur' in r) throw new Error('select sms_historique failed: ' + r.erreur);
   return r.lignes as LigneHisto[];
 }
@@ -160,8 +160,8 @@ Deno.serve(async (req: Request) => {
 
   // SAV (non annulés) : index « commande d'origine -> SAV liés »
   // revue Codex #36 (4e retour) : liste des SAV lue EN ENTIER (paginée, vérifiée) : un SAV lié manquant laisserait partir l'avis
-  const lusSav = await lireComplet((de, a) => sb.from('commandes')
-    .select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé').order('id').range(de, a));
+  const lusSav = await lireComplet(() => sb.from('commandes')
+    .select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé'));
   if ('erreur' in lusSav) return new Response(JSON.stringify({ error: 'select SAV failed', details: lusSav.erreur }), { status: 500, headers: CORS });
   const savIdx = indexerSav(lusSav.lignes);
   const aujourdhui = new Date().toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });
@@ -172,7 +172,7 @@ Deno.serve(async (req: Request) => {
 
   // v2.4 : avis Google deja rapproches d'un client (certains ou valides par le dirigeant)
   // revue Codex #36 (4e retour) : lecture paginée et vérifiée (avant : limit(5000), plafonnée en silence par le service)
-  const lusRecus = await lireComplet((de, a) => sb.from('avis_google_recus').select('id,cmd_id,tel_cle,nom_google,note,date_avis,type_match', { count: 'exact' }).order('id').range(de, a));
+  const lusRecus = await lireComplet(() => sb.from('avis_google_recus').select('id,cmd_id,tel_cle,nom_google,note,date_avis,type_match', { count: 'exact' }));
   if ('erreur' in lusRecus) return new Response(JSON.stringify({ error: 'select avis_google_recus failed', details: lusRecus.erreur }), { status: 500, headers: CORS });
   const recus = lusRecus.lignes as AvisRecu[];
 
@@ -300,11 +300,14 @@ Deno.serve(async (req: Request) => {
           body: JSON.stringify({ cmdId: c.id, type: etape.type }),
         });
         const data = await resp.json().catch(() => ({}));
-        if (!data.skipped) histo.push({ tel, type_sms: etape.type, statut: data.sent ? 'envoyé' : 'échec', date_sms: aujourdhui });
+        // revue Codex #36 (5e retour) : un résultat indéterminé n'est JAMAIS noté « échec » (2e commande du même numéro bloquée)
+        const stMem = statutApresAppel(data);
+        if (stMem) histo.push({ tel, type_sms: etape.type, statut: stMem, date_sms: aujourdhui });
         if (data.sent) { sent++; details.push({ ...base, action: 'sent', to: data.to }); }
         else if (data.skipped) { skipped++; details.push({ ...base, action: 'skip_send', reason: data.reason }); }
         else { failed++; details.push({ ...base, action: 'failed', error: data.error }); }
       } catch (e: any) {
+        histo.push({ tel, type_sms: etape.type, statut: statutApresAppel(null, true) as string, date_sms: aujourdhui });   // peut-être parti
         failed++; details.push({ ...base, action: 'exception', error: e.message });
       }
     }

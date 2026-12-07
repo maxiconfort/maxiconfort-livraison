@@ -169,15 +169,44 @@ test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais 
   assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu'\)/);
 });
 
-test('lecture complète (revue Codex #36, 4e retour) : pages jusqu’au total vérifié ; total inconnu, page vide, total différent, erreur = refus', async () => {
+test('lecture complète et cohérente (revue Codex #36, 4e et 5e retours) : curseur sur la clé, total vérifié à chaque page et à la fin, mutation entre pages = reprise puis refus', async () => {
   const { lireComplet } = await import('../functions/_shared/lecture-complete.ts');
-  const base = Array.from({ length: 7 }, (_, i) => ({ id: i }));
-  const plafond = (max, o = {}) => (de, a) => Promise.resolve({ data: o.vide && de > 0 ? [] : base.slice(de, Math.min(a + 1, de + max)), error: null, count: o.count === undefined ? base.length : o.count });
-  assert.deepEqual((await lireComplet(plafond(3), 1000)).lignes, base, 'plafond du service plus petit que la page');
-  assert.deepEqual((await lireComplet(plafond(1000), 2)).lignes, base);
-  assert.match((await lireComplet(plafond(3, { count: null }))).erreur, /inconnu/);
-  assert.match((await lireComplet(plafond(3, { vide: true }))).erreur, /interrompue/);
-  assert.match((await lireComplet(plafond(3, { count: 5 }))).erreur, /incomplète/);
-  assert.match((await lireComplet(() => Promise.resolve({ data: null, error: { message: 'panne' }, count: null }))).erreur, /panne/);
+  // fausse table : plafond par réponse, compte exact (filtré par le curseur), crochet appelé AVANT chaque lecture
+  const table = (lignes, o = {}) => {
+    let appels = 0;
+    const base = () => { const q = { gtv: undefined, lim: 1000,
+      gt(c, v) { this.gtv = v; return this; }, order() { return this; }, limit(n) { this.lim = n; return this; },
+      then(ok, ko) { try { appels++; o.avant?.(appels, lignes); if (o.panne) return Promise.resolve({ data: null, error: { message: 'panne' }, count: null }).then(ok, ko);
+        const tri = [...lignes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).filter((r) => q.gtv === undefined || r.id > q.gtv);
+        const data = (o.doublon && q.gtv !== undefined ? [tri[0] && lignes.find((r) => r.id === q.gtv)].filter(Boolean) : []).concat(tri.slice(0, Math.min(q.lim, o.max || 1000)));
+        return Promise.resolve({ data, error: null, count: o.sansCompte ? null : tri.length }).then(ok, ko); } catch (e) { return Promise.reject(e).then(ok, ko); } } };
+      return q; };
+    return { base, appels: () => appels };
+  };
+  const L7 = () => Array.from({ length: 7 }, (_, i) => ({ id: i + 1 }));
+  assert.deepEqual((await lireComplet(table(L7(), { max: 3 }).base, 'id', 1000)).lignes.map((r) => r.id), [1, 2, 3, 4, 5, 6, 7], 'plafond du service plus petit que la page');
+  assert.equal((await lireComplet(table(L7()).base, 'id', 2)).lignes.length, 7);
+  assert.match((await lireComplet(table(L7(), { sansCompte: true }).base)).erreur, /inconnu/);
+  assert.match((await lireComplet(table(L7(), { panne: true }).base)).erreur, /panne/);
   assert.match((await lireComplet(() => { throw new Error('réseau'); })).erreur, /réseau/);
+  // insertion AVANT le curseur entre deux pages (cas reproduit par la revue native) : détectée par le total final, reprise réussie
+  let fait = false;
+  const t1 = table([{ id: 2 }, { id: 3 }], { max: 1, avant: (n, l) => { if (n === 2 && !fait) { fait = true; l.push({ id: 1 }); } } });
+  const r1 = await lireComplet(t1.base, 'id', 1);
+  assert.deepEqual(r1.lignes.map((r) => r.id), [1, 2, 3], 'reprise depuis le début, la ligne insérée est lue');
+  // insertion APRÈS le curseur : détectée par le compte de la page suivante
+  fait = false;
+  const r2 = await lireComplet(table([{ id: 1 }, { id: 2 }], { max: 1, avant: (n, l) => { if (n === 2 && !fait) { fait = true; l.push({ id: 9 }); } } }).base, 'id', 1);
+  assert.deepEqual(r2.lignes.map((r) => r.id), [1, 2, 9]);
+  // suppression entre pages (même nombre si une autre ligne arrive) : remplacement d'une ligne lue → total final identique mais
+  // compte de page différent → reprise
+  fait = false;
+  const r3 = await lireComplet(table([{ id: 1 }, { id: 2 }, { id: 3 }], { max: 1, avant: (n, l) => { if (n === 2 && !fait) { fait = true; l.splice(2, 1); l.push({ id: 0 }); } } }).base, 'id', 1);
+  assert.deepEqual(r3.lignes.map((r) => r.id), [0, 1, 2]);
+  // la table change à CHAQUE lecture : refus après 3 essais
+  let k = 100;
+  const r4 = await lireComplet(table([{ id: 1 }, { id: 2 }], { max: 1, avant: (n, l) => { l.push({ id: ++k }); } }).base, 'id', 1);
+  assert.match(r4.erreur, /a changé pendant la lecture/); assert.match(r4.erreur, /3 essais/);
+  // ligne répétée par la base : refus (reprise puis erreur)
+  assert.match((await lireComplet(table(L7(), { max: 2, doublon: true }).base, 'id', 2)).erreur, /répétée|changé/);
 });

@@ -190,10 +190,10 @@ const TYPES_AVIS = ['avis', 'avis-relance', 'avis-relance2'];
  *  Relances : un litige ou un SAV, même clos, interdit toute relance (même règle que sms-avis-relance). */
 async function exclusionAvisRelue(cmd: any, type: string): Promise<string | null> {
   const num = (String(cmd.id || '').match(/\d{3,6}/) || [])[0] || '';
-  const r = await lireComplet((de, a) => {
+  const r = await lireComplet(() => {
     let q = sb.from('commandes').select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé');
     if (num) q = q.ilike('instr', '%' + num + '%');   // ne lit que les SAV qui peuvent citer CETTE commande (indexerSav fait la correspondance exacte)
-    return q.order('id').range(de, a);
+    return q;
   });
   if ('erreur' in r) return 'SAV illisibles ou incomplets à la relecture (' + r.erreur + ')';
   const ev = evaluerAvis(cmd, indexerSav(r.lignes));
@@ -361,8 +361,19 @@ Deno.serve(async (req: Request) => {
     if (issue.issue === 'echec_certain' && issue.liberation_echouee) console.warn('send-cmd-sms: réservation NON libérée après un échec certain (cmd ' + cmd.id + ') : client bloqué jusqu’à minuit');
   } else {
     // Envoi OVH (transactionnel — pas de clause STOP)
-    ok = await envoyerSMSOVH(cmd.tel, contenu);
-    await logHistorique(cmd, type, contenu, ok ? 'envoyé' : 'échec');
+    if (TYPES_AVIS.includes(type)) {
+      // revue Codex #36 (5e retour) : famille avis (relances, avis seul sans la migration 047) : un résultat INDÉTERMINÉ est dit comme
+      // tel (historique « indéterminé », réponse indetermine:true) et n'est jamais présenté comme un échec (anti-doublon par numéro)
+      const r = await envoyerSMSOVHDetail(cmd.tel, contenu);
+      ok = r.ok;
+      await logHistorique(cmd, type, contenu, r.ok ? STATUT_ENVOYE : (r.certain ? STATUT_ECHEC : STATUT_INDETERMINE));
+      if (!r.ok && !r.certain) {
+        return json({ error: 'envoi OVH INDÉTERMINÉ : le SMS est peut-être parti, vérifier l’historique SMS', indetermine: true, contenu }, 502);
+      }
+    } else {
+      ok = await envoyerSMSOVH(cmd.tel, contenu);
+      await logHistorique(cmd, type, contenu, ok ? 'envoyé' : 'échec');
+    }
   }
 
   if (!ok) {
