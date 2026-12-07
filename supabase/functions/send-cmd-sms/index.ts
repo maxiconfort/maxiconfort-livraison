@@ -33,6 +33,9 @@
 //     s'écrivent pas), libérée seulement après un refus CERTAIN d'OVH (reprise légitime au passage suivant).
 //     Fonction ABSENTE avérée (047 non appliquée) : l'avis seul part EXACTEMENT comme avant ; jamais de facture.
 //     Les relances (avis-relance, avis-relance2) ne sont pas concernées.
+//   - 4e retour : les exclusions d'avis (evaluerAvis, SAV liés lus EN ENTIER par lecture paginée vérifiée) sont relues avant
+//     TOUT SMS de la famille avis (avis, avis-relance, avis-relance2), avec ou sans facture, quel que soit l'interrupteur :
+//     exclusion, SAV illisibles ou liste incomplète = aucun SMS ({ skipped, reason: 'avis_bloque_relecture', reporte }).
 //   - recherche « facture déjà envoyée » : filtrée en base sur les statuts qui COMPTENT (tout sauf l'échec certain), donc
 //     exhaustive (une ligne suffit), jamais masquée par des échecs.
 //
@@ -52,6 +55,7 @@ import { envoyerAvecReservation, phraseIndetermine, insererHistorique, cmdIdHist
 import { STATUT_ENVOYE, STATUT_ECHEC, STATUT_INDETERMINE } from '../_shared/ovh-resultat.ts';
 import { admissibiliteFacture, CLE_FACTURE_AUTO, libererAvis, marquesAvisFacture, modeFacture, motifHistorique, ORS_STATUTS_QUI_COMPTENT, reserverAvis, texteAvisFacture } from '../_shared/facture-auto.ts';
 import { evaluerAvis, indexerSav } from '../_shared/avis-garde.ts';
+import { lireComplet } from '../_shared/lecture-complete.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
 const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -162,11 +166,7 @@ async function logHistoriqueStrict(c: any, type: string, contenu: string, statut
  *  { motif }  = la facture n'est pas ajoutée, le SMS d'avis part seul (interrupteur non actif, commande non admissible…) ;
  *  { texte }  = SMS « facture + avis » à envoyer (après réservation). */
 async function decisionFacture(cmd: any): Promise<{ texte: string } | { motif: string } | { bloque: string }> {
-  // revue Codex #36 : les exclusions d'avis (litige, PAS D AVIS, SAV lié…) sont réappliquées sur la commande relue
-  const { data: savs, error: eS } = await sb.from('commandes').select('id,statut,instr,date_livraison,updated_at').ilike('id', '%sav%').neq('statut', 'annulé');
-  if (eS) return { bloque: 'SAV illisibles à la relecture' };
-  const ev = evaluerAvis(cmd, indexerSav(savs || []));
-  if (ev.bloque) return { bloque: 'exclusion d’avis à la relecture : ' + ev.bloque };
+  // (les exclusions d'avis ont déjà été relues pour TOUT SMS d'avis par exclusionAvisRelue, avant cette décision)
   const { data: p, error: eP } = await sb.from('parametres').select('valeur').eq('cle', CLE_FACTURE_AUTO).maybeSingle();
   if (eP) return { motif: 'interrupteur illisible' };
   if (modeFacture(p?.valeur) !== 'actif') return { motif: 'interrupteur non actif (' + modeFacture(p?.valeur) + ')' };
@@ -179,6 +179,27 @@ async function decisionFacture(cmd: any): Promise<{ texte: string } | { motif: s
   if (dejaH) return { motif: dejaH };
   const t = texteAvisFacture(cmd.client, a.lien, LIEN_AVIS);
   return 'erreur' in t ? { motif: t.erreur } : { texte: t.texte };
+}
+
+/** Types de la famille « demande d'avis » : la relecture des exclusions s'applique à chacun d'eux, avant tout envoi. */
+const TYPES_AVIS = ['avis', 'avis-relance', 'avis-relance2'];
+
+/** Revue Codex #36 (4e retour) : relecture des exclusions d'AVIS sur la commande RELUE juste avant TOUT SMS de la famille avis
+ *  (avis seul ou facture + avis, relances comprises), quel que soit l'interrupteur et le canal appelant. Renvoie le motif de
+ *  blocage, ou null. Les SAV liés sont lus en ENTIER (lecture paginée et vérifiée : liste tronquée ou illisible = blocage).
+ *  Relances : un litige ou un SAV, même clos, interdit toute relance (même règle que sms-avis-relance). */
+async function exclusionAvisRelue(cmd: any, type: string): Promise<string | null> {
+  const num = (String(cmd.id || '').match(/\d{3,6}/) || [])[0] || '';
+  const r = await lireComplet((de, a) => {
+    let q = sb.from('commandes').select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé');
+    if (num) q = q.ilike('instr', '%' + num + '%');   // ne lit que les SAV qui peuvent citer CETTE commande (indexerSav fait la correspondance exacte)
+    return q.order('id').range(de, a);
+  });
+  if ('erreur' in r) return 'SAV illisibles ou incomplets à la relecture (' + r.erreur + ')';
+  const ev = evaluerAvis(cmd, indexerSav(r.lignes));
+  if (ev.bloque) return 'exclusion d’avis à la relecture : ' + ev.bloque;
+  if (type !== 'avis' && ev.historique) return 'litige ou SAV (même clos) à la relecture : jamais de relance';
+  return null;
 }
 
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
@@ -272,6 +293,11 @@ Deno.serve(async (req: Request) => {
   // réservation atomique AVANT l'envoi, libération (sur le jour réservé, avant la journalisation) si OVH refuse. Base injoignable : le SMS veille part comme avant (fail-open).
   let ok = false; let journalEchoue = false;
   // v3.3 : « facture + avis » — demandé par sms-avis (appel interne seulement), décidé ici sur la commande relue
+  // revue Codex #36 (4e retour) : exclusions d'avis relues avant TOUT SMS de la famille avis (aucun SMS, commande reprise plus tard)
+  if (TYPES_AVIS.includes(type)) {
+    const exclu = await exclusionAvisRelue(cmd, type);
+    if (exclu) return json({ skipped: true, reason: 'avis_bloque_relecture', motif: exclu, facture: false, reporte: true, type });
+  }
   const factureDemandee = type === 'avis' && body.avecFacture === true && appelInterne(req);
   const dec = factureDemandee ? await decisionFacture(cmd) : null;
   if (dec && 'bloque' in dec) {

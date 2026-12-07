@@ -168,3 +168,16 @@ test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais 
   assert.doesNotMatch(actif, /grant [^;]* to (anon|authenticated|public)/i);
   assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu'\)/);
 });
+
+test('lecture complète (revue Codex #36, 4e retour) : pages jusqu’au total vérifié ; total inconnu, page vide, total différent, erreur = refus', async () => {
+  const { lireComplet } = await import('../functions/_shared/lecture-complete.ts');
+  const base = Array.from({ length: 7 }, (_, i) => ({ id: i }));
+  const plafond = (max, o = {}) => (de, a) => Promise.resolve({ data: o.vide && de > 0 ? [] : base.slice(de, Math.min(a + 1, de + max)), error: null, count: o.count === undefined ? base.length : o.count });
+  assert.deepEqual((await lireComplet(plafond(3), 1000)).lignes, base, 'plafond du service plus petit que la page');
+  assert.deepEqual((await lireComplet(plafond(1000), 2)).lignes, base);
+  assert.match((await lireComplet(plafond(3, { count: null }))).erreur, /inconnu/);
+  assert.match((await lireComplet(plafond(3, { vide: true }))).erreur, /interrompue/);
+  assert.match((await lireComplet(plafond(3, { count: 5 }))).erreur, /incomplète/);
+  assert.match((await lireComplet(() => Promise.resolve({ data: null, error: { message: 'panne' }, count: null }))).erreur, /panne/);
+  assert.match((await lireComplet(() => { throw new Error('réseau'); })).erreur, /réseau/);
+});

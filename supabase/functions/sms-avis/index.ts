@@ -78,6 +78,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appelInterne, refus } from '../_shared/controle-appelant.ts';
 import { livraisonGlsContestee } from '../_shared/avis-gls.ts';
+import { lireComplet } from '../_shared/lecture-complete.ts';   // revue Codex #36 (4e retour) : lectures complètes, jamais tronquées en silence
 import {
   type AvisRecu, avisGoogleDejaRecu, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, demandeDueAujourdhui, envoiAutomatiqueAutorise, estSav, evaluerAvis, gardeHistorique, indexerSav, type LigneHisto,
 } from '../_shared/avis-garde.ts';
@@ -114,11 +115,12 @@ async function factureAdmissible(c: any): Promise<{ ok: true } | { ok: false; mo
 
 // v2.1 (02/10/2026) : journal durable des SMS d'avis (anti-doublon par NUMERO, 60 j)
 async function chargerHistoAvis(aujourdhui: string): Promise<LigneHisto[]> {
-  const { data, error } = await sb.from('sms_historique').select('tel,type_sms,statut,date_sms')
+  // revue Codex #36 (4e retour) : lecture paginée et vérifiée (avant : limit(5000), plafonnée en silence par le service)
+  const r = await lireComplet((de, a) => sb.from('sms_historique').select('id,tel,type_sms,statut,date_sms', { count: 'exact' })
     .in('type_sms', ['avis', 'avis-relance', 'avis-relance2'])
-    .gte('date_sms', ajouterJours(aujourdhui, -DELAI_ANTI_DOUBLON_JOURS)).limit(5000);
-  if (error) throw new Error('select sms_historique failed: ' + error.message);
-  return (data || []) as LigneHisto[];
+    .gte('date_sms', ajouterJours(aujourdhui, -DELAI_ANTI_DOUBLON_JOURS)).order('id').range(de, a));
+  if ('erreur' in r) throw new Error('select sms_historique failed: ' + r.erreur);
+  return r.lignes as LigneHisto[];
 }
 
 // v2.4 : journal d'audit des SMS d'avis non envoyes parce que le client a deja laisse son avis Google
@@ -169,19 +171,21 @@ Deno.serve(async (req: Request) => {
   const dateCible = dateMin === dateMax ? dateMin : `${dateMin}..${dateMax}`;
 
   // SAV (non annules) pour savoir quelles commandes ont un SAV ouvert / clos
-  const { data: savs, error: errSav } = await sb.from('commandes')
-    .select('id,statut,instr,date_livraison,updated_at').ilike('id', '%sav%').neq('statut', 'annulé');
-  if (errSav) return new Response(JSON.stringify({ error: 'select SAV failed', details: errSav.message }), { status: 500, headers: CORS });
-  const savIdx = indexerSav(savs || []);
+  // revue Codex #36 (4e retour) : liste des SAV lue EN ENTIER (paginée, vérifiée) : un SAV lié manquant laisserait partir l'avis
+  const lusSav = await lireComplet((de, a) => sb.from('commandes')
+    .select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé').order('id').range(de, a));
+  if ('erreur' in lusSav) return new Response(JSON.stringify({ error: 'select SAV failed', details: lusSav.erreur }), { status: 500, headers: CORS });
+  const savIdx = indexerSav(lusSav.lignes);
   let histo: LigneHisto[];
   try { histo = await chargerHistoAvis(aujourdhui); } catch (e: any) {
     return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: CORS });
   }
 
   // v2.4 : avis Google deja rapproches d'un client (certains ou valides par le dirigeant)
-  const { data: recusData, error: errRecus } = await sb.from('avis_google_recus').select('cmd_id,tel_cle,nom_google,note,date_avis,type_match').limit(5000);
-  if (errRecus) return new Response(JSON.stringify({ error: 'select avis_google_recus failed', details: errRecus.message }), { status: 500, headers: CORS });
-  const recus = (recusData || []) as AvisRecu[];
+  // revue Codex #36 (4e retour) : lecture paginée et vérifiée (avant : limit(5000), plafonnée en silence par le service)
+  const lusRecus = await lireComplet((de, a) => sb.from('avis_google_recus').select('id,cmd_id,tel_cle,nom_google,note,date_avis,type_match', { count: 'exact' }).order('id').range(de, a));
+  if ('erreur' in lusRecus) return new Response(JSON.stringify({ error: 'select avis_google_recus failed', details: lusRecus.erreur }), { status: 500, headers: CORS });
+  const recus = lusRecus.lignes as AvisRecu[];
 
   // v2.6 : interrupteur de la facture automatique (illisible = eteint : le SMS d'avis part seul, comme avant)
   const { data: pFact, error: errFact } = await sb.from('parametres').select('valeur').eq('cle', CLE_FACTURE_AUTO).maybeSingle();
