@@ -392,9 +392,9 @@ export function rechercheApprochee<T extends { client?: unknown }>(cherche0: str
  *  que de lettres (arrondissement admis pour Paris, Lyon, Marseille) et s'arrête avant tout numéro, mot de voie ou d'accès : jamais le reste
  *  de l'adresse. Un nombre annoncé par « code », « digicode », « interphone », « porte » ou « portail » n'est pas un code postal (sauf nom de
  *  voie : « rue de la Porte »). Une commune qui porte un mot de voie (« Rue », « Porte-de-Savoie ») reste lue. Sans ville lisible : le code seul. Pure. */
-const ENTREE_AVANT = /(?:\b(?:code|digicode|interphone)(?:[^\S\r\n]+(?:porte|portail|immeuble|b[âa]timent|d['’]entr[ée]e|entr[ée]e))?|(?<!\b(?:de|la|des|les|rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place)[^\S\r\n]+)(?<![-\w])(?:porte|portail)(?:[^\S\r\n]+d['’]entr[ée]e)?)[^\S\r\n]*(?:[:#.=]|n°)?[^\S\r\n]*$/i;
+const ENTREE_AVANT = /(?:\b(?:code|digicode|interphone)(?:[^\S\r\n]+(?:(?:d['’]|de[^\S\r\n]+(?:la[^\S\r\n]+|l['’])?|du[^\S\r\n]+)[^\S\r\n]*)?(?:porte|portail|immeuble|b[âa]timent|entr[ée]e|acc[èe]s))*|(?<!\b(?:de|la|des|les|rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place)[^\S\r\n]+)(?<![-\w])(?:porte|portail)(?:[^\S\r\n]+d['’](?:entr[ée]e|acc[èe]s))?)[^\S\r\n]*(?:[:#.=]|n°)?[^\S\r\n]*$/i;
 const MOTS_VOIE = 'rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square|r[ée]sidence|porte|portail';
-const MOTS_ACCES = 'b[âa]t|b[âa]timent|escalier|[ée]tage|appartement|appt|apt|code|digicode|interphone|chez|t[ée]l';
+const MOTS_ACCES = 'b[âa]t|b[âa]timent|escalier|[ée]tage|appartement|appt|apt|code|digicode|interphone|chez|t[ée]l|lieu[- ]?dit|hameau|quartier|lotissement|domaine|villa|zone|zac';
 // Là où couper la ville : en tête, un mot suivi d'autre chose (« rue Fictive », jamais « Rue » ou « Apt » seuls) ; ensuite, tout mot de voie ou d'accès.
 const MOT_HORS_VILLE = new RegExp(`^(?=(?:${MOTS_VOIE}|${MOTS_ACCES})[\\s.])|^(?=(?:${MOTS_ACCES})-)|\\s(?=(?:${MOTS_VOIE}|${MOTS_ACCES})(?:[\\s.-]|$))|-(?=(?:${MOTS_ACCES})(?:[\\s.-]|$))`, 'i');
 function villeSeule(suite: string): string | null {

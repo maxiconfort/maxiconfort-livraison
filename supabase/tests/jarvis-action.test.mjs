@@ -977,3 +977,16 @@ test('v2.25 aperçu : « porte 45678 » n’est pas un code postal ; complément
   assert.deepEqual(lu('1 rue Fictive 73800 Porte-de-Savoie'), ['73800', 'Porte-de-Savoie']);
   assert.deepEqual(lu('1 rue Fictive 17880 Les Portes-en-Ré'), ['17880', 'Les Portes-en-Ré']);
 });
+
+test('v2.25 aperçu : « code d’accès » n’est pas un code postal ; lieu-dit et compléments de ce genre jamais dans la ville', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, code d’accès : 45678 porte gauche'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, code de la porte 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, code acces 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, porte d’accès 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('75012 Paris lieu-dit Les Lilas'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris lieudit Les Lilas'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris hameau Fictif'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012, lieu-dit Les Lilas'), ['75012', null]);
+  assert.deepEqual(lu('75012, 12 rue Fictive'), ['75012', null]);
+});
