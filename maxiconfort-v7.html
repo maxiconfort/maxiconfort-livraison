@@ -20857,7 +20857,7 @@ async function sbLoadProduits() {
     });
     if (!resp.ok) { console.warn('sbLoadProduits HTTP', resp.status); return; }
     var res = {data: await resp.json(), error: null};
-    if (res.data && res.data.length > 0) {
+    if (res.data) { // v7.5.214 : liste active VIDE comprise (toutes les fiches peuvent être masquées)
       if (typeof sbMarquerMasques === 'function') await sbMarquerMasques();
       res.data.forEach(function(r) {
         var existing = produits.findIndex(function(p){ return p.id === r.id; });

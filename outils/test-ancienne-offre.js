@@ -205,5 +205,27 @@ let ok = 0, ko = 0; const test = (nom, cond, det) => { if (cond) { ok++; console
     test('écran Stock : liste, compteurs, alertes et valeur sans les fiches masquées', ['const visibles = produits.filter(p => p.actif !== false)', 'const list = visibles.filter', 'const total    = visibles.length', 'const physiques  = visibles.filter', 'const alertList = visibles.filter', 'const valTotale = visibles.reduce'].every(s => html.includes(s)));
     test('liste des produits illisible au démarrage : aucune écriture', html.includes('if (!resp0.ok) { await sbLoadProduits(); return; }')); }
 
+  { const M = nouveauBac(); const b = M.bac; vm.runInContext(extraireFonction('async function sbMarquerMasques()'), b);
+    b.produits.push({ id: 'pr01', nom: 'Canapé fictif', cat: 'Canapé', prix: 349, stock: 5, seuil: 2 });
+    b.fetch = async url => ({ ok: true, json: async () => url.includes('actif=eq.false') ? [{ id: 'pr01' }] : [] });
+    await b.sbLoadProduits();
+    test('liste active VIDE : la fiche masquée est quand même marquée et retirée du choix', b.produits.find(p => p.id === 'pr01').actif === false && !b.buildProduitOptions().includes('value="pr01"'));
+    test('liste active VIDE : copie de l\'appareil et écran rafraîchis', JSON.parse(M.memoire.mx_produits_custom || '[]').some(p => p.id === 'pr01' && p.actif === false) && b._rendus > 0); }
+  { // écran Stock : le vrai stkRender, sur un faux document
+    const els = {}; const el = () => ({ value: '', innerHTML: '', textContent: '', style: {}, remove() {}, appendChild() {}, after() {}, before() {}, insertAdjacentElement() {}, closest() { return null; }, parentElement: { appendChild() {}, parentElement: { appendChild() {} } } });
+    const M = nouveauBac(); const b = M.bac;
+    b.document.getElementById = id => id === 'stk-footer' ? null : (els[id] = els[id] || el()); b.document.createElement = () => (els._pied = el());
+    b.produits = [{ id: 'a', nom: 'Visible', cat: 'Matelas', dim: '', prix: 100, stock: 3, seuil: 1 }, { id: 'z', nom: 'Masquee', cat: 'Canapé', dim: '', prix: 349, stock: 0, seuil: 2, actif: false }];
+    b.getStockDispo = p => p.stock; b.produitsRefusesAfficher = () => {}; b.role = 'admin'; b.stkMouvements = []; b.stkApplyRoleVisibility = () => {};
+    vm.runInContext(extraireFonction('function stkRender()'), b);
+    let err = null; try { b.stkRender(); } catch (x) { err = x.message; }
+    const tout = Object.values(els).map(x => x.innerHTML).join(' ');
+    test('écran Stock réel : la fiche masquée n\'apparaît ni en liste ni en alerte', !err && tout.includes('Visible') && !tout.includes('Masquee'), err);
+    test('écran Stock réel : compteurs sans la fiche masquée', els['stk-kpi-total'] && els['stk-kpi-total'].textContent === 1 && els['stk-kpi-rupture'].textContent === 0, err); }
+  { const M = nouveauBac(); const b = M.bac; vm.runInContext(extraireFonction('async function sbSyncCatalogueInitial()'), b);
+    const appels = []; b.fetch = async (url, opt) => { appels.push((opt && opt.method) || 'GET'); return { ok: false, status: 500, json: async () => [] }; };
+    await b.sbSyncCatalogueInitial();
+    test('démarrage avec lecture en échec : aucune écriture envoyée', appels.length > 0 && !appels.includes('POST'), appels); }
+
   console.log(`\nRÉSULTAT : ${ok} tests réussis, ${ko} échec(s)`); process.exitCode = ko ? 1 : 0;
 })().catch(e => { console.error('ERREUR :', e.stack || e.message); process.exit(1); });
