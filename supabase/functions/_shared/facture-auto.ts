@@ -20,10 +20,11 @@
 // RELECTURE AVANT ENVOI (send-cmd-sms, revue Codex #36) : les exclusions d'AVIS (litige ouvert, note « PAS D AVIS », SAV lié
 // ouvert…) sont réappliquées sur la commande relue ; une exclusion, un historique SMS ou des SAV illisibles, ou une réservation
 // impossible à vérifier BLOQUENT tout le SMS (ni facture, ni avis : la commande est reprise au passage suivant).
-// RÉSERVATION ATOMIQUE (migration 047, table sms_facture_envoi) : posée AVANT l'appel OVH, une seule par commande ; gardée si
+// RÉSERVATION COMMUNE ET ATOMIQUE de TOUS les SMS d'avis (migration 047, table sms_avis_envoi, avis seul comme facture + avis) :
+// posée AVANT l'appel OVH, une seule par commande ; gardée si
 // l'envoi réussit ou si son résultat est indéterminé, libérée seulement après un refus CERTAIN d'OVH.
 //
-// Fonctions pures, sauf reserverFacture / libererFacture (un appel RPC chacune, client fourni par l'appelant) : testé par
+// Fonctions pures, sauf reserverAvis / libererAvis (un appel RPC chacune, client fourni par l'appelant) : testé par
 // supabase/tests/facture-auto.test.mjs et supabase/tests/facture-auto-bout-en-bout.test.mjs.
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
@@ -87,11 +88,16 @@ export function admissibiliteFacture(c: Record<string, unknown> | null): Admissi
   return { ok: true, tel: f.tel, lien: f.lien };
 }
 
-/** Statut d'historique = échec CERTAIN (refus explicite d'OVH : rien n'est parti). « indéterminé (peut-être parti) », « envoyé »,
- *  un statut vide ou inconnu ne le sont PAS (le SMS est peut-être parti). Pur. */
+/** Statuts d'historique = échec CERTAIN (refus explicite d'OVH : rien n'est parti) — valeurs EXACTES écrites par les fonctions
+ *  (STATUT_ECHEC « échec » ; « echec » sans accent par prudence). Tout autre statut (envoyé, indéterminé, vide, inconnu, autre
+ *  casse) COMPTE comme peut-être parti. La même liste sert au filtre EN BASE et au contrôle ici (revue Codex #36, 3e retour). */
+export const STATUTS_ECHEC_CERTAIN = ['échec', 'echec'];
 export function echecCertainHistorique(statut: unknown): boolean {
-  return /^echec\b/.test(sansAccents(String(statut ?? '')).trim().toLowerCase());
+  return typeof statut === 'string' && STATUTS_ECHEC_CERTAIN.includes(statut);
 }
+/** Filtre PostgREST (.or) des lignes d'historique qui COMPTENT : statut absent OU statut hors échecs certains. Appliqué EN BASE avant
+ *  la limite : une seule ligne suffit, la recherche ne peut pas être masquée par des échecs (revue Codex #36, 3e retour). */
+export const ORS_STATUTS_QUI_COMPTENT = 'statut.is.null,statut.not.in.(' + STATUTS_ECHEC_CERTAIN.map((s) => '"' + s + '"').join(',') + ')';
 
 /** Motif ajouté quand le lien de CETTE facture figure déjà dans un SMS de l'historique (une seule fois, tous canaux). Les lignes
  *  en échec CERTAIN sont ignorées (revue Codex #36 : rien n'est parti, la facture reste à envoyer). Accepte des lignes
@@ -122,19 +128,6 @@ export function detailsSansClient(details: Record<string, unknown>[]): Record<st
   return details.map((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !CHAMPS_CLIENT.includes(k))));
 }
 
-/** Réservation ATOMIQUE de l'envoi de la facture de cette commande (RPC reserver_facture_sms, migration 047), AVANT l'appel OVH.
- *  'reserve' = cet appel a la réservation ; 'deja' = une autre requête l'a (envoi fait, en cours ou indéterminé) ; 'indisponible' =
- *  réservation non vérifiable (base injoignable, migration absente, réponse inattendue) : RIEN ne doit partir. Jamais d'exception. */
-export async function reserverFacture(sb: any, cmdId: string): Promise<{ etat: 'reserve' } | { etat: 'deja' } | { etat: 'indisponible'; raison: string }> {
-  try {
-    const { data, error } = await sb.rpc('reserver_facture_sms', { p_cmd: String(cmdId) });
-    if (error) return { etat: 'indisponible', raison: String(error.message || error.code || 'erreur base').slice(0, 120) };
-    if (data && data.reserve === true) return { etat: 'reserve' };
-    if (data && data.reserve === false) return { etat: 'deja' };
-    return { etat: 'indisponible', raison: 'réponse inattendue de la base' };
-  } catch (e) { return { etat: 'indisponible', raison: String((e as Error)?.message || e).slice(0, 120) }; }
-}
-
 /** Erreur « fonction absente » AVÉRÉE (migration 047 non appliquée) : PostgREST PGRST202 ou Postgres 42883. Tout autre code
  *  (droits, connexion, délai…) n'en est PAS une. Sans code, le message doit décrire une fonction introuvable. Pur. */
 export function fonctionAbsente(erreur: { code?: unknown; message?: unknown } | null | undefined): boolean {
@@ -142,29 +135,29 @@ export function fonctionAbsente(erreur: { code?: unknown; message?: unknown } | 
   const code = String(erreur.code ?? '');
   if (code) return code === 'PGRST202' || code === '42883';
   const m = String(erreur.message ?? '').toLowerCase();
-  return /could not find the function/.test(m) || /function [\w.]*facture_sms_reservee\S* does not exist/.test(m);
+  return /could not find the function/.test(m) || /function [\w.]*reserver_avis_sms\S* does not exist/.test(m);
 }
 
-/** Une réservation de facture existe-t-elle pour cette commande (RPC facture_sms_reservee, migration 047) ? Lue avant TOUT SMS
- *  d'avis de la commande, quel que soit le mode (revue Codex #36, 2e retour) :
- *  'reservee'      = facture + avis déjà parti, en cours ou indéterminé → AUCUN nouveau SMS d'avis ;
- *  'libre'         = aucune réservation ;
- *  'sans_migration'= fonction absente AVÉRÉE (047 non appliquée) : aucune réservation ne peut exister → comportement d'avant ;
- *  'illisible'     = toute autre erreur ou réponse inattendue → RIEN n'est envoyé. Jamais d'exception. */
-export async function lireReservationFacture(sb: any, cmdId: string): Promise<{ etat: 'reservee' | 'libre' | 'sans_migration' } | { etat: 'illisible'; raison: string }> {
+/** Réservation COMMUNE et ATOMIQUE de TOUS les SMS d'avis de cette commande — avis seul comme « facture + avis », quel que soit
+ *  l'interrupteur (RPC reserver_avis_sms, migration 047), AVANT l'appel OVH (revue Codex #36, 3e retour : un avis seul ne peut
+ *  plus croiser un « facture + avis »).
+ *  'reserve' = cet appel a la réservation ; 'deja' = une autre requête l'a (envoi fait, en cours ou indéterminé) ;
+ *  'absente' = fonction absente AVÉRÉE (047 non appliquée) : l'avis seul part comme avant, jamais la facture ;
+ *  'indisponible' = toute autre erreur ou réponse inattendue : RIEN ne part. Jamais d'exception. */
+export async function reserverAvis(sb: any, cmdId: string, avecFacture: boolean): Promise<{ etat: 'reserve' | 'deja' | 'absente' } | { etat: 'indisponible'; raison: string }> {
   try {
-    const { data, error } = await sb.rpc('facture_sms_reservee', { p_cmd: String(cmdId) });
-    if (error) return fonctionAbsente(error) ? { etat: 'sans_migration' } : { etat: 'illisible', raison: String(error.message || error.code || 'erreur base').slice(0, 120) };
-    if (data === true) return { etat: 'reservee' };
-    if (data === false) return { etat: 'libre' };
-    return { etat: 'illisible', raison: 'réponse inattendue de la base' };
-  } catch (e) { return { etat: 'illisible', raison: String((e as Error)?.message || e).slice(0, 120) }; }
+    const { data, error } = await sb.rpc('reserver_avis_sms', { p_cmd: String(cmdId), p_facture: avecFacture === true });
+    if (error) return fonctionAbsente(error) ? { etat: 'absente' } : { etat: 'indisponible', raison: String(error.message || error.code || 'erreur base').slice(0, 120) };
+    if (data && data.reserve === true) return { etat: 'reserve' };
+    if (data && data.reserve === false) return { etat: 'deja' };
+    return { etat: 'indisponible', raison: 'réponse inattendue de la base' };
+  } catch (e) { return { etat: 'indisponible', raison: String((e as Error)?.message || e).slice(0, 120) }; }
 }
 
-/** Libère la réservation après un refus CERTAIN d'OVH (rien n'est parti). true seulement si la base confirme la suppression ;
- *  false = réservation gardée (la facture ne repartira pas toute seule : l'appelant le signale). */
-export async function libererFacture(sb: any, cmdId: string): Promise<boolean> {
-  try { const { data, error } = await sb.rpc('liberer_facture_sms', { p_cmd: String(cmdId) }); return !error && data === true; } catch { return false; }
+/** Libère la réservation après un refus CERTAIN d'OVH (rien n'est parti : reprise légitime au passage suivant). true seulement si
+ *  la base confirme la suppression ; false = réservation gardée (l'avis ne repartira pas tout seul : l'appelant le signale). */
+export async function libererAvis(sb: any, cmdId: string): Promise<boolean> {
+  try { const { data, error } = await sb.rpc('liberer_avis_sms', { p_cmd: String(cmdId) }); return !error && data === true; } catch { return false; }
 }
 
 /** Texte « facture + avis » (deux lignes). Le texte réellement envoyé est mesuré APRÈS sansAccents (traitement du helper OVH) ;

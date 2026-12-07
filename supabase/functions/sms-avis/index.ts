@@ -81,7 +81,7 @@ import { livraisonGlsContestee } from '../_shared/avis-gls.ts';
 import {
   type AvisRecu, avisGoogleDejaRecu, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, demandeDueAujourdhui, envoiAutomatiqueAutorise, estSav, evaluerAvis, gardeHistorique, indexerSav, type LigneHisto,
 } from '../_shared/avis-garde.ts';
-import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_DERNIER_APERCU, detailsSansClient, modeFacture, motifHistorique, type ModeFacture } from '../_shared/facture-auto.ts';
+import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_DERNIER_APERCU, detailsSansClient, modeFacture, motifHistorique, ORS_STATUTS_QUI_COMPTENT, type ModeFacture } from '../_shared/facture-auto.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
 const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -105,8 +105,8 @@ const COLS = 'id,client,tel,statut,stpaie,transporteur,tracking_transporteur,sms
 async function factureAdmissible(c: any): Promise<{ ok: true } | { ok: false; motif: string; verifImpossible?: true }> {
   const a = admissibiliteFacture(c);
   if (!a.ok) return { ok: false, motif: a.motif };
-  // revue Codex #36 : les lignes en echec CERTAIN (rien n'est parti) ne comptent pas comme facture deja envoyee
-  const { data, error } = await sb.from('sms_historique').select('msg,statut').ilike('msg', '%' + a.lien + '%').limit(50);
+  // revue Codex #36 : filtre EN BASE sur les statuts qui comptent (tout sauf l'echec certain) : recherche exhaustive, une ligne suffit
+  const { data, error } = await sb.from('sms_historique').select('msg,statut').ilike('msg', '%' + a.lien + '%').or(ORS_STATUTS_QUI_COMPTENT).limit(1);
   if (error) return { ok: false, motif: 'historique SMS illisible', verifImpossible: true };
   const deja = motifHistorique((data || []) as any[], a.lien);
   return deja ? { ok: false, motif: deja } : { ok: true };

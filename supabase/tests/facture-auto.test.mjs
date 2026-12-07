@@ -72,13 +72,15 @@ test('une seule fois : marque « facture » de sms_envoyes (même indéterminée
 test('historique : un échec CERTAIN ne compte pas comme facture envoyée ; envoyé, indéterminé, statut vide ou inconnu comptent', () => {
   const msg = 'Bonjour, merci pour votre confiance. Votre facture Maxiconfort : ' + LIEN;
   assert.equal(F.motifHistorique([{ msg, statut: 'échec' }], LIEN), null);
-  assert.equal(F.motifHistorique([{ msg, statut: 'echec' }, { msg, statut: 'Échec' }], LIEN), null);
-  for (const statut of ['envoyé', 'indéterminé (peut-être parti)', '', null, undefined, 'inconnu']) {
-    assert.match(F.motifHistorique([{ msg, statut }], LIEN), /historique/, String(statut));
+  assert.equal(F.motifHistorique([{ msg, statut: 'echec' }], LIEN), null);
+  for (const statut of ['envoyé', 'indéterminé (peut-être parti)', '', null, undefined, 'inconnu', 'Échec', ' échec']) {
+    assert.match(F.motifHistorique([{ msg, statut }], LIEN), /historique/, 'compte (prudence) : ' + String(statut));
   }
   assert.match(F.motifHistorique([{ msg, statut: 'échec' }, { msg, statut: 'indéterminé (peut-être parti)' }], LIEN), /historique/);
   assert.equal(F.echecCertainHistorique('indéterminé (peut-être parti)'), false);
   assert.equal(F.echecCertainHistorique('échec'), true);
+  // revue Codex #36 (3e retour) : le MÊME ensemble sert au filtre en base (avant la limite) : recherche exhaustive
+  assert.equal(F.ORS_STATUTS_QUI_COMPTENT, 'statut.is.null,statut.not.in.("échec","echec")');
 });
 
 test('aperçu / dryRun : les détails sont renvoyés sans nom, téléphone ni nom Google', () => {
@@ -87,32 +89,27 @@ test('aperçu / dryRun : les détails sont renvoyés sans nom, téléphone ni no
   assert.deepEqual(d, [{ id: '#1', action: 'would_send', facture: 'inclurait' }, { id: '#2', action: 'skip_avis_google_deja_recu', motif: 'm' }]);
 });
 
-test('lecture de la réservation avant tout avis : réservée, libre, migration absente AVÉRÉE = comme avant, toute autre erreur = illisible', async () => {
-  const sb = (r) => ({ rpc: async () => { if (r instanceof Error) throw r; return r; } });
-  assert.deepEqual(await F.lireReservationFacture(sb({ data: true, error: null }), '#1'), { etat: 'reservee' });
-  assert.deepEqual(await F.lireReservationFacture(sb({ data: false, error: null }), '#1'), { etat: 'libre' });
-  assert.deepEqual(await F.lireReservationFacture(sb({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' } }), '#1'), { etat: 'sans_migration' });
-  assert.deepEqual(await F.lireReservationFacture(sb({ data: null, error: { code: '42883', message: 'function does not exist' } }), '#1'), { etat: 'sans_migration' });
-  assert.deepEqual(await F.lireReservationFacture(sb({ data: null, error: { message: 'Could not find the function public.facture_sms_reservee(p_cmd) in the schema cache' } }), '#1'), { etat: 'sans_migration' });
+test('réservation commune des SMS d’avis : réservée / déjà prise / fonction absente AVÉRÉE / toute autre erreur = indisponible ; libération confirmée seulement', async () => {
+  let appel = null;
+  const sb = (r) => ({ rpc: async (nom, args) => { appel = { nom, args }; if (r instanceof Error) throw r; return r; } });
+  assert.deepEqual(await F.reserverAvis(sb({ data: { reserve: true }, error: null }), '#1', true), { etat: 'reserve' });
+  assert.deepEqual(appel, { nom: 'reserver_avis_sms', args: { p_cmd: '#1', p_facture: true } });
+  await F.reserverAvis(sb({ data: { reserve: true }, error: null }), '#1', false);
+  assert.equal(appel.args.p_facture, false);
+  assert.deepEqual(await F.reserverAvis(sb({ data: { reserve: false }, error: null }), '#1', false), { etat: 'deja' });
+  assert.deepEqual(await F.reserverAvis(sb({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' } }), '#1', false), { etat: 'absente' });
+  assert.deepEqual(await F.reserverAvis(sb({ data: null, error: { code: '42883', message: 'function does not exist' } }), '#1', false), { etat: 'absente' });
+  assert.deepEqual(await F.reserverAvis(sb({ data: null, error: { message: 'Could not find the function public.reserver_avis_sms(p_cmd, p_facture) in the schema cache' } }), '#1', false), { etat: 'absente' });
   for (const r of [{ data: null, error: { code: '42501', message: 'Could not find the function (permission)' } }, { data: null, error: { code: '08006', message: 'connexion' } },
-    { data: null, error: { message: 'délai dépassé' } }, { data: 'oui', error: null }, { data: null, error: null }, new Error('réseau')]) {
-    assert.equal((await F.lireReservationFacture(sb(r), '#1')).etat, 'illisible', JSON.stringify(r));
+    { data: null, error: { message: 'base HS' } }, { data: { autre: 1 }, error: null }, { data: null, error: null }, new Error('réseau')]) {
+    assert.equal((await F.reserverAvis(sb(r), '#1', false)).etat, 'indisponible', JSON.stringify(r));
   }
-  assert.equal((await F.lireReservationFacture({}, '#1')).etat, 'illisible', 'client sans rpc');
-});
-
-test('réservation : réservée / déjà prise / non vérifiable (erreur, exception, réponse inattendue) ; libération confirmée seulement', async () => {
-  const sb = (r) => ({ rpc: async () => { if (r instanceof Error) throw r; return r; } });
-  assert.deepEqual(await F.reserverFacture(sb({ data: { reserve: true }, error: null }), '#1'), { etat: 'reserve' });
-  assert.deepEqual(await F.reserverFacture(sb({ data: { reserve: false }, error: null }), '#1'), { etat: 'deja' });
-  assert.equal((await F.reserverFacture(sb({ data: null, error: { message: 'base HS' } }), '#1')).etat, 'indisponible');
-  assert.equal((await F.reserverFacture(sb(new Error('réseau')), '#1')).etat, 'indisponible');
-  assert.equal((await F.reserverFacture(sb({ data: { autre: 1 }, error: null }), '#1')).etat, 'indisponible');
-  assert.equal((await F.reserverFacture({}, '#1')).etat, 'indisponible', 'client sans rpc');
-  assert.equal(await F.libererFacture(sb({ data: true, error: null }), '#1'), true);
-  assert.equal(await F.libererFacture(sb({ data: false, error: null }), '#1'), false);
-  assert.equal(await F.libererFacture(sb({ data: null, error: { message: 'x' } }), '#1'), false);
-  assert.equal(await F.libererFacture(sb(new Error('x')), '#1'), false);
+  assert.equal((await F.reserverAvis({}, '#1', false)).etat, 'indisponible', 'client sans rpc');
+  assert.equal(await F.libererAvis(sb({ data: true, error: null }), '#1'), true);
+  assert.deepEqual(appel, { nom: 'liberer_avis_sms', args: { p_cmd: '#1' } });
+  assert.equal(await F.libererAvis(sb({ data: false, error: null }), '#1'), false);
+  assert.equal(await F.libererAvis(sb({ data: null, error: { message: 'x' } }), '#1'), false);
+  assert.equal(await F.libererAvis(sb(new Error('x')), '#1'), false);
 });
 
 test('texte facture + avis : deux lignes, sans accent, lien de la facture puis lien d’avis, 2 SMS au plus', () => {
@@ -156,17 +153,17 @@ test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais 
   assert.match(actif, /insert into public\.parametres \(cle, valeur\) values\s+\('facture_sms_auto', 'eteint'\)/);
   assert.match(actif, /on conflict \(cle\) do nothing/);
   assert.doesNotMatch(actif, /'actif'|'apercu'/, 'la migration n’allume jamais rien');
-  assert.doesNotMatch(actif, /\b(update|drop|truncate|alter\s+table\s+public\.(?!sms_facture_envoi))\b/i, 'aucune modification de l’existant');
+  assert.doesNotMatch(actif, /\b(update|drop|truncate|alter\s+table\s+public\.(?!sms_avis_envoi))\b/i, 'aucune modification de l’existant');
   assert.deepEqual([...actif.matchAll(/\bcreate\b[^(;]*/gi)].map((m) => m[0].replace(/\s+/g, ' ').trim()),
-    ['create table if not exists public.sms_facture_envoi', 'create or replace function public.reserver_facture_sms', 'create or replace function public.facture_sms_reservee', 'create or replace function public.liberer_facture_sms'], 'seuls objets créés');
-  assert.deepEqual([...actif.matchAll(/\bdelete from ([\w.]+)/gi)].map((m) => m[1]), ['public.sms_facture_envoi'], 'seule suppression : la réservation, dans liberer_facture_sms');
+    ['create table if not exists public.sms_avis_envoi', 'create or replace function public.reserver_avis_sms', 'create or replace function public.liberer_avis_sms'], 'seuls objets créés');
+  assert.deepEqual([...actif.matchAll(/\bdelete from ([\w.]+)/gi)].map((m) => m[1]), ['public.sms_avis_envoi'], 'seule suppression : la réservation, dans liberer_avis_sms');
   assert.match(actif, /cmd_id\s+text\s+primary key/, 'une seule réservation par commande (clé primaire)');
   assert.match(actif, /on conflict \(cmd_id\) do nothing/);
-  assert.match(actif, /alter table public\.sms_facture_envoi enable row level security/);
-  assert.match(actif, /revoke all on table public\.sms_facture_envoi from public, anon, authenticated/);
-  for (const f of ['reserver_facture_sms', 'liberer_facture_sms', 'facture_sms_reservee']) {
-    assert.match(actif, new RegExp('revoke all on function public\\.' + f + '\\(text\\) from public, anon, authenticated'));
-    assert.match(actif, new RegExp('grant execute on function public\\.' + f + '\\(text\\) to service_role;'));
+  assert.match(actif, /alter table public\.sms_avis_envoi enable row level security/);
+  assert.match(actif, /revoke all on table public\.sms_avis_envoi from public, anon, authenticated/);
+  for (const f of ['reserver_avis_sms\\(text, boolean\\)', 'liberer_avis_sms\\(text\\)']) {
+    assert.match(actif, new RegExp('revoke all on function public\\.' + f + ' from public, anon, authenticated'));
+    assert.match(actif, new RegExp('grant execute on function public\\.' + f + ' to service_role;'));
   }
   assert.doesNotMatch(actif, /grant [^;]* to (anon|authenticated|public)/i);
   assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu'\)/);

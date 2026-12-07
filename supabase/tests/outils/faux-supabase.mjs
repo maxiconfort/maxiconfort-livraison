@@ -28,8 +28,9 @@ function cond(col, op, val) {
   };
 }
 const nonSql = (f) => (r) => { const x = f(r); return x === null ? false : !x; };
-function ouLogique(chaine) { // « a.is.null,a.eq. » → OU
-  const parts = chaine.split(',').map((p) => { const [col, op, ...reste] = p.split('.');
+function ouLogique(chaine) { // « a.is.null,a.eq. » → OU ; 07/12/2026 : virgules entre parenthèses gardées (« a.not.in.(x,y) »)
+  const morceaux = []; let prof = 0, cur = ''; for (const ch of chaine) { if (ch === '(') prof++; if (ch === ')') prof--; if (ch === ',' && prof === 0) { morceaux.push(cur); cur = ''; } else cur += ch; } morceaux.push(cur);
+  const parts = morceaux.map((p) => { const [col, op, ...reste] = p.split('.');
     if (op === 'not') { const [op2, ...r2] = reste; const f = cond(col, op2, r2.join('.')); return (r) => (vide(r[col]) && op2 !== 'is' ? false : !f(r)); }
     return cond(col, op, reste.join('.')); });
   return (r) => parts.some((f) => f(r));
@@ -84,17 +85,16 @@ class Requete {
   }
   then(ok, ko) { try { return Promise.resolve(this.executer()).then(ok, ko); } catch (e) { return Promise.reject(e).then(ok, ko); } }
 }
-// 07/12/2026 (revue Codex #36) : fonctions RPC de la migration 047, simulées sur la table sms_facture_envoi de la fausse base.
-// Table ABSENTE (globalThis.__FAUSSE_BASE.sms_facture_envoi non défini) = migration non appliquée : erreur « fonction
-// introuvable ». __PANNES 'rpc:<nom>' = erreur de la base. L'insertion unique est faite d'un seul tenant (aucun await entre la
+// 07/12/2026 (revue Codex #36) : fonctions RPC de la migration 047, simulées sur la table sms_avis_envoi de la fausse base.
+// Table ABSENTE (globalThis.__FAUSSE_BASE.sms_avis_envoi non défini) = migration non appliquée : erreur « fonction introuvable »
+// (PGRST202). __PANNES 'rpc:<nom>' = erreur de la base. L'insertion unique est faite d'un seul tenant (aucun await entre la
 // vérification et l'écriture), comme l'insertion sur clé primaire en SQL. Toute autre RPC : exception (comme avant, sans rpc).
 const RPC = {
-  reserver_facture_sms(t, { p_cmd }) {
+  reserver_avis_sms(t, { p_cmd, p_facture }) {
     if (t.some((r) => r.cmd_id === p_cmd)) return { reserve: false };
-    t.push({ cmd_id: p_cmd, cree_at: new Date().toISOString() }); return { reserve: true };
+    t.push({ cmd_id: p_cmd, facture: p_facture === true, cree_at: new Date().toISOString() }); return { reserve: true };
   },
-  facture_sms_reservee(t, { p_cmd }) { return t.some((r) => r.cmd_id === p_cmd); },
-  liberer_facture_sms(t, { p_cmd }) {
+  liberer_avis_sms(t, { p_cmd }) {
     const i = t.findIndex((r) => r.cmd_id === p_cmd); if (i < 0) return false;
     t.splice(i, 1); return true;
   },
@@ -104,7 +104,7 @@ function rpc(nom, args = {}) {
   (globalThis.__RPC_APPELS ||= []).push({ nom, args: { ...args } });
   const res = (() => {
     if ((globalThis.__PANNES || []).includes('rpc:' + nom)) return { data: null, error: { message: 'panne simulée rpc:' + nom } };
-    const t = globalThis.__FAUSSE_BASE?.sms_facture_envoi;
+    const t = globalThis.__FAUSSE_BASE?.sms_avis_envoi;
     if (!Array.isArray(t)) return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.' + nom } };
     return { data: RPC[nom](t, args), error: null };
   })();
