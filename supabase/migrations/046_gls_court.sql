@@ -143,11 +143,11 @@ begin
   -- 046 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
   if coalesce(new.statut, '') = 'livré' and coalesce(old.statut, '') <> 'livré' and coalesce(new.gls_livraison_etat, '') <> 'livre' then
     begin
-      if not exists (select 1 from public.gls_benefice_evenements where cmd_id = new.id and nature = 'livre') then
+      if (select nature from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1) is distinct from 'livre' then  -- dernier événement : après un retour, signalé aussi
         perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
           'À vérifier : ' || new.id || ' marquée livrée sans confirmation du suivi GLS — vente NON comptée dans le bénéfice', null);
         update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
-         where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is not null;
+         where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id;   -- redatée aussi quand elle est déjà ouverte
       end if;
     exception when others then
       v_err := left(sqlerrm, 200);
@@ -181,7 +181,7 @@ begin
       perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
       update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
-       where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is not null;
+       where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id;   -- redatée à CHAQUE panne signalée, ouverte ou non
     exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin
@@ -235,9 +235,9 @@ grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle adm
 insert into public.drop_alertes (type, cle, cmd_id, message)
 select 'a_regulariser', 'gls_suivi:' || c.id, c.id, 'À vérifier : ' || c.id || ' marquée livrée sans confirmation du suivi GLS — vente NON comptée dans le bénéfice'
   from public.commandes c
- where upper(btrim(coalesce(c.transporteur, ''))) = 'GLS' and c.statut = 'livré' and coalesce(c.gls_livraison_etat, '') <> 'livre'
+ where upper(btrim(coalesce(c.transporteur, ''))) = 'GLS' and c.statut = 'livré' and coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour')   -- colis retourné : retrait déjà inscrit, pas une livraison à la main
    and coalesce(c.updated_at, c.created_at) >= timestamptz '2026-12-01 00:00 Europe/Paris'
-   and not exists (select 1 from public.gls_benefice_evenements e where e.cmd_id = c.id and e.nature = 'livre')
+   and (select e.nature from public.gls_benefice_evenements e where e.cmd_id = c.id order by e.id desc limit 1) is distinct from 'livre'
 on conflict (type, cle) do nothing;
 
 -- Auto-contrôle (rien n'est écrit)

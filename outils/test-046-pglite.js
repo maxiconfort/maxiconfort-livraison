@@ -322,6 +322,20 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await q(P, 'update public.pieces_couts set cout_ht = $2, source = $3 where piece_id = $1', [vide.id, avantSrc.cout_ht, avantSrc.source]);
   await contexte(P); await db.exec('alter table public.pieces_couts enable trigger user'); await db.exec('reset role');
   test('coût vide d\'un achat : reste inconnu (non relu) ; de source « inconnu » : relu à la source actuelle', lA.cout === null && lA.source === 'achat' && lI.cout !== null, { lA, lI });
+  // livraison, retour, puis « livré » posé à la main : le dernier événement est un retour, la vente doit être signalée
+  await cmd('#P16', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#P16'); await maj('#P16', "gls_livraison_etat = 'retour', statut = 'en-route'");
+  await maj('#P16', "gls_livraison_etat = 'en_transit'"); await maj('#P16', "statut = 'livré'");
+  test('livraison, retour, puis « livré » à la main : alerte, aucun événement inventé',
+    (await alerteOuverte('#P16')) && (await ev('#P16')).map((x) => x.nature).join(',') === 'livre,retour', await ev('#P16'));
+  await voir('#P16');
+  // même panne deux fois avant que l'alerte soit vue (deux transactions) : l'alerte est redatée, rien « sans alerte »
+  const s0 = (await jour()).gls_pannes_sans_alerte;
+  await cmd('#P17', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P17'); await livreGls('#P17');
+  await maj('#P17', "gls_livraison_etat = 'en_transit', statut = 'en-route'"); await livreGls('#P17'); await finPanne('#P17');
+  B = await jour();
+  test('deux pannes identiques alerte encore ouverte : redatée, aucune panne comptée « sans alerte »',
+    (await alerteOuverte('#P17')) && B.gls_pannes_sans_alerte === s0, { s0, p: B.gls_pannes_sans_alerte });
+  await voir('#P17');
   // aucune exception par préfixe : une alerte ouverte sur une commande « #TEST… » rend aussi le bénéfice partiel
   await q(P, "insert into public.drop_alertes (type, cle, message) values ('a_regulariser', 'gls_suivi:#TEST-REEL', 'essai')");
   test('alerte sur un identifiant commençant par #TEST : comptée, bénéfice PARTIEL', (await jour()).benefice_partiel === true && (await jour()).gls_alertes_ouvertes >= 1);
