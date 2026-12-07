@@ -929,3 +929,15 @@ test('v2.22 (revue Codex PR 26 sur fd751b8) : composant introuvable signalé et 
   assert.equal(catN.get('p').non_vendable, true);
   assert.match(lignesCommande([{ produitId: 'p', produit: 'Matelas Fictif P', qte: 1 }], catN).erreur || '', /pas encore vendable/);
 });
+
+test('audit 07/12, lire_stock : « 140x190 » trouve « 140×190 » et « 140X190 » ; mots dans n’importe quel ordre ; taille différente écartée', async () => {
+  const { produitCherche } = await import('../functions/_shared/jarvis-action-logique.ts');
+  const p = (nom, id = 'pr1') => ({ id, nom });
+  for (const nom of ['Matelas 140x190 Mémoire', 'Matelas DODOCONFORT 140×190×15', 'PACK matelas 140X190X15', 'Matelas 140 × 190']) for (const q of ['matelas 140x190', 'Matelas 140×190', '140 x 190 matelas']) assert.equal(produitCherche(p(nom), q), true, nom + ' / ' + q);
+  assert.equal(produitCherche(p('Matelas 90×190×15'), 'matelas 140x190'), false);
+  assert.equal(produitCherche(p('Sommier 140×190'), 'matelas 140x190'), false);
+  assert.equal(produitCherche(p('Matelas mémoire de forme'), 'memoire'), true);
+  assert.equal(produitCherche(p('Autre', 'pr11'), 'PR11'), true);
+  assert.equal(produitCherche(p('Autre'), ''), true);
+  assert.equal(produitCherche(p('Autre'), '×'), false, 'aucun mot lisible : rien, jamais tout le catalogue');
+});
