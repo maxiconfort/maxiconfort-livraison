@@ -388,13 +388,22 @@ export function rechercheApprochee<T extends { client?: unknown }>(cherche0: str
   if (tous.length > max) r.plus = true; return r;
 }
 
-/** v2.25 (audit 07/12) — Code postal et ville pour l'aperçu : « 75012 Paris » ou « 75012, Paris » (format de l'appli). Ville lue sur la même
- *  ligne et jusqu'à la virgule seulement ; « France » et « CEDEX » retirés ; un nombre annoncé comme code d'entrée n'est jamais un code postal.
- *  Code postal sans ville lisible : le code seul (l'adresse n'est pas « sans code postal »). Pure. */
+/** v2.25 (audit 07/12) — Code postal et ville pour l'aperçu : « 75012 Paris » ou « 75012, Paris » (format de l'appli). La ville n'est faite
+ *  que de lettres (arrondissement admis pour Paris, Lyon, Marseille) et s'arrête avant tout numéro, mot de voie ou d'accès : jamais le reste
+ *  de l'adresse. Un nombre annoncé par « code », « digicode » ou « interphone » n'est pas un code postal. Sans ville lisible : le code seul. Pure. */
+const ENTREE_AVANT = /\b(?:code|digicode|interphone)(?:[^\S\r\n]+(?:porte|portail|immeuble|b[âa]timent|d['’]entr[ée]e|entr[ée]e))?[^\S\r\n]*(?:[:#.=]|n°)?[^\S\r\n]*$/i;
+const MOT_HORS_VILLE = /(?:^|\s)(?:rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square|r[ée]sidence|b[âa]t|b[âa]timent|escalier|[ée]tage|appartement|appt|apt|porte|portail|code|digicode|interphone|chez|t[ée]l)(?=\s|\.|$)/i;
+function villeSeule(suite: string): string | null {
+  const reste = suite.replace(/\s+cedex(\s+\d+)?\b.*$/i, '').replace(/\s+France\s*$/i, '');
+  const arr = reste.match(/^(?:Paris|Lyon|Marseille)\s+\d{1,2}\s*(?:er|e|ème|eme)(?![\p{L}\d])/iu);
+  let v = arr ? arr[0] : (reste.match(/^[\p{L}'’. -]+/u)?.[0] ?? '').split(/\s-\s/)[0];
+  const mot = v.match(MOT_HORS_VILLE); if (mot) v = v.slice(0, mot.index);
+  return texte(v.replace(/[\s.'’-]+$/, ''), 40).trim() || null;
+}
 function cpVilleApercu(adresse: string): { cp: string | null; ville: string | null } {
-  const entree = (i: number) => /(code|digicode|interphone|porte)\W{0,4}$/i.test(adresse.slice(0, i));
+  const entree = (i: number) => ENTREE_AVANT.test(adresse.slice(0, i));
   const m = [...adresse.matchAll(/\b(\d{5})\b[^\S\r\n]*,?[^\S\r\n]*([^,\d\s][^,\r\n]*)/g)].filter((x) => !entree(x.index!) && !/^france$/i.test(x[2].trim())).pop();
-  if (m) return { cp: m[1], ville: texte(m[2].replace(/\s+France$/i, '').replace(/\s+cedex(\s+\d+)?$/i, ''), 40).trim() || null };
+  if (m) return { cp: m[1], ville: villeSeule(m[2]) };
   const seul = [...adresse.matchAll(/\b\d{5}\b/g)].filter((x) => !entree(x.index!)).pop();
   return { cp: seul ? seul[0] : null, ville: null };
 }
