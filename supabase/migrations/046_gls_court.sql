@@ -84,8 +84,8 @@ begin
       if f.a_statut is distinct from 'paye' then cout := null; source := 'achat_annule'; return; end if;
       if f.montant_paye_ht is distinct from f.cout_ht then cout := f.montant_paye_ht; source := 'achat_corrige'; return; end if;
     end if;
-    if f.cout_ht is not null then cout := f.cout_ht; source := f.source; return; end if;
-    -- 046 : coût figé VIDE (inconnu à la confirmation) : relu ci-dessous à sa source actuelle
+    if f.cout_ht is not null or f.source is distinct from 'inconnu' then cout := f.cout_ht; source := f.source; return; end if;
+    -- 046 : coût figé VIDE de source « inconnu » seulement : relu ci-dessous à sa source actuelle
   end if;
   select * into v from interne.l041_cout_piece(p_piece); cout := v.cout; source := v.source;
 end $$;
@@ -149,7 +149,12 @@ begin
         update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
          where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is not null;
       end if;
-    exception when others then raise warning '046 : alerte « livrée à la main » de % impossible', new.id;
+    exception when others then
+      v_err := left(sqlerrm, 200);
+      begin
+        perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', 'livrée à la main : ' || v_err));
+      exception when others then raise warning '046 : « livrée à la main » de % non signalée (%)', new.id, v_err;
+      end;
     end;
   end if;
   begin
@@ -219,12 +224,21 @@ begin
   select count(*) into p from public.drop_journal j
    where j.action = 'gls_suivi_erreur' and to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date
      and not exists (select 1 from public.drop_alertes a where a.type = 'a_regulariser' and a.cle = 'gls_suivi:' || j.cmd_id
-                       and (a.vue_at is null or a.vue_at >= j.cree_at));
+                       and a.cree_at >= j.cree_at);   -- alerte (ré)écrite APRÈS la panne : seule preuve qu'elle l'a signalée
   return (r || jsonb_build_object('gls_alertes_ouvertes', n, 'gls_pannes_sans_alerte', p,
                                   'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0 or p > 0))::json;
 end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction 045
+
+-- 2 d. commandes GLS DÉJÀ « livrées » sans suivi depuis le départ du 01/12 (avant, ancienne période archivée) : alerte, une fois
+insert into public.drop_alertes (type, cle, cmd_id, message)
+select 'a_regulariser', 'gls_suivi:' || c.id, c.id, 'À vérifier : ' || c.id || ' marquée livrée sans confirmation du suivi GLS — vente NON comptée dans le bénéfice'
+  from public.commandes c
+ where upper(btrim(coalesce(c.transporteur, ''))) = 'GLS' and c.statut = 'livré' and coalesce(c.gls_livraison_etat, '') <> 'livre'
+   and coalesce(c.updated_at, c.created_at) >= timestamptz '2026-12-01 00:00 Europe/Paris'
+   and not exists (select 1 from public.gls_benefice_evenements e where e.cmd_id = c.id and e.nature = 'livre')
+on conflict (type, cle) do nothing;
 
 -- Auto-contrôle (rien n'est écrit)
 do $$

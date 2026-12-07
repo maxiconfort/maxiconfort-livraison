@@ -173,9 +173,10 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('046 courte : ' + lignes046 + ' lignes de SQL hors commentaires (< 200)', lignes046 < 200);
   B = await jour();
   const memes = ['benefice', 'charges_ht', 'livraisons', 'commandes_comptees', 'commandes_incompletes', 'ventes_ht_comptees', 'couts_ht_comptes'].every((k) => JSON.stringify(B[k]) === JSON.stringify(B045[k]));
-  test('bénéfice du jour : mêmes montants que la 045 (rien recalculé), aucune alerte ouverte (celle de #P1 fermée par la 045, celle de #P2 restée vue)', memes && B.benefice_partiel === B045.benefice_partiel && B.gls_alertes_ouvertes === 0, { b: B.benefice, n: B.gls_alertes_ouvertes });
+  test('bénéfice du jour : mêmes montants que la 045 (rien recalculé), seule alerte ouverte : #N9, « livrée » à la main repérée à l’application', memes && B.gls_alertes_ouvertes === 1 && (await alerteOuverte('#N9')) && B.benefice_partiel === true, { b: B.benefice, n: B.gls_alertes_ouvertes });
   test('bénéfice du jour : toujours réservé à l\'administrateur ; fonction 045 déplacée inaccessible directement',
     (await rpc('livreur', 'public.liv_benefice_jour($1)', [AUJ])).erreur === 'admin_requis' && (await echec('admin', 'select interne.l045_benefice_jour($1)', [AUJ])) !== null);
+  await voir('#N9');
   // N1 corrigé : la livraison inscrite sous la 045 se régularise maintenant
   await regul();
   n1 = (await ev('#N1'))[0];
@@ -285,7 +286,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await cmd('#P11', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P11'); await livreGls('#P11'); await finPanne('#P11');
   B = await jour();
   test('panne de l\'événement ET de l\'alerte : aucune alerte, mais bénéfice du jour PARTIEL grâce au journal',
-    sain.gls_alertes_ouvertes === 0 && sain.gls_pannes_sans_alerte === 0 && !(await alerteOuverte('#P11')) && B.gls_pannes_sans_alerte === 1 && B.benefice_partiel === true,
+    sain.gls_alertes_ouvertes === 0 && !(await alerteOuverte('#P11')) && B.gls_pannes_sans_alerte === sain.gls_pannes_sans_alerte + 1 && B.benefice_partiel === true,
     { sain: sain.gls_pannes_sans_alerte, p: B.gls_pannes_sans_alerte });
   await contexte(P); await db.exec('drop trigger test_panne_alerte on public.drop_alertes'); await db.exec('reset role');
   // « livré » à la main sans suivi : signalé ; livraison confirmée par le suivi : aucune alerte
@@ -295,6 +296,32 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await voir('#P12');
   await cmd('#P13', [{ produitId: 'pa', qte: 1 }], 120); await maj('#P13', "gls_livraison_etat = 'livre', statut = 'livré'");
   test('livraison confirmée par le suivi (les deux écrits ensemble) : comptée, aucune alerte', !(await alerteOuverte('#P13')) && (await ev('#P13')).length === 1);
+  // ancienne alerte, nouvelle panne dont l'alerte échoue, puis ancienne alerte marquée vue APRÈS : la panne reste signalée
+  await q(P, "insert into public.drop_alertes (type, cle, message, cree_at) values ('a_regulariser', 'gls_suivi:#P14', 'ancienne', now() - interval '1 minute')");
+  await contexte(P); await db.exec(`create function public.test_panne_alerte2() returns trigger language plpgsql as $$ begin
+    if new.cle in ('gls_suivi:#P14', 'gls_suivi:#P15') then raise exception 'alerte en panne'; end if; return new; end $$;
+    create trigger test_panne_alerte2 before insert or update of message on public.drop_alertes for each row execute function public.test_panne_alerte2();`); await db.exec('reset role');
+  const p0 = (await jour()).gls_pannes_sans_alerte;
+  await cmd('#P14', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P14'); await livreGls('#P14'); await finPanne('#P14');
+  await voir('#P14');
+  B = await jour();
+  test('ancienne alerte vue APRÈS une panne qu\'elle ne signalait pas : jour toujours PARTIEL', B.gls_pannes_sans_alerte === p0 + 1 && B.benefice_partiel === true, { p0, p: B.gls_pannes_sans_alerte });
+  await cmd('#P15', [{ produitId: 'pa', qte: 1 }], 120); await maj('#P15', "statut = 'livré'");
+  B = await jour();
+  test('« livré » à la main dont l\'alerte échoue : tracé au journal, jour PARTIEL, mise à jour non bloquée', !(await alerteOuverte('#P15')) && B.gls_pannes_sans_alerte === p0 + 2 && B.benefice_partiel === true, { p: B.gls_pannes_sans_alerte });
+  await contexte(P); await db.exec('drop trigger test_panne_alerte2 on public.drop_alertes'); await db.exec('reset role');
+  // coût figé vide d'une AUTRE source que « inconnu » : jamais relu
+  const vide = await un(P, "select q.id from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle where q.cmd_id = '#N10' limit 1");
+  const avantSrc = await un(P, 'select cout_ht, source from public.pieces_couts where piece_id = $1', [vide.id]);
+  const lu = async () => un(P, 'select * from interne.l045_cout_piece($1)', [vide.id]);
+  await contexte(P); await db.exec('alter table public.pieces_couts disable trigger user'); await db.exec('reset role');
+  await q(P, "update public.pieces_couts set cout_ht = null, source = 'achat' where piece_id = $1", [vide.id]);
+  const lA = await lu();
+  await q(P, "update public.pieces_couts set source = 'inconnu' where piece_id = $1", [vide.id]);
+  const lI = await lu();
+  await q(P, 'update public.pieces_couts set cout_ht = $2, source = $3 where piece_id = $1', [vide.id, avantSrc.cout_ht, avantSrc.source]);
+  await contexte(P); await db.exec('alter table public.pieces_couts enable trigger user'); await db.exec('reset role');
+  test('coût vide d\'un achat : reste inconnu (non relu) ; de source « inconnu » : relu à la source actuelle', lA.cout === null && lA.source === 'achat' && lI.cout !== null, { lA, lI });
   // aucune exception par préfixe : une alerte ouverte sur une commande « #TEST… » rend aussi le bénéfice partiel
   await q(P, "insert into public.drop_alertes (type, cle, message) values ('a_regulariser', 'gls_suivi:#TEST-REEL', 'essai')");
   test('alerte sur un identifiant commençant par #TEST : comptée, bénéfice PARTIEL', (await jour()).benefice_partiel === true && (await jour()).gls_alertes_ouvertes >= 1);
@@ -306,6 +333,18 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   for (const id of ['#P2', '#P4', '#P5', '#P6', '#P7']) await voir(id);
   B = await jour();
   test('alertes vues par l\'administrateur : gls_alertes_ouvertes = 0', B.gls_alertes_ouvertes === 0, B.gls_alertes_ouvertes);
+
+  // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
+  await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");
+  await cmd('#R2', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R2', "statut = 'livré'");
+  await q(P, "delete from public.drop_alertes where cle in ('gls_suivi:#R1', 'gls_suivi:#R2')");
+  await q(P, "update public.commandes set updated_at = '2026-12-02' where id = '#R1'");
+  await q(P, "update public.commandes set updated_at = '2026-11-15', created_at = '2026-11-15' where id = '#R2'");
+  err = null; await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  test('application : « livrée » sans suivi depuis le 01/12 repérée, ancienne période non signalée', err === null && (await alerteOuverte('#R1')) && !(await alerteOuverte('#R2')), err);
+  await voir('#R1');
+  await contexte(P); await db.exec(lireMigration('046_gls_court.sql')); await db.exec('reset role');
+  test('réapplication : une alerte déjà vue n\'est pas rouverte', !(await alerteOuverte('#R1')));
 
   console.log('\nC. RETOUR ARRIÈRE de la 046 (texte de son en-tête, blocs de la 045 rejoués tels quels), puis réapplication');
   const m45 = lireMigration('045_encaissements_gls.sql').split('\r').join(''), m46 = lireMigration('046_gls_court.sql').split('\r').join('');
