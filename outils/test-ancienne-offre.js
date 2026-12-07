@@ -190,5 +190,20 @@ let ok = 0, ko = 0; const test = (nom, cond, det) => { if (cond) { ok++; console
   const versionCache = (fs.readFileSync(path.join(__dirname, '..', 'service-worker.js'), 'utf8').match(/maxiconfort-v(\d+)-(\d+)-(\d+)/) || []).slice(1).map(Number);
   test('la version du cache de l\'application est au moins 7.5.118', versionCache.length === 3 && (versionCache[0] > 7 || (versionCache[0] === 7 && (versionCache[1] > 5 || (versionCache[1] === 5 && versionCache[2] >= 118)))), versionCache.join('.'));
 
+  console.log('\n7. FICHE MASQUÉE (actif = false dans la base), v7.5.214');
+  { const M = nouveauBac(); const b = M.bac; vm.runInContext(extraireFonction('async function sbMarquerMasques()'), b);
+    b.produits.push({ id: 'pr01', nom: 'Canapé fictif', cat: 'Canapé', prix: 349, stock: 5, seuil: 2 });
+    b.fetch = async url => ({ ok: true, json: async () => url.includes('actif=eq.false') ? [{ id: 'pr01' }, { id: 'pr-inconnu' }] : [{ id: PACK15, nom: 'PACK LIT COFFRE BLANC 140/190/15', prix: 349, stock: 0, actif: true }] });
+    await b.sbLoadProduits(); const can = b.produits.find(p => p.id === 'pr01');
+    test('fiche masquée déjà en mémoire (liste de départ ou copie) : marquée inactive', can.actif === false && b.aoEst(can) === true);
+    test('elle n\'est plus proposée pour une nouvelle commande', !b.buildProduitOptions().includes('value="pr01"'));
+    test('elle reste en mémoire : commande déjà prise reconnue', b.aoCommande({ lignes: [{ produitId: 'pr01' }] }, b.produits) === true);
+    test('une fiche masquée inconnue de l\'appareil n\'est pas ajoutée', !b.produits.some(p => p.id === 'pr-inconnu'));
+    test('la copie de l\'appareil garde le marquage (démarrage hors ligne)', JSON.parse(M.memoire.mx_produits_custom || '[]').some(p => p.id === 'pr01' && p.actif === false));
+    b.fetch = async () => ({ ok: false, json: async () => [{ id: 'pr-mat' }] }); await b.sbMarquerMasques();
+    test('lecture des fiches masquées impossible : rien ne change', b.produits.find(p => p.id === 'pr-mat').actif !== false && can.actif === false);
+    test('écran Stock : liste, compteurs, alertes et valeur sans les fiches masquées', ['const visibles = produits.filter(p => p.actif !== false)', 'const list = visibles.filter', 'const total    = visibles.length', 'const physiques  = visibles.filter', 'const alertList = visibles.filter', 'const valTotale = visibles.reduce'].every(s => html.includes(s)));
+    test('liste des produits illisible au démarrage : aucune écriture', html.includes('if (!resp0.ok) { await sbLoadProduits(); return; }')); }
+
   console.log(`\nRÉSULTAT : ${ok} tests réussis, ${ko} échec(s)`); process.exitCode = ko ? 1 : 0;
 })().catch(e => { console.error('ERREUR :', e.stack || e.message); process.exit(1); });

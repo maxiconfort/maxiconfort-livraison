@@ -4671,7 +4671,8 @@ function annDemanderMotif(cmd, suite) {
 // prix d'origine quand on l'ouvre et qu'on la réenregistre. L'application n'envoie jamais ce marqueur à la base : aucun
 // appareil, même avec un ancien catalogue en mémoire, ne peut donc remettre l'offre en vente.
 var AO_LIBELLE = 'ANCIENNE OFFRE — NE PLUS UTILISER';
-function aoEst(p) { return !!(p && p.ancienneOffre === true); }
+// v7.5.214 : une fiche MASQUÉE (actif = false dans la base) suit la même règle qu'une ancienne offre.
+function aoEst(p) { return !!(p && (p.ancienneOffre === true || p.actif === false)); }
 function aoDepuisBase(r) { return !!(r && r.ancienne_offre === true); }
 function aoSelectionnables(liste) { return (liste || []).filter(function(p) { return !aoEst(p); }); }
 function aoCommande(cmd, liste) {
@@ -18773,19 +18774,20 @@ function stkRender() {
   try { produitsRefusesAfficher(); } catch(e) {} // v7.5.192 : bouton « Relancer » des fiches refusées
   const q    = (document.getElementById('stk-search')?.value || '').toLowerCase();
   const cat  = document.getElementById('stk-cat-filter')?.value || '';
-  const list = produits.filter(p =>
+  const visibles = produits.filter(p => p.actif !== false); // v7.5.214 : fiches masquées hors de l'écran Stock
+  const list = visibles.filter(p =>
     (!q   || p.nom.toLowerCase().includes(q) || p.cat.toLowerCase().includes(q)) &&
     (!cat || p.cat === cat)
   );
 
   // KPIs
-  const total    = produits.length;
+  const total    = visibles.length;
   // v7.5.80 : les ALERTES/KPI ne portent que sur les produits PHYSIQUES (matelas, sommiers,
   // lits, articles seuls). Un ENSEMBLE est virtuel (= ses composants) -> l'alerter EN PLUS
   // ferait double emploi avec ses composants et noierait la liste ("alertes partout"). La
   // vraie dispo de chaque ensemble reste affichée dans le tableau (getStockDispo).
   const estVirtuel = p => p.composants && Array.isArray(p.composants) && p.composants.length > 0;
-  const physiques  = produits.filter(p => !estVirtuel(p));
+  const physiques  = visibles.filter(p => !estVirtuel(p));
   const dispo    = physiques.filter(p => p.stock > p.seuil).length;
   const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil).length;
   const ruptures = physiques.filter(p => p.stock === 0).length;
@@ -18798,7 +18800,7 @@ function stkRender() {
   var _gstk_kpi_rupture=document.getElementById('stk-kpi-rupture'); if(_gstk_kpi_rupture) _gstk_kpi_rupture.textContent=ruptures;
 
   // Alertes visuelles
-  const alertList = produits.filter(p => !estVirtuel(p) && p.stock <= p.seuil);
+  const alertList = visibles.filter(p => !estVirtuel(p) && p.stock <= p.seuil);
   document.getElementById('stk-alertes-wrap').innerHTML = alertList.length
     ? alertList.map(p => {
         const effA = p.stock;
@@ -18894,7 +18896,7 @@ function stkRender() {
 
   // Valeur totale — exclut les Services et les Ensembles avec composants
   // (les composants sont deja comptes dans leur ligne propre, ne pas double-compter)
-  const valTotale = produits.reduce((s, p) => {
+  const valTotale = visibles.reduce((s, p) => {
     if (p.cat === 'Service') return s;
     if (p.composants && Array.isArray(p.composants) && p.composants.length > 0) return s;
     return s + p.stock * p.prix;
@@ -20827,6 +20829,24 @@ async function sbDeleteProduit(id) {
   } catch(e) { console.warn('sbDeleteProduit:', e.message); }
 }
 
+// v7.5.214 : la liste de départ écrite dans l'appli et la copie gardée sur l'appareil contiennent encore des fiches masquées
+// depuis dans la base. Elles sont marquées actif = false (jamais retirées : les commandes déjà prises les retrouvent).
+// En cas d'échec de lecture, rien ne change.
+async function sbMarquerMasques() {
+  try {
+    var r = await fetch(SUPABASE_URL + '/rest/v1/produits?actif=eq.false&select=id', {
+      headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY }
+    });
+    if (!r.ok) return;
+    var masques = await r.json();
+    if (!Array.isArray(masques)) return;
+    masques.forEach(function(m) {
+      var p = produits.find(function(x){ return m && x.id === m.id; });
+      if (p) p.actif = false;
+    });
+  } catch(e) { console.warn('sbMarquerMasques:', e.message); }
+}
+
 async function sbLoadProduits() {
   try {
     var resp = await fetch(SUPABASE_URL + '/rest/v1/produits?actif=eq.true&select=*', {
@@ -20838,6 +20858,7 @@ async function sbLoadProduits() {
     if (!resp.ok) { console.warn('sbLoadProduits HTTP', resp.status); return; }
     var res = {data: await resp.json(), error: null};
     if (res.data && res.data.length > 0) {
+      if (typeof sbMarquerMasques === 'function') await sbMarquerMasques();
       res.data.forEach(function(r) {
         var existing = produits.findIndex(function(p){ return p.id === r.id; });
         var mapped = {
@@ -20872,6 +20893,7 @@ async function sbSyncCatalogueInitial() {
       headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY }
     });
     var res = { data: resp0.ok ? await resp0.json() : [], error: null };
+    if (!resp0.ok) { await sbLoadProduits(); return; } // v7.5.214 : liste illisible = aucune écriture (sinon fiches masquées et stocks réécrits)
     var existingIds = (res.data||[]).map(function(r){ return r.id; });
     // Upserter les produits catalogue qui ne sont pas encore dans Supabase
     var toSync = produits.filter(function(p){ return !existingIds.includes(p.id); });
