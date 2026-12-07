@@ -150,7 +150,9 @@ test('bout en bout lire_stock : 60 produits = liste complète ; 61 = 60 lignes, 
       const { http, j } = await appeler({ action: 'lire_stock', produit: 'matelas 140x190' });
       assert.equal(http, 200, JSON.stringify(j));
       assert.equal(j.stock.length, 60, n + ' produits'); assert.equal(j.produits_total, n); assert.equal(j.liste_coupee, coupee);
-      assert.ok(!j.stock.some((l) => l.produit === 'zz'));
+      // chaque ligne porte « nom » ET « produit » (identifiant, posé par estimerStock) : l'exclusion se vérifie sur les deux
+      assert.ok(j.stock.every((l) => /^pr\d{3}$/.test(l.produit) && /140×190/.test(l.nom)));
+      assert.ok(!j.stock.some((l) => l.produit === 'zz' || l.nom === 'Matelas 90×190 Autre'));
     }
   } finally { globalThis.__FAUSSE_BASE = avant; }
 });
