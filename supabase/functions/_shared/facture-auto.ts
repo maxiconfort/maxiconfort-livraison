@@ -201,6 +201,20 @@ export async function libererAvis(sb: any, cles: string[]): Promise<boolean> {
   try { const { data, error } = await sb.rpc('liberer_sms', { p_cles: cles }); return !error && data === cles.length; } catch { return false; }
 }
 
+/** Réservation de la SEULE clé « facture:<commande> » pour l'envoi MANUEL de la facture par JARVIS (revue Codex #36, 8e retour) :
+ *  même clé que le « facture + avis » automatique, donc un seul des deux parcours envoie le lien. 'ok' = réservée ; 'deja' = prise
+ *  (envoyée, en cours ou indéterminée) ; 'absente' = fonction absente AVÉRÉE (047 non appliquée : comportement d'avant) ;
+ *  'erreur' = toute autre erreur (rien ne doit partir). Jamais d'exception. */
+export async function reserverFactureManuelle(sb: any, cmdId: string): Promise<'ok' | 'deja' | 'absente' | 'erreur'> {
+  try {
+    const { data, error } = await sb.rpc('reserver_sms', { p_cles: ['facture:' + String(cmdId)], p_jours: [null] });
+    if (error) return fonctionAbsente(error) ? 'absente' : 'erreur';
+    if (data && data.reserve === true) return 'ok';
+    if (data && data.reserve === false) return 'deja';
+    return 'erreur';
+  } catch { return 'erreur'; }
+}
+
 /** Texte « facture + avis » (deux lignes). Le texte réellement envoyé est mesuré APRÈS sansAccents (traitement du helper OVH) ;
  *  plus de MAX_SMS_AVIS_FACTURE SMS avec le prénom → sans prénom ; toujours trop long → refus (le SMS d'avis part seul). */
 export function texteAvisFacture(client: unknown, lienFacture: string, lienAvis: string): { erreur: string } | { texte: string; sms: number; caracteres: number } {

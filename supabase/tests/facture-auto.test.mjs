@@ -201,3 +201,26 @@ test('lecture ciblée (revue Codex #36, 6e retour) : UN appel, total exact ; tro
   assert.ok(!re('0612345678').test('06123456780'), 'ancré sur la fin');
   assert.equal(LC.motifNumero('0612'), '');
 });
+
+test('filtre des SAV (8e retour) : toute note que indexerSav rattache à la commande est retenue par le motif ILIKE (sur-ensemble)', async () => {
+  const LC = await import('../functions/_shared/lecture-ciblee.ts');
+  const { indexerSav } = await import('../functions/_shared/avis-garde.ts');
+  // ILIKE simulé fidèlement : « \x » = caractère x littéral, « % » = n'importe quoi, « _ » = un caractère, insensible à la casse
+  const BS = String.fromCharCode(92);
+  const litteral = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, (m) => BS + m);
+  const ilike = (motif, texte) => { let re = ''; for (let i = 0; i < motif.length; i++) { const ch = motif[i];
+    if (ch === BS) re += litteral(motif[++i]); else if (ch === '%') re += '[^]*'; else if (ch === '_') re += '[^]'; else re += litteral(ch); }
+    return new RegExp('^' + re + '$', 'i').test(texte); };
+  const formes = (n) => ['cmd origine #' + n, 'CMD ORIGINE # ' + n, 'origine #' + n + '.', '(#' + n + ')', 'voir #' + n + ', puis #999', 'SAV de la commande #' + n + '\nretour', '#\t' + n, 'Cmd #' + n + ' et site #5555'];
+  for (const id of ['#123', '#3301', '#456789', '#sav12', '#SAV12']) {
+    const n = id.slice(1); const motif = LC.motifSavCommande(id);
+    for (const instr of formes(n)) {
+      const lie = indexerSav([{ id: '#SAV900', statut: 'en-route', instr }]).has(id.toUpperCase());
+      if (lie) assert.ok(ilike(motif, instr), id + ' / ' + JSON.stringify(instr) + ' : rattachée par indexerSav mais pas retenue par ' + motif);
+    }
+  }
+  assert.ok(formes('3301').every((f) => indexerSav([{ id: '#SAV900', statut: 'en-route', instr: f }]).has('#3301') || /site #/.test(f)), 'les formes usuelles sont bien rattachées');
+  assert.equal(LC.motifSavCommande(''), '');
+  assert.equal(LC.motifSavCommande('#1_2%3'), '%1' + BS + '_2' + BS + '%3%', 'jokers échappés');
+  assert.ok(ilike(LC.motifSavCommande('#1_2%3'), 'x #1_2%3 y') && !ilike(LC.motifSavCommande('#1_2%3'), 'x #1a2b3 y'), 'jokers pris littéralement');
+});

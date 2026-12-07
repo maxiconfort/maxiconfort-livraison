@@ -603,3 +603,56 @@ test('FACTURE réservée par un autre parcours (clé facture:<commande>) : le «
   const r2 = await appelDirect({ cmdId: '#3234', type: 'avis', avecFacture: true });
   assert.equal(r2.reason, 'reservation_avis_impossible'); assert.equal(envoisOvh.length, 0);
 });
+
+// ───── revue Codex #36, 8e retour : clé « facture:<commande> » partagée avec l'envoi MANUEL de JARVIS ─────
+const { actionFactureSms } = await import('../functions/_shared/jarvis-facture-sms.ts');
+const FA = await import('../functions/_shared/facture-auto.ts');
+const { createClient: fauxClient } = await import('./outils/faux-supabase.mjs');
+const sbJ = fauxClient();
+let envoisJarvis = []; let JARVIS_SMS = 'ok';
+const depsJarvis = () => {
+  const usages = new Set();
+  return { cle: 'cle-fictive-de-test', rep: (code, o) => ({ code, o }),
+    consommer: async (etat) => { if (usages.has(etat)) return 'deja'; usages.add(etat); return 'ok'; },
+    reserverFacture: (id) => FA.reserverFactureManuelle(sbJ, id), libererFacture: (id) => FA.libererAvis(sbJ, ['facture:' + id]),
+    interne: async (nom, corps) => { await new Promise((r) => setTimeout(r, 1)); envoisJarvis.push(corps.message);
+      return JARVIS_SMS === 'refus' ? { http: 502, j: { success: false } } : { http: 200, j: { success: true } }; } };
+};
+const jarvisFacture = async (id) => {
+  const c = ligne(id); const d = depsJarvis(); const base = { ok: true };
+  const ap = await actionFactureSms(c, false, base, d);
+  return actionFactureSms(ligne(id), true, base, d, ap.o.autorisation);
+};
+const liensEnvoyes = (id) => [...envoisOvh.map((e) => e.message), ...envoisJarvis].filter((m) => String(m).includes(LIEN(Number(id.replace(/\D/g, ''))))).length;
+
+test('FACTURE : envoi automatique et envoi manuel JARVIS simultanés → le lien part UNE seule fois (clé facture:<commande> partagée)', async () => {
+  for (const ordre of [['auto', 'jarvis'], ['jarvis', 'auto']]) {
+    preparer('actif', [cmd('#3301')]); envoisJarvis = []; JARVIS_SMS = 'ok';
+    const appels = { auto: () => appelDirect({ cmdId: '#3301', type: 'avis', avecFacture: true }), jarvis: () => jarvisFacture('#3301') };
+    const rs = await Promise.all(ordre.map((k) => appels[k]()));
+    assert.equal(liensEnvoyes('#3301'), 1, ordre + ' : ' + JSON.stringify(rs));
+  }
+  // JARVIS d'abord : l'automatique ne renvoie pas la facture
+  preparer('actif', [cmd('#3302')]); envoisJarvis = [];
+  assert.equal((await jarvisFacture('#3302')).code, 200);
+  const r = await appelDirect({ cmdId: '#3302', type: 'avis', avecFacture: true });
+  assert.equal(r.reason, 'facture_deja_reserve'); assert.equal(liensEnvoyes('#3302'), 1);
+  // automatique d'abord : JARVIS refuse (409), rien ne part
+  preparer('actif', [cmd('#3303')]); envoisJarvis = [];
+  assert.equal((await appelDirect({ cmdId: '#3303', type: 'avis', avecFacture: true })).sent, true);
+  const j = await jarvisFacture('#3303');
+  assert.equal(j.code, 409); assert.match(j.o.erreur, /déjà envoyée ou en cours/); assert.equal(envoisJarvis.length, 0);
+});
+
+test('FACTURE manuelle JARVIS : refus certain = clé libérée ; migration absente = comme avant ; réservation en panne = 503 sans envoi', async () => {
+  preparer('actif', [cmd('#3311')]); envoisJarvis = []; JARVIS_SMS = 'refus';
+  assert.equal((await jarvisFacture('#3311')).code, 502);
+  assert.deepEqual(cles(), [], 'refus certain : clé facture libérée');
+  JARVIS_SMS = 'ok';
+  assert.equal((await appelDirect({ cmdId: '#3311', type: 'avis', avecFacture: true })).facture, true, 'la facture part ensuite par le parcours automatique');
+  preparer('eteint', [cmd('#3312')]); envoisJarvis = []; delete globalThis.__FAUSSE_BASE.sms_reservation;
+  assert.equal((await jarvisFacture('#3312')).code, 200, '047 non appliquée : comportement d’avant'); assert.equal(envoisJarvis.length, 1);
+  preparer('eteint', [cmd('#3313')]); envoisJarvis = []; globalThis.__PANNES = ['rpc:reserver_sms'];
+  const r = await jarvisFacture('#3313');
+  assert.equal(r.code, 503); assert.equal(envoisJarvis.length, 0);
+});

@@ -24,12 +24,22 @@ export async function lireEnUneFois(q: any, limite = LIMITE_CIBLEE): Promise<{ l
   } catch (e) { return { erreur: String((e as Error)?.message || e).slice(0, 160) }; }
 }
 
-/** SAV non annulés qui peuvent citer CETTE commande (note contenant son numéro), indexés « commande → SAV liés » (correspondance
- *  exacte faite par indexerSav). Une seule lecture. */
+/** Motif ILIKE des notes de SAV qui PEUVENT citer cette commande (revue Codex #36, 8e retour). indexerSav ne rattache un SAV à la
+ *  commande « #X » que si commandesCitees trouve « #<espace facultatif>X » dans sa note (X comparé sans tenir compte de la casse) :
+ *  toute note rattachée CONTIENT donc X, sans le « # ». Le motif « %X% » (insensible à la casse, jokers échappés) est un SUR-ENSEMBLE
+ *  exact de ces notes, quelle que soit la forme (« #1234 », « # 1234 », « CMD ORIGINE #1234. ») ; indexerSav refait ensuite la
+ *  correspondance exacte. Identifiant vide : '' (aucun filtre). Pur. */
+export function motifSavCommande(cmdId: unknown): string {
+  const x = String(cmdId ?? '').trim().replace(/^#\s*/, '');
+  return x ? '%' + x.replace(/[\\%_]/g, (m) => '\\' + m) + '%' : '';
+}
+
+/** SAV non annulés qui peuvent citer CETTE commande (motifSavCommande), indexés « commande → SAV liés » (correspondance exacte faite
+ *  par indexerSav, la même fonction que partout ailleurs). Une seule lecture. */
 export async function savDeCommande(sb: any, cmdId: string): Promise<{ idx: Map<string, SavInfo[]> } | { erreur: string }> {
-  const num = (String(cmdId || '').match(/\d{3,9}/) || [])[0] || '';
+  const motif = motifSavCommande(cmdId);
   let q = sb.from('commandes').select('id,statut,instr,date_livraison,updated_at', { count: 'exact' }).ilike('id', '%sav%').neq('statut', 'annulé');
-  if (num) q = q.ilike('instr', '%' + num + '%');
+  if (motif) q = q.ilike('instr', motif);
   const r = await lireEnUneFois(q);
   return 'erreur' in r ? r : { idx: indexerSav(r.lignes) };
 }
