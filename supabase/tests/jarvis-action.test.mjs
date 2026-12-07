@@ -1051,3 +1051,16 @@ test('v2.25 revue #39 : code d’accès à la ligne suivante jamais rendu ; un n
   assert.deepEqual(lu('94240 L’Haÿ les Roses'), ['94240', 'L’Haÿ les Roses']);
   assert.deepEqual(lu('93200 Saint Denis'), ['93200', 'Saint Denis']);
 });
+
+test('v2.25 revue #39 (10e retour) : quel que soit le libellé d’accès, le code n’est jamais rendu ; les voies « Porte » et « Code » restent lues', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  const libelles = ['code pour entrer dans le bâtiment : ', 'interphone bâtiment A : ', 'porte A : ', 'interphone M. Fictif, porte B ', 'code bât 2 : ', 'portail de derrière puis cour ', 'le digicode du hall est le ', 'code :\n', 'interphone\r\n'];
+  for (const l of libelles) {
+    assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, ' + l + '45678 gauche'), ['94140', 'Alfortville'], l);
+    assert.ok(!JSON.stringify(lu('1 rue Fictive, ' + l + '45678 gauche')).includes('45678'), l);
+  }
+  assert.deepEqual(lu('1 avenue de la Porte de Choisy 75013 Paris'), ['75013', 'Paris']);
+  assert.deepEqual(lu('1 rue du Code 75012 Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('1 rue Fictive code A12 94140 Alfortville'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('Code postal : 94140 Alfortville'), ['94140', 'Alfortville']);
+});

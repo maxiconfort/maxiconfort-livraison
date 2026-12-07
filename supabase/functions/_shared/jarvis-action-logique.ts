@@ -392,8 +392,23 @@ export function rechercheApprochee<T extends { client?: unknown }>(cherche0: str
  *  que de lettres (arrondissement admis pour Paris, Lyon, Marseille) et s'arrête avant tout numéro, mot de voie ou d'accès : jamais le reste
  *  de l'adresse. Un nombre annoncé par « code », « digicode », « interphone », « porte » ou « portail » n'est pas un code postal (sauf nom de
  *  voie : « rue de la Porte »). Une commune qui porte un mot de voie (« Rue », « Porte-de-Savoie ») reste lue. Sans ville lisible : le code seul. Pure. */
-// « code » et « digicode » : jusqu'à quatre mots entre le libellé et le nombre (« code d'entrée principale : ») ; ni « code postal » ni un nom de voie (« rue du Code »).
-const ENTREE_AVANT = /(?:(?<!\b(?:rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|du|de|des)[^\S\r\n]+)\b(?:code|digicode)(?![^\S\r\n]*postal)(?:[^\S\r\n]+[\p{L}'’-]+){0,4}|\binterphone(?:[^\S\r\n]+(?:(?:d['’]|de[^\S\r\n]+(?:la[^\S\r\n]+|l['’])?|du[^\S\r\n]+)[^\S\r\n]*)?(?:porte|portail|immeuble|b[âa]timent|entr[ée]e|acc[èe]s))*|(?<!\b(?:de|la|des|les|rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place)[^\S\r\n]+)(?<![-\w])(?:porte|portail)(?:[^\S\r\n]+d['’](?:entr[ée]e|acc[èe]s))?)\s*(?:[:#.=]|n°)?\s*$/iu; // « digicode : » puis le nombre à la ligne suivante compris
+// Un nombre de 5 chiffres n'est PAS un code postal si un mot d'accès le précède dans le même morceau d'adresse (entre virgules, points-virgules ou lignes),
+// sauf si le code a déjà été donné entre les deux (« code A12 94140 Alfortville »). Plus de liste de tournures : en cas de doute, le nombre est caché.
+const ACCES = /(?<!\p{L})(?:code|digicode|interphone|porte|portail)(?!\p{L})/giu;
+const DANS_UNE_VOIE = /(?<!\p{L})(?:rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square)\.?\s+(?:(?:de|du|des|la|le|les)\s+|[dl]['’])*$/iu;
+const CODE_DEJA_DONNE = /(?<![\p{L}\d])(?=[a-z]*\d[a-z]*\d)[a-z\d]{3,}(?![\p{L}\d])/iu;
+// « digicode : » puis le nombre à la ligne suivante : ce retour à la ligne ne coupe pas le morceau
+const LIGNE_LIEE = /((?:[:#=]|n°|(?<!\p{L})(?:code|digicode|interphone|porte|portail))[^\S\r\n]*)[\r\n]+\s*/giu;
+function nombreDAcces(avant: string): boolean {
+  const morceau = avant.replace(LIGNE_LIEE, '$1 ').split(/[,;\r\n]/).pop()!;
+  for (const m of morceau.matchAll(ACCES)) {
+    const suite = morceau.slice(m.index! + m[0].length);
+    if (DANS_UNE_VOIE.test(morceau.slice(0, m.index)) || (/^code$/i.test(m[0]) && /^\s*postal/i.test(suite))) continue;
+    if (CODE_DEJA_DONNE.test(suite) && !/(?:[:#=]|n°)\s*$/i.test(suite)) continue;
+    return true;
+  }
+  return false;
+}
 const MOTS_VOIE = 'rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square|r[ée]sidence|porte|portail';
 const MOTS_ACCES = 'b[âa]t|b[âa]timent|escalier|[ée]tage|appartement|appt|apt|code|digicode|interphone|chez|t[ée]l|lieu[- ]?dit|hameau|quartier|lotissement|domaine|villa|zone|zac';
 // Là où couper la ville : en tête, un mot suivi d'autre chose (« rue Fictive », jamais « Rue » ou « Apt » seuls) ; ensuite, tout mot de voie ou d'accès.
@@ -429,7 +444,7 @@ function villeSeule(suite: string, cp: string): string | null {
   return communeComposee(ville) ?? (ville && (arr || formeDeCommune(ville)) ? ville : null);
 }
 function cpVilleApercu(adresse: string): { cp: string | null; ville: string | null } {
-  const entree = (i: number) => ENTREE_AVANT.test(adresse.slice(0, i));
+  const entree = (i: number) => nombreDAcces(adresse.slice(0, i));
   const m = [...adresse.matchAll(/\b(\d{5})\b[^\S\r\n]*,?[^\S\r\n]*([^,\d\s][^,\r\n]*)/g)].filter((x) => !entree(x.index!) && !/^france$/i.test(x[2].trim())).pop();
   if (m) return { cp: m[1], ville: villeSeule(m[2], m[1]) };
   const seul = [...adresse.matchAll(/\b\d{5}\b/g)].filter((x) => !entree(x.index!)).pop();
