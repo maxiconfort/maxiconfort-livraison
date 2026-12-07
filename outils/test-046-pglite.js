@@ -233,11 +233,11 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('secours (livraison notée « incomplet » sans valeurs du jour) : « Reprendre » refuse, alerte GARDÉE', (await ev('#P5')).length === 1 && (await ev('#P5'))[0].etat === 'incomplet'
     && rp.erreur === 'cycle_a_verifier' && (await alerteOuverte('#P5')), { rp, e: await ev('#P5') });
   await contexte(P); await db.exec(srcIns); await db.exec('reset role');
-  // panne totale (ni événement ni secours) : la reprise inscrit (règle 045) et ne ferme l'alerte que si c'est certain
+  // panne totale (ni événement ni secours) : la reprise inscrit (règle 045) mais ne ferme jamais l'alerte
   await cmd('#P6', [{ produitId: 'pb', qte: 1 }], 120); await panne('#P6'); await livreGls('#P6'); await finPanne('#P6');
   rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P6']);
-  test('panne totale, une seule panne, ni retour ni litige : livraison inscrite (100 × 0,95 − 20 − 12 = 63), alerte fermée', rp.ok && rp.alerte_gardee === false
-    && (await ev('#P6')).map((x) => x.nature + Number(x.benefice)).join(',') === 'livre63' && !(await alerteOuverte('#P6')), rp);
+  test('panne totale, une seule panne, ni retour ni litige : livraison inscrite (100 × 0,95 − 20 − 12 = 63), alerte GARDÉE', rp.ok && rp.alerte_gardee === true
+    && (await ev('#P6')).map((x) => x.nature + Number(x.benefice)).join(',') === 'livre63' && (await alerteOuverte('#P6')), rp);
   await cmd('#P7', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P7'); await livreGls('#P7'); await maj('#P7', "gls_livraison_etat = 'retour'"); await finPanne('#P7');
   rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P7']);
   test('panne totale puis retour : livraison et retrait inscrits (net 0) mais jour du retrait deviné → alerte GARDÉE', rp.ok && rp.retour === true && rp.alerte_gardee === true
@@ -250,10 +250,24 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('livraison perdue, retour, relivraison réussie : « Reprendre » refuse, alerte GARDÉE, bénéfice PARTIEL', rp.ok === false && rp.erreur === 'cycle_a_verifier'
     && (await alerteOuverte('#P8')) && (await jour()).benefice_partiel === true, { rp, e8p });
   await voir('#P8');
+  // livraison perdue, retour, relivraison perdue AVEC son journal en panne : une seule panne reste journalisée
+  await cmd('#P9', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P9'); await livreGls('#P9'); await finPanne('#P9');
+  await maj('#P9', "gls_livraison_etat = 'retour'");
+  await contexte(P); await db.exec(`create function public.test_panne_journal() returns trigger language plpgsql as $$ begin
+    if new.cmd_id = '#P9' and new.action = 'gls_suivi_erreur' then raise exception 'journal en panne'; end if; return new; end $$;
+    create trigger test_panne_journal before insert on public.drop_journal for each row execute function public.test_panne_journal();`); await db.exec('reset role');
+  await panne('#P9'); await maj('#P9', "gls_livraison_etat = 'en_transit', statut = 'en-route'");
+  let errP9 = null; try { await livreGls('#P9'); } catch (e) { errP9 = e.message; } await finPanne('#P9');
+  const n9 = await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P9'");
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P9']);
+  test('panne de la livraison ET du journal : alerte qui reste ouverte après « Reprendre », bénéfice PARTIEL', n9 === 1 && errP9 === null && (await alerteOuverte('#P9'))
+    && (await jour()).benefice_partiel === true, { rp, n9, errP9 });
+  await voir('#P9');
+  await contexte(P); await db.exec('drop trigger test_panne_journal on public.drop_journal'); await db.exec('reset role');
   const rL = await rpc('livreur', 'public.liv_gls_reprendre($1)', ['#P7']);
   test('reprise toujours refusée au livreur', rL.erreur === 'admin_requis');
   // l'administrateur a vérifié et marque les alertes vues : plus de signal PARTIEL dû au suivi
-  for (const id of ['#P2', '#P4', '#P5', '#P7']) await voir(id);
+  for (const id of ['#P2', '#P4', '#P5', '#P6', '#P7']) await voir(id);
   B = await jour();
   test('alertes vues par l\'administrateur : gls_alertes_ouvertes = 0', B.gls_alertes_ouvertes === 0, B.gls_alertes_ouvertes);
 

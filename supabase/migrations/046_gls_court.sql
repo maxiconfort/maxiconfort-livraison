@@ -12,8 +12,8 @@
 -- 2. PANNES DU SUIVI GLS (aucun mécanisme de reprise nouveau) : jamais une alerte fermée ni un chiffre faux présenté comme sûr.
 --    a. « Reprendre » (public.liv_gls_reprendre) : livraison DÉJÀ inscrite (secours, ou panne d'un retour, d'une relivraison) :
 --       rien n'est écrit, l'alerte reste ouverte, réponse « cycle_a_verifier » (l'administrateur vérifie, corrige, puis marque
---       l'alerte vue). Livraison absente : inscrite comme en 045, mais l'alerte n'est fermée que si l'UNIQUE panne journalisée
---       est celle-là et que la commande n'a ni retour, ni litige ouvert, ni annulation.
+--       l'alerte vue). Livraison absente : inscrite comme en 045, mais « Reprendre » ne ferme JAMAIS l'alerte : le journal
+--       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue.
 --    b. toute panne journalisée (gls_suivi_erreur) rouvre son alerte, même au message identique (la 041 ne la rouvrait pas).
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
 --       l'écran affiche « Bénéfice PARTIEL ».
@@ -91,7 +91,7 @@ revoke all on function interne.l045_cout_piece(bigint) from public, anon, authen
 -- 2 a. REPRISE : n'écrit que ce que la 045 savait écrire, et ne ferme l'alerte que sur une certitude
 create or replace function public.liv_gls_reprendre(p_cmd text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare c record; v_id bigint; v_ret bigint; v_jour date; v_der record; v_err text; v_retire boolean; v_fermer boolean;
+declare c record; v_id bigint; v_ret bigint; v_jour date; v_der record; v_err text; v_retire boolean;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
@@ -122,14 +122,10 @@ begin
     perform interne.l041_journal('gls_suivi_reprise_echec', p_cmd, null, null, null, jsonb_build_object('erreur', v_err));
     return json_build_object('ok', false, 'erreur', 'reprise_impossible', 'detail', v_err);
   end;
-  -- certitude : une seule panne journalisée (l'inscription de la livraison) et aucun retrait dont le jour serait deviné
-  v_fermer := not v_retire and (select count(*) from public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = p_cmd) = 1;
+  -- l'alerte reste ouverte dans tous les cas : le journal des pannes ne prouve pas que le cycle est complet
   perform interne.l041_journal('gls_suivi_repris', p_cmd, null, null, null,
-    jsonb_build_object('evenement', v_id, 'retour', v_ret, 'jour', v_jour, 'etat', v_der.etat, 'alerte_fermee', v_fermer));
-  if v_fermer then
-    update public.drop_alertes set vue_par = interne.l041_acteur(), vue_at = now() where type = 'a_regulariser' and cle = 'gls_suivi:' || p_cmd and vue_at is null;
-  end if;
-  return json_build_object('ok', true, 'evenement', v_id, 'jour', v_jour, 'etat', v_der.etat, 'retour', v_ret is not null, 'alerte_gardee', not v_fermer);
+    jsonb_build_object('evenement', v_id, 'retour', v_ret, 'jour', v_jour, 'etat', v_der.etat, 'alerte_fermee', false));
+  return json_build_object('ok', true, 'evenement', v_id, 'jour', v_jour, 'etat', v_der.etat, 'retour', v_ret is not null, 'alerte_gardee', true);
 end $$;
 revoke all on function public.liv_gls_reprendre(text) from public, anon, authenticated;
 grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle administrateur vérifié DANS la fonction
