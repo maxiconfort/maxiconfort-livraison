@@ -6597,8 +6597,16 @@ async function dropGlsRegulariser() {
 async function dropGlsReprendre(cmdId) {
   if (!confirm('Reprendre l\'inscription de la livraison GLS ' + cmdId + ' dans le bénéfice ?')) return;
   var r = await dropRpc('liv_gls_reprendre', { p_cmd: cmdId });
-  if (r.httpOk && r.corps && r.corps.ok) toast(r.corps.deja ? '✅ Livraison GLS déjà inscrite' : '✅ Livraison GLS inscrite' + (r.corps.etat === 'incomplet' ? ' (incomplète : bouton « Régulariser »)' : ''), 'ok');
-  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+  if (r.httpOk && r.corps && r.corps.ok) toast(r.corps.deja ? '✅ Suivi GLS déjà en ordre' : '✅ Suivi GLS repris (' + (r.corps.livraisons_creees || 0) + ' livraison(s), ' + (r.corps.retours_crees || 0) + ' retour(s))' + (r.corps.etat === 'incomplet' ? ' — incomplet : bouton « Régulariser »' : ''), 'ok');
+  else {
+    toast('⛔ ' + dropMessageErreur(r.corps) + (r.corps && r.corps.motif ? ' [' + r.corps.motif + ']' : ''), 'err');   // 046 : motif du doute
+    // 046 : cycle incertain → la correction se fait à la main ; ce bouton ne corrige RIEN, il note seulement qu'elle est faite
+    if (r.corps && r.corps.erreur === 'cycle_incertain'
+        && confirm('Suivi GLS de ' + cmdId + ' incertain. Avez-vous DÉJÀ corrigé le bénéfice à la main ? (OK : noter le cycle comme corrigé ; Annuler : laisser l\'alerte ouverte)')) {
+      var rc = await dropRpc('liv_gls_cycle_corrige', { p_cmd: cmdId });
+      toast(rc.httpOk && rc.corps && rc.corps.ok ? '✅ Cycle GLS noté comme corrigé (journalisé)' : '⛔ ' + dropMessageErreur(rc.corps), rc.httpOk && rc.corps && rc.corps.ok ? 'ok' : 'err');
+    }
+  }
   dropBeneficeRelire();
   if (document.getElementById('drop-contenu')) dropPageInit();
 }
@@ -6849,7 +6857,10 @@ var DROP_ERREURS = {
   pas_une_piece_tampon_livree: 'Pièce non concernée (ni stock tampon, ni livrée)', deja_sortie: 'Stock déjà retiré pour cette pièce',
   admin_requis: 'Réservé à l\'administrateur',
   // v7.5.212 (achats automatiques, migration 044)
-  pas_automatique: 'Achat saisi à la main : il se corrige par la fiche de la commande', achat_annule: 'Achat déjà annulé', achat_introuvable: 'Achat introuvable'
+  pas_automatique: 'Achat saisi à la main : il se corrige par la fiche de la commande', achat_annule: 'Achat déjà annulé', achat_introuvable: 'Achat introuvable',
+  // 046 (reprise GLS)
+  cycle_incertain: 'Suivi GLS impossible à reconstituer avec certitude : rien n\'a été inscrit, l\'alerte reste ouverte (correction à faire à la main, puis marquer l\'alerte vue)',
+  livraison_non_confirmee: 'Livraison GLS pas encore confirmée par le suivi : rien à reprendre', reprise_impossible: 'Reprise GLS impossible (erreur de calcul) : réessayer plus tard', pas_gls: 'Commande non expédiée par GLS'
 };
 function dropMessageErreur(corps) { var e = corps && corps.erreur; return DROP_ERREURS[e] || ('Refus de la base' + (e ? ' (' + e + ')' : '')); }
 

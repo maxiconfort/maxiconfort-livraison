@@ -677,12 +677,12 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   console.log('\n16. PR 35 (4e avis) : TOUTES les séquences (livré, retour, relivré, litige ouvert / clos), panne à chaque étape, reprise à tout moment');
   // Étapes : L = suivi « livre », R = suivi « retour », K = litige ouvert, C = litige clos (seules les étapes qui changent l'état).
   // Pannes : ok ; « totale » (aucun événement ne s'écrit, secours compris) ; « principale » (L seulement : le secours s'écrit) ;
-  // « journal » (7e avis : registre ET journal en panne, la trace est perdue ; seule l'alerte s'écrit).
+  // « double » (registre, journal ET alerte en panne : aucune trace écrite ; seul le compteur de la commande la voit).
   // Reprise : soit CERTAINE (registre identique à la référence, alerte fermée), soit « cycle_incertain » (permis seulement après
   // une panne « journal » : rien écrit par la reprise, alerte gardée ouverte) ; jamais une alerte fermée sur un registre faux.
   // Reprise : aucune, ou après l'étape k ; TOUJOURS une reprise finale. Étape i datée J-(20-i) (traces de l'étape reculées).
   // Référence : le registre SANS AUCUNE panne (règle de la 045), calculé ici en JavaScript, comparé nature par nature, jour par jour.
-  const MODES = { L: ['ok', 'totale', 'principale', 'journal'], R: ['ok', 'totale', 'journal'], K: ['ok', 'totale', 'journal'], C: ['ok'] };
+  const MODES = { L: ['ok', 'totale', 'principale', 'double'], R: ['ok', 'totale', 'double'], K: ['ok', 'totale', 'double'], C: ['ok'] };
   const SQL_ETAPE = { L: "gls_livraison_etat = 'livre', statut = 'livré'", R: "gls_livraison_etat = 'retour'", K: "litige_statut = 'ouvert'", C: "litige_statut = 'clos'" };
   const sequences = (n, alphabet) => { const out = []; (function rec(seq, gls, lit) {
     if (seq.length === n) { out.push(seq); return; }
@@ -705,13 +705,17 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const jourEtape = {}; for (let i = 0; i < 6; i++) jourEtape[i] = await jourMoins(20 - i);
   await contexte(P); await db.exec(`create table public.test_panne_q (cmd_id text primary key, mode text);
     create function public.test_panne_q() returns trigger language plpgsql as $$ begin
-      if exists (select 1 from public.test_panne_q p where p.cmd_id = new.cmd_id and (p.mode in ('totale', 'journal') or (p.mode = 'principale' and new.secours is null))) then
+      if exists (select 1 from public.test_panne_q p where p.cmd_id = new.cmd_id and (p.mode in ('totale', 'double') or (p.mode = 'principale' and new.secours is null))) then
         raise exception 'panne simulée (matrice)'; end if; return new; end $$;
     create trigger test_panne_q before insert on public.gls_benefice_evenements for each row execute function public.test_panne_q();
     create function public.test_panne_qj() returns trigger language plpgsql as $$ begin
-      if new.action like 'gls_suivi_%' and exists (select 1 from public.test_panne_q p where p.cmd_id = new.cmd_id and p.mode = 'journal') then
+      if new.action like 'gls_suivi_%' and exists (select 1 from public.test_panne_q p where p.cmd_id = new.cmd_id and p.mode = 'double') then
         raise exception 'journal en panne (matrice)'; end if; return new; end $$;
     create trigger test_panne_qj before insert on public.drop_journal for each row execute function public.test_panne_qj();
+    create function public.test_panne_qa() returns trigger language plpgsql as $$ begin
+      if exists (select 1 from public.test_panne_q p where 'gls_suivi:' || p.cmd_id = new.cle and p.mode = 'double') then
+        raise exception 'alerte en panne (matrice)'; end if; return new; end $$;
+    create trigger test_panne_qa before insert or update on public.drop_alertes for each row execute function public.test_panne_qa();
     alter table public.drop_journal disable trigger drop_journal_fige;`); await db.exec('reset role');
   // commande jamais confirmée livrée (aucune étape L) : la reprise répond « livraison_non_confirmee » (rien à réparer, alerte gardée)
   const repriseOk = (r, prefixe) => (r.ok && !r.jour_inconnu && !r.jour_retour_inconnu) || (r.erreur === 'livraison_non_confirmee' && !prefixe.includes('L'));
@@ -725,14 +729,14 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     const registre = async () => (await jours(id)).map((x) => x.nature + '@' + x.jour).join(',');
     const reference = (k) => modele(seq.slice(0, k + 1)).map((x) => x.n + '@' + jourEtape[x.i]).join(',');
     let incertain = false;
-    // une reprise : CERTAINE (registre = référence, file vide, alerte fermée) ou INCERTAINE (seulement après une panne « journal »,
+    // une reprise : CERTAINE (registre = référence, file vide, alerte fermée) ou INCERTAINE (seulement après une double panne,
     // rien écrit, alerte gardée ouverte). Jamais une alerte fermée sur un registre différent de la référence.
     const reprendre = async (k, quoi) => {
       const avant = await registre(); const pointAvant = (await un(P, 'select interne.l046_point_repris($1) as p', [id])).p;
       const r = await rpc('admin', 'public.liv_gls_reprendre($1)', [id]);
       const apres = await registre();
       const alerte = await un(P, "select count(*) filter (where vue_at is null)::int as ouvertes from public.drop_alertes where cle = 'gls_suivi:' || $1", [id]);
-      const journalAvant = modes.slice(0, k + 1).includes('journal');
+      const journalAvant = modes.slice(0, k + 1).includes('double');
       if (r.ok) {
         if (apres !== reference(k)) pb.push(quoi + ' : alerte fermée sur un registre FAUX ' + apres + ' ≠ ' + reference(k));
         if (alerte.ouvertes !== 0) pb.push(quoi + ' : réussie mais alerte encore ouverte');
@@ -740,7 +744,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
         if (journalAvant) nJournalCertains++;
       } else if (r.erreur === 'cycle_incertain') {
         incertain = true; nIncertains++;
-        if (!journalAvant) pb.push(quoi + ' : incertaine SANS panne « journal » : ' + JSON.stringify(r));
+        if (!journalAvant) pb.push(quoi + ' : incertaine SANS double panne : ' + JSON.stringify(r));
         if (apres !== avant || (await un(P, 'select interne.l046_point_repris($1) as p', [id])).p !== pointAvant) pb.push(quoi + ' : incertaine mais a ÉCRIT');
         if (alerte.ouvertes !== 1) pb.push(quoi + ' : incertaine mais alerte NON ouverte');
       } else if (!(r.erreur === 'livraison_non_confirmee' && !seq.slice(0, k + 1).includes('L'))) pb.push(quoi + ' : ' + JSON.stringify(r));
@@ -764,12 +768,12 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     if (r2.ok && !r2.deja) pb.push('reprise répétée : a encore écrit ' + JSON.stringify(r2));
     if (pb.length) { nKo++; if (echecs.length < 8) echecs.push(seq.join('') + ' [' + modes.join(',') + '] reprise=' + rep + ' → ' + pb.join(' | ')); }
   }
-  await contexte(P); await db.exec('alter table public.drop_journal enable trigger drop_journal_fige; drop trigger test_panne_q on public.gls_benefice_evenements; drop trigger test_panne_qj on public.drop_journal;'); await db.exec('reset role');
-  test('matrice : ' + nCas + ' cas (séquences de 1 à 3 étapes L/R/K/C et de 4 étapes L/R, pannes « totale », « principale », « registre et journal » à chaque étape, '
+  await contexte(P); await db.exec('alter table public.drop_journal enable trigger drop_journal_fige; drop trigger test_panne_q on public.gls_benefice_evenements; drop trigger test_panne_qj on public.drop_journal; drop trigger test_panne_qa on public.drop_alertes;'); await db.exec('reset role');
+  test('matrice : ' + nCas + ' cas (séquences de 1 à 3 étapes L/R/K/C et de 4 étapes L/R, pannes « totale », « principale », « double » (registre + journal + alerte) à chaque étape, '
     + 'reprise à chaque moment) — reprise certaine = registre identique à la référence sans panne (nature ET jour), file vide, alerte fermée ; sinon « cycle_incertain » '
     + '(seulement après une perte de trace) sans aucune écriture, alerte gardée ; « livré » jamais bloqué ; aucune attente sans alerte visible ; reprise répétée sans effet',
     nKo === 0 && nCas > 700 && nIncertains > 0, { nCas, nKo, nIncertains, nJournalCertains, echecs });
-  console.log('       (dont ' + nIncertains + ' reprises « cycle_incertain » après une panne « journal », ' + nJournalCertains + ' reprises certaines malgré une panne « journal » sans effet)');
+  console.log('       (dont ' + nIncertains + ' reprises « cycle_incertain » après une double panne, ' + nJournalCertains + ' reprises certaines malgré une double panne sans effet)');
   // le cas exact du 4e avis : retour en panne, suivi repassé à « livre » AVANT la reprise
   await cmd('#H15', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
   await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H15'");
@@ -953,7 +957,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('règles uniques : ni le déclencheur, ni la reprise, ni la régularisation ne recopient le calcul de vente, l\'état ou le bénéfice',
     !/l041_ht|l045_gls_livre_inserer|round\(v_vht \* \(1 - v_tx/.test((await un(P, "select string_agg(prosrc, ' ') as s from pg_proc where proname in ('l045_gls_suivi', 'liv_gls_reprendre', 'l045_gls_completer', 'l046_appliquer', 'l046_livre_inscrire')")).s));
 
-  console.log('\n19. PR 35 (7e avis) : jamais de conclusion sur un cycle incertain ; prorata depuis les poids ou les nombres, avant tout arrondi');
+  console.log('\n19. PR 35 (7e et 8e avis) : jamais de conclusion sur un cycle incertain ; marque « trace perdue » ; prorata depuis les poids ou les nombres');
   // 1) cas exact de l'avis : retour dont l'écriture ET la trace échouent, puis suivi repassé à « livré » avant la reprise
   await cmd('#Z1', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
   await livrerGls('#Z1');
@@ -961,25 +965,65 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   e = await echec(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#Z1'");
   await sansPanne(); await perteJournal('#Z1', false);
   const ez1 = await livrerGls('#Z1');
-  const az1 = await un(P, "select vue_at, trace_perdue from public.drop_alertes where cle = 'gls_suivi:#Z1'");
+  const az1 = await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#Z1'");
   const rz1 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#Z1']);
   const jz1 = (await jours('#Z1')).map((x) => x.nature).join(',');
-  test('7e avis : retour en panne (registre ET journal) puis suivi repassé à « livré » : alerte ouverte et marquée « trace perdue » ; reprise → « cycle_incertain », rien écrit, alerte GARDÉE',
-    e === null && ez1 === null && az1.vue_at === null && az1.trace_perdue === true && rz1.ok === false && rz1.erreur === 'cycle_incertain' && rz1.motif === 'trace_perdue'
-    && jz1 === 'livre' && (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#Z1'")).vue_at === null, { az1, rz1, jz1 });
+  const cz1 = await un(P, "select c.gls_suivi_n as compteur, (select n from interne.gls_suivi_temoins where cmd_id = '#Z1') as temoins from public.commandes c where c.id = '#Z1'");
+  test('7e avis : retour en panne (registre ET journal) puis suivi repassé à « livré » : transition comptée sans témoin, alerte ouverte ; reprise → « cycle_incertain », rien écrit',
+    e === null && ez1 === null && az1.vue_at === null && Number(cz1.compteur) > Number(cz1.temoins) && rz1.ok === false && rz1.erreur === 'cycle_incertain'
+    && rz1.motif === 'trace_perdue' && jz1 === 'livre' && (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#Z1'")).vue_at === null, { az1, cz1, rz1, jz1 });
   const rz1b = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#Z1']);
   test('reprise répétée sur un cycle incertain : même refus, toujours rien écrit', rz1b.erreur === 'cycle_incertain' && (await jours('#Z1')).length === 1, rz1b);
-  // correction MANUELLE : l'administrateur marque l'alerte vue (écran des alertes) ; une NOUVELLE panne, tracée, rouvre l'alerte
-  // SANS la marque « trace perdue » (elle ne concerne que la panne non tracée)
-  const idz1 = (await un(P, "select id from public.drop_alertes where cle = 'gls_suivi:#Z1'")).id;
-  await rpc('admin', 'public.drop_alerte_vue($1)', [idz1]);
+  // marquer l'alerte vue NE suffit PAS : le doute reste (il faut la correction manuelle explicite)
+  await rpc('admin', 'public.drop_alerte_vue($1)', [(await un(P, "select id from public.drop_alertes where cle = 'gls_suivi:#Z1'")).id]);
+  const rz1v = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#Z1']);
+  test('alerte simplement marquée vue : la reprise reste « cycle_incertain » (rien n\'est conclu sans correction explicite)', rz1v.erreur === 'cycle_incertain', rz1v);
+  // CORRECTION MANUELLE explicite (administrateur, journalisée) ; une NOUVELLE panne, tracée, est ensuite reprise avec certitude
+  const rcl = await rpc('livreur', 'public.liv_gls_cycle_corrige($1)', ['#Z1']);
+  const rco = await rpc('admin', 'public.liv_gls_cycle_corrige($1)', ['#Z1']);
   await panne("new.cmd_id = '#Z1'");
   await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#Z1'");
   await sansPanne();
-  const az1c = await un(P, "select vue_at, trace_perdue from public.drop_alertes where cle = 'gls_suivi:#Z1'");
+  const az1c = await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#Z1'");
   const rz1c = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#Z1']);
-  test('après correction manuelle (alerte vue), nouvelle panne TRACÉE : alerte rouverte sans « trace perdue », reprise certaine',
-    az1c.vue_at === null && az1c.trace_perdue === false && rz1c.ok && rz1c.retours_crees === 1 && (await jours('#Z1')).map((x) => x.nature).join(',') === 'livre,retour', { az1c, rz1c });
+  test('correction manuelle : refusée au livreur ; administrateur → journalisée ; nouvelle panne TRACÉE : alerte rouverte, reprise certaine',
+    rcl.erreur === 'admin_requis' && rco.ok && (await nb("public.drop_journal where action = 'gls_suivi_corrige' and cmd_id = '#Z1'")) === 1
+    && az1c.vue_at === null && rz1c.ok && rz1c.retours_crees === 1 && (await jours('#Z1')).map((x) => x.nature).join(',') === 'livre,retour', { rco, az1c, rz1c });
+  // DOUBLE PANNE (avis sur 2c6b0d1) : registre, journal ET alerte en panne → aucune trace écrite ; la transition SUIVANTE (réussie
+  // en elle-même) détecte l'écart : rien au registre, journal + alerte ; reprise « cycle_incertain »
+  const perteAlerte = async (id, oui) => { await contexte(P); try {
+    if (oui) await db.exec(`create or replace function public.test_perte_alerte() returns trigger language plpgsql as $$ begin
+        if new.cle = 'gls_suivi:${id}' then raise exception 'alerte perdue (simulé)'; end if; return new; end $$;
+      create trigger test_perte_alerte before insert or update on public.drop_alertes for each row execute function public.test_perte_alerte();`);
+    else await db.exec('drop trigger if exists test_perte_alerte on public.drop_alertes');
+  } finally { await db.exec('reset role'); } };
+  await cmd('#Z2', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await livrerGls('#Z2');
+  await panne("new.cmd_id = '#Z2'"); await perteJournal('#Z2', true); await perteAlerte('#Z2', true);
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#Z2'");
+  await sansPanne(); await perteJournal('#Z2', false); await perteAlerte('#Z2', false);
+  const az2a = { alertes: await nb("public.drop_alertes where cle = 'gls_suivi:#Z2'"), journal: await nb("public.drop_journal where cmd_id = '#Z2' and action like 'gls_suivi_%'") };
+  const rz2a = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#Z2']);
+  const ez2 = await livrerGls('#Z2');   // relivraison, sans panne
+  const az2b = await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#Z2'");
+  const rz2b = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#Z2']);
+  test('double panne (registre + journal + alerte) : « livré » passe, AUCUNE trace ; reprise immédiate → « cycle_incertain » (écart du compteur)',
+    e === null && az2a.alertes === 0 && az2a.journal === 0 && rz2a.erreur === 'cycle_incertain' && rz2a.motif === 'trace_perdue', { az2a, rz2a });
+  test('double panne : la transition suivante détecte l\'écart → rien au registre (livraison seule), journal + alerte visible ; reprise « cycle_incertain »',
+    ez2 === null && (await jours('#Z2')).map((x) => x.nature).join(',') === 'livre' && az2b && az2b.vue_at === null
+    && (await nb("public.drop_journal where cmd_id = '#Z2' and action = 'gls_suivi_erreur' and details ->> 'erreur' like '%sans aucune trace%'")) === 1
+    && rz2b.erreur === 'cycle_incertain', { az2b, rz2b });
+  // le compteur n'est jamais fixé par l'appli
+  await q(P, "update public.commandes set gls_suivi_n = 999 where id = '#Z2'");
+  test('compteur de transitions : une écriture de l\'appli ne peut pas le modifier', Number((await un(P, "select gls_suivi_n from public.commandes where id = '#Z2'")).gls_suivi_n) < 999);
+  // entrée d'avant la 046 DÉJÀ reprise par la 045 (gls_suivi_repris plus récent) : n'empêche plus de conclure
+  await cmd('#Z4', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await livrerGls('#Z4');
+  await q(P, "insert into public.drop_journal (action, cmd_id, details) values ('gls_suivi_erreur', '#Z4', '{\"erreur\":\"ancienne\"}'::jsonb), ('gls_suivi_repris', '#Z4', '{\"evenement\":1}'::jsonb)");
+  const rz4 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#Z4']);
+  test('entrée d\'avant la 046 déjà reprise par la 045 : ni en attente, ni « incertaine » ; reprise certaine', rz4.ok === true
+    && (await un(P, "select interne.l046_attente('#Z4') as a")).a === false, rz4);
+
   // 2) PRORATA : parité exacte avec interne.l041_marge (poids inégaux, poids nuls → nombres, tout livré, rien livré, non découpée)
   await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('py1', 'Article fictif y1', 'Accessoire', 37, 50), ('py2', 'Article fictif y2', 'Accessoire', 113, 50), ('py3', 'Article fictif y3', 'Accessoire', 10, 50), ('py4', 'Article fictif y4', 'Accessoire', 10, 50), ('py5', 'Article fictif y5', 'Accessoire', 10, 50), ('py6', 'Article fictif y6', 'Accessoire', 60, 50)");
   const decoupe = async (id, produits, livrees, prix) => {
