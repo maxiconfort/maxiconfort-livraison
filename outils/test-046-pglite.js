@@ -635,7 +635,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const tr13 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H13']);
   const tj13 = await jours('#H13');
   test('2 : secours avec litige déjà ouvert : trace du cycle gardée (journal, retrait attendu) ; retour repris daté J-2, pas aujourd\'hui',
-    e === null && ts13.secours.attendu.includes('retour') && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#H13' and details -> 'applique' ? 'livre' and details -> 'attendu' ? 'retour'")) === 1 && tr13.ok && tr13.retour_cree
+    e === null && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#H13' and details -> 'applique' ? 'livre' and details -> 'attendu' ? 'retour'")) === 1 && tr13.ok && tr13.retour_cree
     && tj13.length === 2 && tj13[0].jour === await jourMoins(2) && tj13[1].jour === await jourMoins(2) && tr13.jour_retour_inconnu === false, { ts13, tr13, tj13 });
   // 3) 1er cycle réparé (alerte VUE), 2e livraison perdue avec le MÊME message : l'alerte est ROUVERTE (3e avis) et visible ;
   //    même si elle est ensuite marquée vue sans reprise, le retour appris à J-1 est noté et daté
@@ -865,6 +865,75 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const v8 = await evl('#V8');
   test('lignes : non figées → lignes actuelles, « reconstitue » (lignes et coûts listés)', recon(v8, 'lignes') && recon(v8, 'couts'), v8);
   // vente HT (conversion en panne) : section 14, test 3 ; jour : sections 16 (file) et 14 (2c, filet signalé)
+
+  console.log('\n18. PR 35 (6e avis) : filet sur le DERNIER événement du cycle ; vente reconnue au prorata identique (normal, secours, reconstruction)');
+  // 1) livraison + retour (colis revenu) inscrits, relivraison en panne totale ET trace perdue (journal en panne) : alerte ouverte
+  const perteJournal = async (id, oui) => { await contexte(P); try {
+    if (oui) await db.exec(`create or replace function public.test_perte_journal() returns trigger language plpgsql as $$ begin
+        if new.cmd_id = '${id}' and new.action = 'gls_suivi_erreur' then raise exception 'journal perdu (simulé)'; end if; return new; end $$;
+      create trigger test_perte_journal before insert on public.drop_journal for each row execute function public.test_perte_journal();`);
+    else await db.exec('drop trigger if exists test_perte_journal on public.drop_journal');
+  } finally { await db.exec('reset role'); } };
+  await cmd('#X1', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await livrerGls('#X1');
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#X1'");
+  await panne("new.cmd_id = '#X1'"); await perteJournal('#X1', true);
+  e = await livrerGls('#X1');
+  await sansPanne(); await perteJournal('#X1', false);
+  const x1a = { trace: await nb("public.drop_journal where cmd_id = '#X1' and action = 'gls_suivi_erreur'"),
+                alerte: (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#X1'")) };
+  const rx1 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#X1']);
+  const jx1 = await jours('#X1');
+  test('filet : livraison + retour inscrits, relivraison SANS trace (journal perdu), alerte quand même ouverte ; reprise → relivraison inscrite, jour inconnu SIGNALÉ, alerte fermée APRÈS',
+    e === null && x1a.trace === 0 && x1a.alerte && x1a.alerte.vue_at === null && rx1.ok && rx1.livraisons_creees === 1 && rx1.jour_inconnu === true
+    && jx1.map((x) => x.nature).join(',') === 'livre,retour,livre' && jx1[2].jour === AUJ
+    && (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#X1'")).vue_at !== null, { x1a, rx1, jx1 });
+  // 2) retrait par LITIGE (colis resté chez le client), suivi toujours « livre » : le filet n'invente pas de relivraison
+  await cmd('#X2', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await livrerGls('#X2');
+  await q(P, "update public.commandes set litige_statut = 'ouvert' where id = '#X2'");
+  await q(P, "update public.commandes set litige_statut = 'clos' where id = '#X2'");
+  const rx2 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#X2']);
+  test('filet : retrait par litige puis litige clos (suivi « livre ») : aucune relivraison inventée', rx2.ok && rx2.deja === true
+    && (await jours('#X2')).map((x) => x.nature).join(',') === 'livre,retour', rx2);
+  // 3) retrait d'origine INCONNUE (événement d'avant ce correctif) + relivraison sans trace : indéterminé, alerte GARDÉE
+  await cmd('#X3', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await livrerGls('#X3');
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#X3'");
+  await q(P, "update public.gls_benefice_evenements set suivi_etat = null where cmd_id = '#X3'");
+  await panne("new.cmd_id = '#X3'"); await perteJournal('#X3', true);
+  await livrerGls('#X3');
+  await sansPanne(); await perteJournal('#X3', false);
+  const rx3 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#X3']);
+  test('filet : retrait d\'origine inconnue : « cycle_indetermine », rien d\'inventé, alerte GARDÉE ouverte', rx3.ok === false && rx3.erreur === 'cycle_indetermine'
+    && (await jours('#X3')).length === 2 && (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#X3'")).vue_at === null, rx3);
+  // 4) LIVRAISON PARTIELLE (2 pièces de même prix, 1 livrée) : même vente reconnue (50 % du HT) par le chemin normal, le secours
+  //    et la reconstruction du HT depuis le TTC figé (prix inchangé, puis prix changé)
+  const partielle = async (id) => {
+    await interrupteur('0');
+    await cmd(id, [{ produitId: 'ph3', qte: 1 }, { produitId: 'ph5', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+    const pp = (await rpc('admin', 'public.drop_pieces($1)', [id])).pieces;
+    for (const x of pp) await rpc('admin', 'public.drop_declarer($1, $2, null, null)', [x.id, 'depot']);
+    const cf = await rpc('admin', 'public.drop_confirmer_livraison($1, $2::jsonb)', [id, JSON.stringify(pp.map((x, k) => ({ id: x.id, livree: k === 0 })))]);
+    await interrupteur('1');
+    return cf && cf.ok && pp.length === 2;
+  };
+  const okW = [await partielle('#W1'), await partielle('#W2'), await partielle('#W3'), await partielle('#W4')];
+  await livrerGls('#W1');
+  await panne("new.cmd_id = '#W2' and new.secours is null"); e = await livrerGls('#W2'); await sansPanne();
+  const retablirHt = await casser('interne.l041_ht(numeric, numeric)', "create or replace function interne.l041_ht(p_ttc numeric, p_tva numeric) returns numeric language plpgsql immutable as $$ begin raise exception 'panne HT simulée'; end $$");
+  await livrerGls('#W3'); await livrerGls('#W4');
+  await retablirHt();
+  const w3a = await evl('#W3');
+  await q(P, "update public.commandes set prix = 240 where id = '#W4'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const w = {}; for (const id of ['#W1', '#W2', '#W3', '#W4']) w[id] = await evl(id);
+  test('livraison partielle : vente reconnue identique (50 % de 100 = 50) — chemin normal, secours, HT reconstruit (prix inchangé), HT reconstruit (prix changé ensuite)',
+    okW.every(Boolean) && e === null && Number(w['#W1'].vente_ht) === 50 && Number(w['#W2'].vente_ht) === 50 && w['#W2'].secours !== null
+    && manque(w3a, 'vente_ht') && Number(w['#W3'].vente_ht) === 50 && recon(w['#W3'], 'vente_ht')
+    && Number(w['#W4'].vente_ttc) === 120 && Number(w['#W4'].vente_ht) === 50 && recon(w['#W4'], 'vente_ht'), { okW, w, w3a });
+  test('règles uniques : ni le déclencheur, ni la reprise, ni la régularisation ne recopient le calcul de vente, l\'état ou le bénéfice',
+    !/l041_ht|l045_gls_livre_inserer|round\(v_vht \* \(1 - v_tx/.test((await un(P, "select string_agg(prosrc, ' ') as s from pg_proc where proname in ('l045_gls_suivi', 'liv_gls_reprendre', 'l045_gls_completer', 'l046_appliquer', 'l046_livre_inscrire')")).s));
 
   // RETOUR ARRIÈRE de la 046 (texte de son en-tête ; blocs de la 045 rejoués tels quels), puis réapplication
   const src46 = lireMigration('046_gls_correctifs.sql').split('\r').join('');
