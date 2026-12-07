@@ -27,19 +27,25 @@
 -- fonctions réservées au serveur. Aucune donnée client lisible : numéro de commande et 9 derniers chiffres du numéro (clé).
 --
 -- ORDRE DE MISE EN PLACE : 1) appliquer CETTE migration (réglage 'eteint') ; 2) déployer send-cmd-sms ; 3) déployer sms-avis ;
--- 4) aperçu puis actif sur GO. Fonctions déployées AVANT la migration : fonction absente AVÉRÉE (« fonction introuvable ») = le
+-- 4) aperçu ; 5) remettre à niveau jarvis-action (version du dépôt, qui réserve « facture:<commande> » avant d'envoyer une facture
+-- à la main), sur GO, PUIS poser l'attestation facture_sms_jarvis_a_jour ; 6) actif sur GO. Revue Codex #36 (9e retour) : sans
+-- l'attestation EXACTE, le mode 'actif' n'ajoute AUCUNE facture (SMS d'avis seul) — l'ordre est donc imposé par le code, pas
+-- seulement par cette note. Fonctions déployées AVANT la migration : fonction absente AVÉRÉE (« fonction introuvable ») = le
 -- SMS d'avis part exactement comme avant, et aucune facture ne peut partir. Migration appliquée : tout SMS d'avis passe par la
 -- réservation (toute autre erreur de la base = aucun SMS d'avis, reprise au passage suivant).
 --
 -- MISE EN SERVICE (après déploiement de send-cmd-sms PUIS de sms-avis) :
 --     update public.parametres set valeur = 'apercu' where cle = 'facture_sms_auto';   -- quelques jours d'aperçu
 --     select valeur from public.parametres where cle = 'facture_sms_auto_dernier_apercu'; -- relire la liste du jour
+--     -- après la remise à niveau de jarvis-action (vérifier la version en ligne), sur GO :
+--     insert into public.parametres (cle, valeur) values ('facture_sms_jarvis_a_jour', 'reservation-facture-v1')
+--       on conflict (cle) do update set valeur = excluded.valeur;
 --     update public.parametres set valeur = 'actif' where cle = 'facture_sms_auto';     -- sur GO du propriétaire
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune commande ni aucun historique SMS n'est touché) :
 --   begin;
 --   update public.parametres set valeur = 'eteint' where cle = 'facture_sms_auto';   -- suffit à tout arrêter
---   delete from public.parametres where cle in ('facture_sms_auto', 'facture_sms_auto_dernier_apercu');
+--   delete from public.parametres where cle in ('facture_sms_auto', 'facture_sms_auto_dernier_apercu', 'facture_sms_jarvis_a_jour');
 --   commit;
 -- (Sans le réglage, les fonctions lisent 'eteint' : aucun SMS de facture. La table et les fonctions de réservation sont GARDÉES :
 --  elles empêchent tout second SMS d'avis pour les commandes déjà servies. Les supprimer seulement après avoir redéployé les

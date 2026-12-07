@@ -182,7 +182,18 @@ test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais 
     assert.match(actif, new RegExp('grant execute on function public\\.' + f + ' to service_role;'));
   }
   assert.doesNotMatch(actif, /grant [^;]* to (anon|authenticated|public)/i);
-  assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu'\)/);
+  assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu', 'facture_sms_jarvis_a_jour'\)/);
+  // 9e retour : la migration ne pose JAMAIS l'attestation de JARVIS (seulement documentée dans MISE EN SERVICE)
+  assert.doesNotMatch(actif, /facture_sms_jarvis_a_jour|reservation-facture-v1/);
+  assert.match(sql, /MISE EN SERVICE[\s\S]*jarvis-action[\s\S]*'facture_sms_jarvis_a_jour', 'reservation-facture-v1'[\s\S]*valeur = 'actif'/, 'attestation AVANT actif');
+  const F2 = F;
+  assert.equal(F2.jarvisAJour('reservation-facture-v1'), true);
+  for (const v of [undefined, null, '', 'oui', 'RESERVATION-FACTURE-V1', 'reservation-facture-v2']) assert.equal(F2.jarvisAJour(v), false, String(v));
+  assert.deepEqual(F2.reglagesFacture([{ cle: 'facture_sms_auto', valeur: 'actif' }]), { mode: 'actif', jarvis: false });
+  assert.deepEqual(F2.reglagesFacture([{ cle: 'facture_sms_auto', valeur: 'actif' }, { cle: 'facture_sms_jarvis_a_jour', valeur: 'reservation-facture-v1' }]), { mode: 'actif', jarvis: true });
+  assert.deepEqual(F2.reglagesFacture(null), { mode: 'eteint', jarvis: false });
+  // 9e retour : comparaison du lien sans la casse, comme ILIKE
+  assert.match(F2.motifHistorique([{ msg: 'x ' + 'HTTPS://LIVRAISON.MAXICONFORT.FR/FACTURE.HTML?T=ABC', statut: 'envoyé' }], 'https://livraison.maxiconfort.fr/facture.html?t=abc'), /historique/);
 });
 
 test('lecture ciblée (revue Codex #36, 6e retour) : UN appel, total exact ; tronquée, total inconnu, erreur = refus ; numéro retrouvé par ses 9 derniers chiffres', async () => {

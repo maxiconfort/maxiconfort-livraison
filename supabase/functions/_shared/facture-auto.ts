@@ -20,19 +20,34 @@
 // RELECTURE AVANT ENVOI (send-cmd-sms, revue Codex #36) : les exclusions d'AVIS (litige ouvert, note « PAS D AVIS », SAV lié
 // ouvert…) sont réappliquées sur la commande relue ; une exclusion, un historique SMS ou des SAV illisibles, ou une réservation
 // impossible à vérifier BLOQUENT tout le SMS (ni facture, ni avis : la commande est reprise au passage suivant).
-// RÉSERVATION COMMUNE ET ATOMIQUE (migration 047, table sms_reservation) : clés commande, numéro (60 j) et facture d'un SMS d'avis :
-// posée AVANT l'appel OVH, une seule par commande ; gardée si
-// l'envoi réussit ou si son résultat est indéterminé, libérée seulement après un refus CERTAIN d'OVH.
+// RÉSERVATION COMMUNE ET ATOMIQUE (migration 047, table sms_reservation, reserver_sms tout ou rien) AVANT l'appel OVH : clés
+// « avis:<commande> » (définitive), « tel:<numéro> » (60 jours) et « facture:<commande> » (définitive, partagée avec l'envoi manuel
+// de JARVIS) ; gardées si l'envoi réussit ou est indéterminé, libérées seulement après un refus CERTAIN d'OVH.
+// ORDRE DE MISE EN SERVICE IMPOSÉ PAR LE CODE : 'actif' n'ajoute aucune facture sans l'attestation facture_sms_jarvis_a_jour.
 //
-// Fonctions pures, sauf reserverAvis / libererAvis (un appel RPC chacune, client fourni par l'appelant) : testé par
+// Fonctions pures, sauf reserverAvis / libererAvis / reserverFactureManuelle (un appel RPC chacune, client fourni) : testé par
 // supabase/tests/facture-auto.test.mjs et supabase/tests/facture-auto-bout-en-bout.test.mjs.
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { factureSms, mesureSms } from './jarvis-action-logique.ts';
 import { sansAccents } from './ovh-sms.ts';
+import { telCle } from './avis-garde.ts';
 
 export const CLE_FACTURE_AUTO = 'facture_sms_auto';
 export const CLE_FACTURE_DERNIER_APERCU = 'facture_sms_auto_dernier_apercu';
+/** Revue Codex #36 (9e retour) : ATTESTATION que jarvis-action a été redéployé avec la réservation partagée de la facture.
+ *  Tant que parametres.facture_sms_jarvis_a_jour ne vaut pas EXACTEMENT ATTESTATION_JARVIS, le mode 'actif' n'ajoute AUCUNE facture
+ *  (le SMS d'avis part seul) : l'envoi manuel par JARVIS ne peut donc pas croiser l'envoi automatique. La migration 047 ne pose PAS ce
+ *  réglage ; Borhen le pose après la remise à niveau de jarvis-action (voir la migration, MISE EN SERVICE). */
+export const CLE_FACTURE_JARVIS = 'facture_sms_jarvis_a_jour';
+export const ATTESTATION_JARVIS = 'reservation-facture-v1';
+export function jarvisAJour(valeur: unknown): boolean { return String(valeur ?? '').trim() === ATTESTATION_JARVIS; }
+/** Lecture des deux réglages (une seule requête). Illisible = éteint. Pur sur les lignes. */
+export function reglagesFacture(lignes: { cle?: unknown; valeur?: unknown }[] | null | undefined): { mode: ModeFacture; jarvis: boolean } {
+  const v = (k: string) => (lignes || []).find((l) => l && l.cle === k)?.valeur;
+  return { mode: modeFacture(v(CLE_FACTURE_AUTO)), jarvis: jarvisAJour(v(CLE_FACTURE_JARVIS)) };
+}
+export const MOTIF_JARVIS = 'JARVIS pas encore à jour (réglage facture_sms_jarvis_a_jour absent) : facture non ajoutée';
 export type ModeFacture = 'eteint' | 'apercu' | 'actif';
 /** Nombre maximal de SMS facturés pour « facture + avis » (deux liens). Au-delà, la facture n'est pas ajoutée. */
 export const MAX_SMS_AVIS_FACTURE = 2;
@@ -105,7 +120,8 @@ export const ORS_STATUTS_QUI_COMPTENT = 'statut.is.null,statut.not.in.(' + STATU
 export function motifHistorique(lignes: (string | { msg?: unknown; statut?: unknown } | null | undefined)[], lien: string): string | null {
   return lignes.some((l) => {
     const msg = typeof l === 'string' ? l : l?.msg;
-    if (!String(msg || '').includes(lien)) return false;
+    // revue Codex #36 (9e retour) : comparaison SANS la casse, comme la recherche ILIKE en base (une ligne trouvée compte toujours)
+    if (!String(msg || '').toLowerCase().includes(String(lien).toLowerCase())) return false;
     return !(l && typeof l === 'object' && echecCertainHistorique(l.statut));
   }) ? 'facture déjà envoyée par SMS (historique)' : null;
 }
@@ -128,6 +144,7 @@ const CODES_MOTIF: [RegExp, string][] = [
   [/^factur[ée]e par /, 'marketplace'], [/historique\)$/, 'deja_envoyee_historique'], [/^facture d[ée]j[àa] envoy/, 'deja_envoyee'],
   [/SAV/, 'sav'], [/jeton/, 'sans_jeton'], [/pas de num[ée]ro de t[ée]l[ée]phone/, 'sans_telephone'], [/portable/, 'pas_portable'],
   [/num[ée]ro de commande invalide/, 'numero_commande_invalide'], [/trop long/, 'texte_trop_long'], [/illisible/, 'lecture_illisible'],
+  [/^JARVIS pas encore/, 'jarvis_non_a_jour'], [/^interrupteur non actif/, 'interrupteur_non_actif'],
 ];
 export const CODES_MOTIF_CONNUS = [...CODES_MOTIF.map(([, c]) => c), 'autre'];
 export function codeMotif(motif: unknown): string {
@@ -173,8 +190,8 @@ export const JOURS_CLE_NUMERO = 60;
 export function clesAvis(cmdId: unknown, tel: unknown, avecFacture: boolean): { cles: string[]; jours: (number | null)[] } {
   const cles: string[] = ['avis:' + String(cmdId ?? '')]; const jours: (number | null)[] = [null];
   if (avecFacture) { cles.push('facture:' + String(cmdId ?? '')); jours.push(null); }
-  const d = String(tel ?? '').replace(/[^0-9]/g, '');
-  if (d.length >= 9) { cles.push('tel:' + d.slice(-9)); jours.push(JOURS_CLE_NUMERO); }
+  const cle = telCle(String(tel ?? ''));   // même clé de numéro que l'anti-doublon (gardeHistorique) et les avis Google
+  if (cle) { cles.push('tel:' + cle); jours.push(JOURS_CLE_NUMERO); }
   return { cles, jours };
 }
 

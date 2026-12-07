@@ -15,32 +15,22 @@
 //     type: "depart"|"route"|"proche"|"expedition",
 //     heureArrivee?: string (HH:MM, optionnel pour depart) }
 //
-// v3.3 (07/12/2026, migration 047) : FACTURE + AVIS. Corps { cmdId, type:"avis", avecFacture:true }, accepté
-//   SEULEMENT d'un appel interne (sms-avis) : si l'interrupteur parametres.facture_sms_auto vaut 'actif' et que la
-//   commande RELUE est admissible (_shared/facture-auto.ts : livrée, payée, hors annulée / SAV / marketplace, portable
-//   06 / 07, jeton, facture jamais envoyée — marque sms_envoyes ET historique SMS), le SMS d'avis devient
-//   « facture + avis » (2 SMS au plus) ; sinon le SMS d'avis part SEUL, comme avant (réponse facture:false + motif).
-//   Résultat OVH indéterminé = marques « avis » et « facture » posées quand même (indetermine:true) : jamais de second
-//   envoi automatique.
-//   Revue Codex #36 (relecture juste avant l'envoi) :
-//   - les exclusions d'AVIS (evaluerAvis : litige ouvert, note « PAS D AVIS », SAV lié ouvert, GLS contesté…) sont
-//     réappliquées sur la commande RELUE ; exclusion, SAV ou historique SMS illisibles = AUCUN SMS (ni facture, ni avis),
-//     réponse { skipped, reporte } : la commande est reprise au passage suivant ;
-//   - les lignes d'historique en échec CERTAIN ne comptent pas comme « facture déjà envoyée » ;
-//   - 7e retour : la réservation (reserver_sms, migration 047, tout ou rien) couvre la COMMANDE (« avis: », définitive), le
-//     NUMÉRO (« tel: », 60 jours : deux commandes du même client, même en passages simultanés, un seul avis) et la FACTURE
-//     (« facture: », définitive, clé prévue pour tous les parcours qui envoient le lien). Refus certain : toutes les clés libérées.
-//   - RÉSERVATION COMMUNE ET ATOMIQUE de TOUS les SMS d'avis de la commande (migration 047, reserver_sms), avis seul
-//     comme « facture + avis », quel que soit l'interrupteur, AVANT l'appel OVH : déjà prise = rien n'est envoyé ; non
-//     vérifiable = rien n'est envoyé ; gardée si l'envoi réussit ou est indéterminé (même si l'historique et les marques ne
-//     s'écrivent pas), libérée seulement après un refus CERTAIN d'OVH (reprise légitime au passage suivant).
-//     Fonction ABSENTE avérée (047 non appliquée) : l'avis seul part EXACTEMENT comme avant ; jamais de facture.
-//     Les relances (avis-relance, avis-relance2) ne sont pas concernées.
-//   - 4e retour : les exclusions d'avis (evaluerAvis, SAV liés lus en UN SEUL appel filtré sur la commande, liste tronquée = refus) sont relues avant
-//     TOUT SMS de la famille avis (avis, avis-relance, avis-relance2), avec ou sans facture, quel que soit l'interrupteur :
-//     exclusion, SAV illisibles ou liste incomplète = aucun SMS ({ skipped, reason: 'avis_bloque_relecture', reporte }).
-//   - recherche « facture déjà envoyée » : filtrée en base sur les statuts qui COMPTENT (tout sauf l'échec certain), donc
-//     exhaustive (une ligne suffit), jamais masquée par des échecs.
+// v3.3 (07/12/2026, migration 047, revue Codex #36) : FACTURE + AVIS et garde-fous de TOUS les SMS d'avis.
+//   1. Famille avis (avis, avis-relance, avis-relance2), quel que soit l'interrupteur et l'appelant : les exclusions d'avis
+//      (evaluerAvis : litige, « PAS D AVIS », SAV lié, non payé, GLS…) sont RELUES sur la commande juste avant l'envoi ; les SAV
+//      liés sont lus en un seul appel filtré sur la commande (_shared/lecture-ciblee.ts). Exclusion ou lecture incomplète =
+//      AUCUN SMS ({ skipped, reason: 'avis_bloque_relecture', reporte }). Relances : litige ou SAV même clos = aucune relance.
+//   2. Facture : { cmdId, type:"avis", avecFacture:true }, appel interne seulement (sms-avis). Ajoutée si l'interrupteur
+//      parametres.facture_sms_auto vaut 'actif', si l'attestation facture_sms_jarvis_a_jour est posée (jarvis-action remis à
+//      niveau) et si la commande relue est admissible (_shared/facture-auto.ts) ; sinon le SMS d'avis part seul (facture:false +
+//      motif). Historique illisible à cette relecture = aucun SMS. Une ligne d'historique en échec CERTAIN ne compte pas.
+//   3. Type « avis » : RÉSERVATION atomique (reserver_sms, tout ou rien) AVANT l'appel OVH des clés « avis:<commande> »
+//      (définitive), « tel:<numéro> » (60 jours) et, avec la facture, « facture:<commande> » (définitive, partagée avec l'envoi
+//      manuel de JARVIS). Commande ou numéro déjà pris = aucun SMS ; facture déjà prise par un autre parcours = SMS d'avis seul ;
+//      réservation non vérifiable = aucun SMS. Clés gardées si envoyé ou indéterminé, libérées après un refus CERTAIN d'OVH.
+//      Fonction absente AVÉRÉE (047 non appliquée) : l'avis seul part comme avant, jamais de facture.
+//   4. Résultat OVH : seul un refus explicite d'OVH est un échec (refus_ovh_certain:true) ; sinon indetermine:true. Après un
+//      envoi indéterminé, les marques sont posées (indetermine:true) : jamais de second envoi automatique.
 //
 // Secrets requis :
 //   - Secrets OVH (OVH_APP_KEY/SECRET, OVH_CONSUMER_KEY, OVH_SMS_SERVICE,
@@ -56,7 +46,7 @@ import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/co
 import { texteConfirmation, expeditionAutorisee } from '../_shared/sms-garde.ts';
 import { envoyerAvecReservation, phraseIndetermine, insererHistorique, cmdIdHistorique } from '../_shared/sms-prevenir.ts';
 import { STATUT_ENVOYE, STATUT_ECHEC, STATUT_INDETERMINE } from '../_shared/ovh-resultat.ts';
-import { admissibiliteFacture, CLE_FACTURE_AUTO, libererAvis, marquesAvisFacture, modeFacture, motifHistorique, ORS_STATUTS_QUI_COMPTENT, reserverAvis, texteAvisFacture } from '../_shared/facture-auto.ts';
+import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_JARVIS, MOTIF_JARVIS, reglagesFacture, libererAvis, marquesAvisFacture, motifHistorique, ORS_STATUTS_QUI_COMPTENT, reserverAvis, texteAvisFacture } from '../_shared/facture-auto.ts';
 import { evaluerAvis } from '../_shared/avis-garde.ts';
 import { savDeCommande } from '../_shared/lecture-ciblee.ts';
 
@@ -170,9 +160,12 @@ async function logHistoriqueStrict(c: any, type: string, contenu: string, statut
  *  { texte }  = SMS « facture + avis » à envoyer (après réservation). */
 async function decisionFacture(cmd: any): Promise<{ texte: string } | { motif: string } | { bloque: string }> {
   // (les exclusions d'avis ont déjà été relues pour TOUT SMS d'avis par exclusionAvisRelue, avant cette décision)
-  const { data: p, error: eP } = await sb.from('parametres').select('valeur').eq('cle', CLE_FACTURE_AUTO).maybeSingle();
+  const { data: p, error: eP } = await sb.from('parametres').select('cle,valeur').in('cle', [CLE_FACTURE_AUTO, CLE_FACTURE_JARVIS]);
   if (eP) return { motif: 'interrupteur illisible' };
-  if (modeFacture(p?.valeur) !== 'actif') return { motif: 'interrupteur non actif (' + modeFacture(p?.valeur) + ')' };
+  const reg = reglagesFacture(p as any[]);
+  if (reg.mode !== 'actif') return { motif: 'interrupteur non actif (' + reg.mode + ')' };
+  // revue Codex #36 (9e retour) : aucune facture tant que la remise à niveau de jarvis-action n'est pas attestée
+  if (!reg.jarvis) return { motif: MOTIF_JARVIS };
   const a = admissibiliteFacture(cmd);
   if (!a.ok) return { motif: a.motif };
   // revue Codex #36 : historique illisible à la seconde vérification = AUCUN envoi (pas d'avis seul) ; échecs certains ignorés
@@ -306,9 +299,16 @@ Deno.serve(async (req: Request) => {
     // revue Codex #36 (3e retour) : RÉSERVATION COMMUNE ET ATOMIQUE à TOUS les SMS d'avis de la commande (avis seul OU facture + avis),
     // AVANT l'appel OVH : un avis seul et un « facture + avis » ne peuvent plus se croiser. Gardée si envoyé ou indéterminé,
     // libérée seulement après un refus CERTAIN d'OVH (reprise légitime au passage suivant ; les relances ne sont pas concernées).
-    const avecFacture = !!(dec && 'texte' in dec);
-    const texteAvis = dec && 'texte' in dec ? dec.texte : contenu;
-    const resa = await reserverAvis(sb, String(cmd.id), avecFacture, cmd.tel);
+    let avecFacture = !!(dec && 'texte' in dec);
+    let texteAvis = dec && 'texte' in dec ? dec.texte : contenu;
+    let resa = await reserverAvis(sb, String(cmd.id), avecFacture, cmd.tel);
+    // relecture d'ensemble (9e retour) : facture déjà prise par un AUTRE parcours (envoi manuel JARVIS) → la demande d'avis reste due :
+    // nouvelle réservation SANS la facture, le SMS d'avis part seul (avant : aucun SMS, la demande d'avis était perdue)
+    let factureRetiree: string | null = null;
+    if (resa.etat === 'deja' && resa.cle === 'facture' && avecFacture) {
+      avecFacture = false; texteAvis = contenu; factureRetiree = 'facture déjà envoyée ou en cours par un autre parcours (réservation)';
+      resa = await reserverAvis(sb, String(cmd.id), false, cmd.tel);
+    }
     // revue Codex #36 (7e retour) : clé déjà prise = commande (avis), numéro (60 j, autre commande du même client) ou facture
     if (resa.etat === 'deja') return json({ skipped: true, reason: resa.cle === 'tel' ? 'numero_deja_reserve' : resa.cle === 'facture' ? 'facture_deja_reserve' : 'avis_deja_reserve', motif: 'SMS d’avis déjà envoyé, en cours ou au résultat indéterminé pour ' + (resa.cle === 'tel' ? 'ce numéro (60 jours)' : resa.cle === 'facture' ? 'cette facture' : 'cette commande') + ' (réservation)', facture: false, type });
     // migration 047 NON appliquée (fonction absente AVÉRÉE) : l'avis seul part EXACTEMENT comme avant (parcours historique plus bas) ;
@@ -334,7 +334,7 @@ Deno.serve(async (req: Request) => {
         if (eM) console.warn('send-cmd-sms: marques de l’avis NON posées (cmd ' + cmd.id + ') : ' + eM.message + ' (réservation gardée : aucun renvoi)');
       }
       const drapeaux = { ...(journalEchoue ? { journal_echoue: true } : {}), ...(liberationEchouee ? { liberation_echouee: true } : {}) };
-      const facture = avecFacture ? { facture: true } : (dec && 'motif' in dec ? { facture: false, factureMotif: dec.motif } : {});
+      const facture = avecFacture ? { facture: true } : factureRetiree ? { facture: false, factureMotif: factureRetiree } : (dec && 'motif' in dec ? { facture: false, factureMotif: dec.motif } : {});
       if (!r.ok) {
         return json({ error: r.certain ? 'envoi OVH échoué' : 'envoi OVH INDÉTERMINÉ : le SMS d’avis est peut-être parti, vérifier l’historique SMS', ...(r.certain ? { refus_ovh_certain: true } : { indetermine: true }), ...facture, ...drapeaux, ...(avecFacture ? {} : { contenu }) }, 502);
       }

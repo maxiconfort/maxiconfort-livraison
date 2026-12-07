@@ -53,10 +53,11 @@ const cmd = (id, o = {}) => ({ id, client: 'Client Fictif', tel: '06000000' + St
   tracking_transporteur: '', sms_envoyes: [], date_livraison: hier, instr: '', litige_statut: null, litige_clos_at: null, gls_livraison_etat: null,
   gls_livraison_detail: null, tracking_token: JETON(Number(id.replace(/\D/g, '')) || 1), origine: 'LeBonCoin', paie: 'Espèces', mode_paie: '', payment_source: '', ...o });
 
-function preparer(mode, commandes, historique = []) {
+// jarvis : attestation de la remise à niveau de jarvis-action (9e retour), posée par défaut ; false = absente
+function preparer(mode, commandes, historique = [], jarvis = true) {
   globalThis.__FAUSSE_BASE = {
     commandes, sms_historique: historique, avis_google_recus: [], avis_google_controles: [{ jour: aujourdhui, statut: 'ok' }],
-    avis_relances_bloquees: [], parametres: mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }],
+    avis_relances_bloquees: [], parametres: [...(mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }]), ...(jarvis ? [{ cle: 'facture_sms_jarvis_a_jour', valeur: 'reservation-facture-v1' }] : [])],
     sms_reservation: [], // réservations de la migration 047 (table présente = migration appliquée)
   };
   globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok'; A_LA_RELECTURE = null; APPEL_EN_PANNE = false;
@@ -589,12 +590,14 @@ test('CONCURRENCE PAR NUMÉRO : deux commandes du même numéro, deux passages o
   assert.equal((await appelDirect({ cmdId: '#3227', type: 'avis' })).sent, true);
 });
 
-test('FACTURE réservée par un autre parcours (clé facture:<commande>) : le « facture + avis » automatique ne part pas ; migration absente : éteint inchangé', async () => {
+test('FACTURE réservée par un autre parcours (clé facture:<commande>) : la facture n’est pas renvoyée, l’avis part seul ; migration absente : éteint inchangé', async () => {
   preparer('actif', [cmd('#3231')]);
   globalThis.__FAUSSE_BASE.sms_reservation.push({ cle: 'facture:#3231', expire_at: null });
   const r = await appelDirect({ cmdId: '#3231', type: 'avis', avecFacture: true });
-  assert.equal(r.reason, 'facture_deja_reserve', JSON.stringify(r)); assert.equal(envoisOvh.length, 0);
-  assert.deepEqual(cles(), ['facture:#3231'], 'tout ou rien : ni avis ni numéro gardés');
+  // relecture d'ensemble (9e retour) : la facture n'est pas renvoyée, mais la demande d'avis reste due → SMS d'avis SEUL
+  assert.equal(r.sent, true, JSON.stringify(r)); assert.equal(r.facture, false); assert.match(r.factureMotif, /autre parcours/);
+  assert.equal(envoisOvh.length, 1); assert.doesNotMatch(messages()[0], /facture/i);
+  assert.deepEqual(cles(), ['avis:#3231', 'facture:#3231', 'tel:' + ligne('#3231').tel.slice(-9)]);
   // sans la 047 : l'avis seul part exactement comme avant (aucune clé), la facture jamais
   preparer('eteint', [cmd('#3232')]);
   delete globalThis.__FAUSSE_BASE.sms_reservation;
@@ -636,7 +639,7 @@ test('FACTURE : envoi automatique et envoi manuel JARVIS simultanés → le lien
   preparer('actif', [cmd('#3302')]); envoisJarvis = [];
   assert.equal((await jarvisFacture('#3302')).code, 200);
   const r = await appelDirect({ cmdId: '#3302', type: 'avis', avecFacture: true });
-  assert.equal(r.reason, 'facture_deja_reserve'); assert.equal(liensEnvoyes('#3302'), 1);
+  assert.equal(r.sent, true); assert.equal(r.facture, false); assert.equal(liensEnvoyes('#3302'), 1, 'le lien n’est pas renvoyé, l’avis part seul');
   // automatique d'abord : JARVIS refuse (409), rien ne part
   preparer('actif', [cmd('#3303')]); envoisJarvis = [];
   assert.equal((await appelDirect({ cmdId: '#3303', type: 'avis', avecFacture: true })).sent, true);
@@ -655,4 +658,39 @@ test('FACTURE manuelle JARVIS : refus certain = clé libérée ; migration absen
   preparer('eteint', [cmd('#3313')]); envoisJarvis = []; globalThis.__PANNES = ['rpc:reserver_sms'];
   const r = await jarvisFacture('#3313');
   assert.equal(r.code, 503); assert.equal(envoisJarvis.length, 0);
+});
+
+// ───── revue Codex #36, 9e retour ─────
+test('ORDRE DE MISE EN SERVICE : « actif » sans attestation de la remise à niveau de JARVIS → AUCUNE facture (avis seul), avec → facture', async () => {
+  for (const valeur of [undefined, '', 'oui', 'reservation-facture-v0', 'RESERVATION-FACTURE-V1']) {
+    preparer('actif', [cmd('#3401')], [], false);
+    if (valeur !== undefined) globalThis.__FAUSSE_BASE.parametres.push({ cle: 'facture_sms_jarvis_a_jour', valeur });
+    const { j } = await passer();
+    assert.equal(j.factureAuto.jarvisAJour, false, String(valeur));
+    assert.equal(j.factureAuto.envoyees, 0, String(valeur)); assert.equal(envoisOvh.length, 1, 'le SMS d’avis part seul');
+    assert.doesNotMatch(messages()[0], /facture/i);
+    assert.deepEqual(j.factureAuto.exclues, [{ id: '#3401', motif: 'jarvis_non_a_jour' }]);
+    assert.equal(appelsInternes[0].avecFacture, undefined);
+    // send-cmd-sms refuse aussi d'ajouter la facture (vérification indépendante)
+    preparer('actif', [cmd('#3402')], [], false);
+    if (valeur !== undefined) globalThis.__FAUSSE_BASE.parametres.push({ cle: 'facture_sms_jarvis_a_jour', valeur });
+    const r = await appelDirect({ cmdId: '#3402', type: 'avis', avecFacture: true });
+    assert.equal(r.sent, true); assert.equal(r.facture, false); assert.match(r.factureMotif, /JARVIS pas encore à jour/);
+  }
+  preparer('actif', [cmd('#3403')]);   // attestation exacte posée
+  const { j } = await passer();
+  assert.equal(j.factureAuto.jarvisAJour, true); assert.equal(j.factureAuto.envoyees, 1);
+});
+
+test('HISTORIQUE et casse : une ligne au lien de casse différente puis la ligne exacte → facture déjà envoyée (recherche et vérification cohérentes)', async () => {
+  const lien = LIEN(3411);
+  const h = [{ id: 'a1', tel: '0699999997', type_sms: 'jarvis', statut: 'envoyé', date_sms: '2026-11-01', msg: 'Facture : ' + lien.toUpperCase() },
+    { id: 'a2', tel: '0699999997', type_sms: 'jarvis', statut: 'envoyé', date_sms: '2026-11-02', msg: 'Facture : ' + lien }];
+  preparer('actif', [cmd('#3411')], h);
+  const { j } = await passer();
+  assert.deepEqual(j.factureAuto.exclues, [{ id: '#3411', motif: 'deja_envoyee_historique' }]);
+  for (const m of messages()) assert.doesNotMatch(m, /facture/i);
+  preparer('actif', [cmd('#3412')], [{ ...h[0], msg: 'Facture : ' + LIEN(3412).toUpperCase() }, { ...h[1], msg: 'Facture : ' + LIEN(3412) }]);
+  const r = await appelDirect({ cmdId: '#3412', type: 'avis', avecFacture: true });
+  assert.equal(r.facture, false); assert.match(r.factureMotif, /historique/);
 });

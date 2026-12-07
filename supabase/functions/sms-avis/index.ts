@@ -56,6 +56,8 @@
 //     passees) ; exclusions propres : non payee, annulee, SAV, marketplace qui facture elle-meme, sans portable 06/07,
 //     facture deja envoyee par SMS (sms_envoyes OU lien deja dans sms_historique). Historique illisible en mode actif :
 //     la commande est REPORTEE au passage suivant (fenetre de 3 jours), jamais envoyee sans la verification.
+//   - 'actif' n'ajoute la facture que si l'attestation facture_sms_jarvis_a_jour est posee (jarvis-action remis a niveau) ;
+//     sinon la commande est listee 'exclue:jarvis_non_a_jour' et le SMS d'avis part seul.
 //   - dryRun / cmdIds : la decision facture est montree quel que soit l'interrupteur (aucun envoi).
 //   - revue Codex #36 : en apercu et en dryRun / cmdIds, les details de la reponse sont RECONSTRUITS depuis une liste blanche
 //     (numero de commande, origine, action codee, facture codee : detailsApercu), motifs d'exclusion CODES (codeMotif) ; l'historique en echec CERTAIN ne compte pas comme facture
@@ -82,7 +84,7 @@ import { avisRecusDe, histoDuNumero, savDeCommande } from '../_shared/lecture-ci
 import {
   type AvisRecu, statutApresAppel, avisGoogleDejaRecu, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, demandeDueAujourdhui, envoiAutomatiqueAutorise, estSav, evaluerAvis, gardeHistorique, indexerSav, type LigneHisto,
 } from '../_shared/avis-garde.ts';
-import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_DERNIER_APERCU, codeMotif, detailsApercu, modeFacture, motifHistorique, ORS_STATUTS_QUI_COMPTENT, type ModeFacture } from '../_shared/facture-auto.ts';
+import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_JARVIS, MOTIF_JARVIS, reglagesFacture, CLE_FACTURE_DERNIER_APERCU, codeMotif, detailsApercu, motifHistorique, ORS_STATUTS_QUI_COMPTENT, type ModeFacture } from '../_shared/facture-auto.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
 const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -171,9 +173,12 @@ Deno.serve(async (req: Request) => {
   const histoPassage: LigneHisto[] = [];
 
   // v2.6 : interrupteur de la facture automatique (illisible = eteint : le SMS d'avis part seul, comme avant)
-  const { data: pFact, error: errFact } = await sb.from('parametres').select('valeur').eq('cle', CLE_FACTURE_AUTO).maybeSingle();
-  const factureMode: ModeFacture = errFact ? 'eteint' : modeFacture(pFact?.valeur);
-  const factureAuto = { mode: factureMode, interrupteurIllisible: errFact ? true : undefined, inclurait: [] as string[], exclues: [] as { id: string; motif: string }[], envoyees: 0 };
+  // revue Codex #36 (9e retour) : + attestation de la remise à niveau de JARVIS (sans elle, 'actif' n'ajoute aucune facture)
+  const { data: pFact, error: errFact } = await sb.from('parametres').select('cle,valeur').in('cle', [CLE_FACTURE_AUTO, CLE_FACTURE_JARVIS]);
+  const reglages = errFact ? { mode: 'eteint' as ModeFacture, jarvis: false } : reglagesFacture(pFact as any[]);
+  const factureMode: ModeFacture = reglages.mode;
+  const factureActive = factureMode === 'actif' && reglages.jarvis;
+  const factureAuto = { mode: factureMode, jarvisAJour: reglages.jarvis, interrupteurIllisible: errFact ? true : undefined, inclurait: [] as string[], exclues: [] as { id: string; motif: string }[], envoyees: 0 };
 
   // v2.5 : VERROU — sans controle Google reussi du jour meme, AUCUNE demande d'avis ne part
   // (decision Borhen du 13/10/2026 au soir : un client peut avoir laisse un avis spontanement
@@ -278,12 +283,13 @@ Deno.serve(async (req: Request) => {
     // v2.6 : facture + avis (evaluee seulement quand la demande d'avis part aujourd'hui)
     let facture: string | undefined; let avecFacture = false;
     if (factureMode !== 'eteint' || dryRun) {
-      const fa = await factureAdmissible(c);
+      const fa0 = await factureAdmissible(c);
+      const fa: typeof fa0 = fa0.ok && factureMode === 'actif' && !reglages.jarvis ? { ok: false, motif: MOTIF_JARVIS } : fa0;
       if (fa.ok) {
-        avecFacture = factureMode === 'actif' && !dryRun;
+        avecFacture = factureActive && !dryRun;
         facture = avecFacture ? 'demandee' : 'inclurait';
         factureAuto.inclurait.push(c.id);
-      } else if (fa.verifImpossible && factureMode === 'actif' && !dryRun) {
+      } else if (fa.verifImpossible && factureActive && !dryRun) {
         // jamais de SMS d'avis sans la facture faute d'avoir pu verifier : la commande est reprise au passage suivant
         skipped++; details.push({ ...base, action: 'skip_facture_verif_impossible', motif: fa.motif }); continue;
       } else {

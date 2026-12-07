@@ -238,7 +238,6 @@ export function telCle(tel: string | null | undefined): string {
 
 export type LigneHisto = { tel: string; type_sms: string; statut: string; date_sms: string };
 
-/** Motif de blocage d'après sms_historique (null = envoi autorisé). */
 /** Statut d'historique « indéterminé (peut-être parti) » (ovh-resultat.ts) : le SMS est PEUT-ÊTRE parti. Revue Codex #36 (5e retour) :
  *  il compte comme un envoi pour l'anti-doublon par numéro (jamais comme un échec), en mémoire comme en base. Pur. */
 export function statutIndetermine(statut: unknown): boolean {
@@ -257,6 +256,7 @@ export function statutApresAppel(data: any, exception = false): string | null {
   return 'indéterminé (peut-être parti)';
 }
 
+/** Motif de blocage d'après sms_historique (null = envoi autorisé). */
 export function gardeHistorique(type: string, tel: string, histo: LigneHisto[], aujourdhui: string): string | null {
   const cle = telCle(tel);
   if (!cle) return null;
