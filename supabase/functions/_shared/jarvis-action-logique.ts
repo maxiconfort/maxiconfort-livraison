@@ -393,10 +393,9 @@ export function rechercheApprochee<T extends { client?: unknown }>(cherche0: str
  *  de l'adresse. Un nombre annoncé par « code », « digicode », « interphone », « porte » ou « portail » n'est pas un code postal (sauf nom de
  *  voie : « rue de la Porte »). Une commune qui porte un mot de voie (« Rue », « Porte-de-Savoie ») reste lue. Sans ville lisible : le code seul. Pure. */
 // Un nombre de 5 chiffres n'est PAS un code postal si un mot d'accès le précède dans le même morceau d'adresse (entre virgules, points-virgules ou lignes),
-// sauf si le code a déjà été donné entre les deux (« code A12 94140 Alfortville »). Plus de liste de tournures : en cas de doute, le nombre est caché.
+// quoi qu'il y ait entre les deux (« interphone bâtiment B12 45678 » : B12 n'est pas le code). Aucune exception devinée : en cas de doute, le nombre est caché.
 const ACCES = /(?<!\p{L})(?:code|digicode|interphone|porte|portail)(?!\p{L})/giu;
 const DANS_UNE_VOIE = /(?<!\p{L})(?:rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square)\.?\s+(?:(?:de|du|des|la|le|les)\s+|[dl]['’])*$/iu;
-const CODE_DEJA_DONNE = /(?<![\p{L}\d])(?=[a-z]*\d[a-z]*\d)[a-z\d]{3,}(?![\p{L}\d])/iu;
 // « digicode : » puis le nombre à la ligne suivante : ce retour à la ligne ne coupe pas le morceau
 const LIGNE_LIEE = /((?:[:#=]|n°|(?<!\p{L})(?:code|digicode|interphone|porte|portail))[^\S\r\n]*)[\r\n]+\s*/giu;
 function nombreDAcces(avant: string): boolean {
@@ -404,7 +403,6 @@ function nombreDAcces(avant: string): boolean {
   for (const m of morceau.matchAll(ACCES)) {
     const suite = morceau.slice(m.index! + m[0].length);
     if (DANS_UNE_VOIE.test(morceau.slice(0, m.index)) || (/^code$/i.test(m[0]) && /^\s*postal/i.test(suite))) continue;
-    if (CODE_DEJA_DONNE.test(suite) && !/(?:[:#=]|n°)\s*$/i.test(suite)) continue;
     return true;
   }
   return false;

@@ -1061,6 +1061,8 @@ test('v2.25 revue #39 (10e retour) : quel que soit le libellé d’accès, le co
   }
   assert.deepEqual(lu('1 avenue de la Porte de Choisy 75013 Paris'), ['75013', 'Paris']);
   assert.deepEqual(lu('1 rue du Code 75012 Paris'), ['75012', 'Paris']);
-  assert.deepEqual(lu('1 rue Fictive code A12 94140 Alfortville'), ['94140', 'Alfortville']);
+  // sans virgule ni retour à la ligne, rien ne distingue le code postal d'un code : caché
+  assert.deepEqual(lu('1 rue Fictive code A12 94140 Alfortville'), [null, null]);
+  for (const a of ['interphone bâtiment B12 45678 gauche', 'porte 12A 45678 gauche', 'code B12 puis 45678']) assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, ' + a), ['94140', 'Alfortville'], a);
   assert.deepEqual(lu('Code postal : 94140 Alfortville'), ['94140', 'Alfortville']);
 });
