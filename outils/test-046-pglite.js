@@ -500,6 +500,113 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && h4j && h4j.etat === 'reconstitue'
     && (await nb("public.drop_journal where action = 'gls_benefice_complete' and cmd_id = '#H4' and details ? 'reconstitue_avec'")) === 1, { h4, h4j });
 
+  console.log('\n14. PR 35 (1er avis) : marqueur « reconstitué » persistant, date propre au retour repris, TTC figé si le HT échoue');
+  // recule d'un nombre de jours les traces RÉCENTES (dernière heure) d'une commande, écrites par le vrai déclencheur : simule
+  // « la panne a eu lieu tel jour » (le journal est en ajout seul : son verrou est levé le temps du recul, puis remis)
+  const reculer = async (id, jours) => { await contexte(P); try {
+    await db.exec('alter table public.drop_journal disable trigger drop_journal_fige');
+    await db.query("update public.drop_journal set cree_at = cree_at - make_interval(days => $2) where cmd_id = $1 and cree_at > now() - interval '1 hour'", [id, jours]);
+    await db.query("update public.gls_benefice_evenements set cree_at = cree_at - make_interval(days => $2), jour = jour - $2::int where cmd_id = $1 and cree_at > now() - interval '1 hour'", [id, jours]);
+  } finally { await db.exec('alter table public.drop_journal enable trigger drop_journal_fige'); await db.exec('reset role'); } };
+  const jourMoins = async (n) => (await un(P, "select to_char($1::date - $2::int, 'YYYY-MM-DD') as d", [AUJ, n])).d;
+  const jours = (id) => q(P, "select nature, to_char(jour, 'YYYY-MM-DD') as jour, etat from public.gls_benefice_evenements where cmd_id = $1 order by id", [id]);
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('ph5', 'Article fictif cinq', 'Accessoire', 60, 5), ('ph6', 'Article fictif six', 'Accessoire', 60, 5)");
+  // 1a) reprise (livraison perdue, coût inconnu ce jour-là) PUIS régularisation : le marqueur « reconstitué » persiste
+  await cmd('#H5', [{ produitId: 'ph5', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#H5'");
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H5'");
+  await sansPanne();
+  const r5 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H5']);
+  const h5a = await un(P, "select etat, secours from public.gls_benefice_evenements where cmd_id = '#H5'");
+  test('1a étape 1 : livraison perdue (jamais bloquée) reprise, coût encore inconnu → « incomplet », éléments reconstitués notés', e === null && r5.ok
+    && r5.livraison_creee && h5a.etat === 'incomplet' && h5a.secours.reconstitue_avec.includes('vente'), { e, r5, h5a });
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('ph5', 8, 'CUMP')");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const h5b = await un(P, "select etat, benefice, secours from public.gls_benefice_evenements where cmd_id = '#H5'");
+  B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  const h5j = (B.gls || []).find((x) => x.cmd_id === '#H5');
+  test('1a étape 2 : régularisation qui termine le calcul → TOUJOURS « reconstitue » (jamais « complet »), affiché ainsi', h5b.etat === 'reconstitue'
+    && h5b.benefice !== null && h5b.secours.reconstitue_avec.includes('vente') && h5j && h5j.etat === 'reconstitue', { h5b, h5j });
+  // 1b) régularisation qui reconstitue mais ne peut pas finir, PUIS une seconde régularisation
+  await cmd('#H11', [{ produitId: 'ph6', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H11'");
+  await q(P, "delete from public.gls_benefice_evenements where cmd_id = '#H11'");
+  await q(P, `insert into public.gls_benefice_evenements (cmd_id, nature, jour, etat, lignes_figees) values ('#H11', 'livre', $1::date, 'incomplet', '[{"produitId":"ph6","qte":1}]'::jsonb)`, [AUJ]);
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const h11a = await un(P, "select etat, secours from public.gls_benefice_evenements where cmd_id = '#H11'");
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('ph6', 9, 'CUMP')");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const h11b = await un(P, "select etat, benefice, secours from public.gls_benefice_evenements where cmd_id = '#H11'");
+  test('1b : 1re régularisation reconstitue la vente sans finir (« incomplet ») ; la 2e garde « reconstitue » et la liste des éléments',
+    h11a.etat === 'incomplet' && h11a.secours.reconstitue_avec.includes('vente') && h11b.etat === 'reconstitue' && h11b.benefice !== null
+    && h11b.secours.reconstitue_avec.includes('vente') && h11b.secours.reconstitue_avec.includes('couts'), { h11a, h11b });
+  // 2a) livraison en échec (secours écrit) à J-3, retour en échec à J-1, reprise aujourd'hui → retour daté J-1
+  await cmd('#H6', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#H6' and new.secours is null");
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H6'");
+  await sansPanne();
+  await reculer('#H6', 3);
+  await panne("new.cmd_id = '#H6' and new.nature = 'retour'");
+  const e6 = await echec(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#H6'");
+  await sansPanne();
+  await reculer('#H6', 1);
+  const r6 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H6']);
+  const j6 = await jours('#H6');
+  test('2a : retour repris daté du jour de SON erreur (J-1), ni celui de la livraison (J-3), ni aujourd\'hui', e === null && e6 === null && r6.ok && r6.retour_cree
+    && j6.length === 2 && j6[0].jour === await jourMoins(3) && j6[1].nature === 'retour' && j6[1].jour === await jourMoins(1) && r6.jour_retour_inconnu === false, { r6, j6 });
+  // 2b) livraison ET secours perdus à J-3, retour appris à J-1 pendant l'attente, reprise aujourd'hui → livraison J-3, retour J-1
+  await cmd('#H7', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#H7'");
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H7'");
+  await reculer('#H7', 3);
+  const e7 = await echec(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#H7'");
+  await sansPanne();
+  await reculer('#H7', 1);
+  const r7 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H7']);
+  const j7 = await jours('#H7');
+  test('2b : reprise qui crée livraison ET retour : livraison J-3 (son erreur), retour J-1 (noté pendant l\'attente), pas aujourd\'hui',
+    e === null && e7 === null && r7.ok && r7.livraison_creee && r7.retour_cree && j7.length === 2 && j7[0].jour === await jourMoins(3)
+    && j7[1].jour === await jourMoins(1) && (await nb("public.drop_journal where action = 'gls_suivi_retour_differe' and cmd_id = '#H7'")) === 1, { r7, j7 });
+  // 2c) journal d'AVANT la 046 (sans « attendu ») et aucune trace du retour : retour au jour de la reprise, SIGNALÉ
+  await cmd('#H8', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour', statut = 'livré' where id = '#H8'");
+  await q(P, "insert into public.drop_journal (action, cmd_id, details, cree_at) values ('gls_suivi_erreur', '#H8', '{\"erreur\":\"ancienne\"}'::jsonb, now() - interval '2 days')");
+  const r8 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H8']);
+  const j8 = await jours('#H8');
+  test('2c : journal ancien sans « attendu » : livraison à son jour (J-2), retour sans trace → aujourd\'hui, SIGNALÉ (jour_retour_inconnu)',
+    r8.ok && j8.length === 2 && j8[0].jour === await jourMoins(2) && j8[1].jour === AUJ && r8.jour_retour_inconnu === true
+    && (await nb("public.drop_journal where action = 'gls_suivi_repris' and cmd_id = '#H8' and (details ->> 'jour_retour_inconnu')::boolean")) === 1, { r8, j8 });
+  // 2d) plusieurs cycles : livraison + retour inscrits, puis NOUVELLE livraison perdue → la reprise l'inscrit (pas « déjà fait »)
+  await cmd('#H9', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await q(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H9'");
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#H9'");
+  await reculer('#H9', 2);
+  await panne("new.cmd_id = '#H9'");
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre' where id = '#H9'");
+  await sansPanne();
+  const r9 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H9']);
+  const j9 = await jours('#H9');
+  test('2d : nouvelle livraison perdue après un cycle livraison + retour : reprise l\'inscrit (3 événements, la dernière livraison aujourd\'hui)',
+    e === null && r9.ok && r9.livraison_creee && j9.length === 3 && j9[2].nature === 'livre' && j9[2].jour === AUJ, { r9, j9 });
+  const r9b = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H9']);
+  test('2d : reprise répétée : rien de plus', r9b.ok && r9b.deja === true && (await nb("public.gls_benefice_evenements where cmd_id = '#H9'")) === 3, r9b);
+  // 3) conversion HT en échec à la livraison : TTC FIGÉ ; le prix change ensuite ; la régularisation part du TTC figé
+  const srcHt = (await un(P, "select pg_get_functiondef('interne.l041_ht(numeric, numeric)'::regprocedure) as d")).d;
+  await contexte(P); await db.exec("create or replace function interne.l041_ht(p_ttc numeric, p_tva numeric) returns numeric language plpgsql immutable as $$ begin raise exception 'panne HT simulée'; end $$"); await db.exec('reset role');
+  await cmd('#H10', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#H10' and new.secours is null");
+  e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H10'");
+  await sansPanne();
+  await contexte(P); await db.exec(srcHt); await db.exec('reset role');
+  const h10a = await un(P, "select vente_ttc, vente_ht, secours from public.gls_benefice_evenements where cmd_id = '#H10'");
+  await q(P, "update public.commandes set prix = 1 where id = '#H10'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const h10b = await un(P, "select vente_ttc, vente_ht, etat, secours from public.gls_benefice_evenements where cmd_id = '#H10'");
+  test('3 : HT en échec → TTC 120 FIGÉ quand même (manquant « vente_ht ») ; prix changé à 1 ; régularisation : TTC 120, HT 100 (pas le prix actuel), signalé',
+    e === null && Number(h10a.vente_ttc) === 120 && h10a.vente_ht === null && h10a.secours.manquant.includes('vente_ht')
+    && Number(h10b.vente_ttc) === 120 && Number(h10b.vente_ht) === 100 && h10b.etat === 'reconstitue' && h10b.secours.reconstitue_avec.includes('vente_ht'), { h10a, h10b });
+  test('fonction de conversion HT rétablie à l\'identique', (await un(P, "select pg_get_functiondef('interne.l041_ht(numeric, numeric)'::regprocedure) as d")).d === srcHt);
+
   // RETOUR ARRIÈRE de la 046 (texte de son en-tête ; blocs de la 045 rejoués tels quels), puis réapplication
   const src46 = lireMigration('046_gls_correctifs.sql').split('\r').join('');
   const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);

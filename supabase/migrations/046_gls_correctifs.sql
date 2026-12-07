@@ -13,6 +13,15 @@
 --    la nouvelle colonne « secours » (erreur, éléments manquants). La régularisation ne complète plus un élément manquant avec les
 --    valeurs actuelles en silence : l'événement devient « reconstitue » et la colonne secours dit quels éléments l'ont été.
 --    État « reconstitue » : compté dans le bénéfice, affiché « reconstitué (valeurs actuelles) ».
+--    (PR 35, 1er avis) le marqueur PERSISTE : un élément reconstitué (secours.reconstitue_avec), à la reprise ou lors d'une
+--    régularisation qui n'a pas pu finir, garde l'état « reconstitue » à toutes les régularisations suivantes, jusqu'à l'affichage.
+--    (PR 35, 1er avis) le prix TTC connu à l'échec est TOUJOURS figé, même si la conversion HT échoue : la régularisation calcule
+--    le HT depuis ce TTC figé (signalé « vente_ht ») et ne relit le prix actuel que si le TTC lui-même manquait.
+-- 4. (PR 35, 1er avis) DATE D'UN RETOUR REPRIS : le journal d'erreur du déclencheur note ce qui était attendu (« attendu » :
+--    livre et/ou retour) ; un retour appris alors que la livraison attend sa reprise est noté (gls_suivi_retour_differe). La
+--    reprise date la livraison par SA propre erreur et le retour par la SIENNE (jamais celle de la livraison, jamais le jour de la
+--    reprise s'il existe une trace) ; sans aucune trace (journal d'avant la 046), le retour est daté du jour de la reprise et
+--    c'est SIGNALÉ (jour_retour_inconnu). Une nouvelle livraison perdue après un cycle livraison + retour est aussi reprise.
 -- Aucune valeur commerciale ici (dépôt public).
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune commande, aucun événement n'est supprimé ; joué par outils/test-046-pglite.js) :
@@ -60,8 +69,10 @@ create or replace function interne.l046_gls_secours(p_cmd text, p_prix numeric, 
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare v_vht numeric; v_pieces jsonb; v_cout numeric; v_inc integer; v_colis integer; v_tx numeric; v_ch numeric; v_manque text[] := '{}';
 begin
-  begin v_vht := interne.l041_ht(p_prix, interne.l041_tva()); exception when others then v_vht := null; end;
-  if p_prix is null or v_vht is null then v_manque := array_append(v_manque, 'vente'); end if;
+  begin v_vht := case when p_prix is not null then interne.l041_ht(p_prix, interne.l041_tva()) end; exception when others then v_vht := null; end;
+  if p_prix is null then v_manque := array_append(v_manque, 'vente');
+  elsif v_vht is null then v_manque := array_append(v_manque, 'vente_ht');   -- (PR 35) TTC figé quand même, HT à calculer
+  end if;
   begin v_pieces := interne.l045_pieces_figer(p_cmd, p_lignes); exception when others then v_pieces := null; end;
   if v_pieces is null then v_manque := array_append(v_manque, 'couts');
   else select coalesce(round(sum((x ->> 'cout')::numeric), 2), 0), count(*) filter (where x ->> 'cout' is null) into v_cout, v_inc
@@ -75,7 +86,7 @@ begin
   if p_lignes is null then v_manque := array_append(v_manque, 'lignes'); end if;
   insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht,
                                               etat, couts_pieces, lignes_figees, secours)
-  values (p_cmd, 'livre', p_jour, case when v_vht is not null then p_prix end, v_vht, v_cout, v_inc, v_colis,
+  values (p_cmd, 'livre', p_jour, p_prix, v_vht, v_cout, v_inc, v_colis,
           case when v_ch is not null and v_colis is not null then round(v_colis * v_ch, 2) end, v_tx, v_ch,
           'incomplet', v_pieces, p_lignes,
           jsonb_build_object('erreur', p_err, 'manquant', to_jsonb(v_manque), 'at', now()));
@@ -89,8 +100,16 @@ language plpgsql security definer set search_path = public, interne, pg_catalog 
 -- tout ce qui est disponible et déclare ce qui manque (colonne secours).
 declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_lignes jsonb;
+  v_livre_tr boolean; v_retour_tr boolean; v_attendu text[];
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
+  -- (PR 35) ce que cette écriture attend du suivi : livraison et/ou retrait (noté au journal d'erreur, pour dater une reprise)
+  v_livre_tr := coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre';
+  v_retour_tr := (coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour')
+         or (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)
+             and (v_livre_tr or coalesce(old.litige_statut, '') = '' or lower(old.litige_statut) = any (v_fermes)))
+         or (coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule'));
+  v_attendu := array_remove(array[case when v_livre_tr then 'livre' end, case when v_retour_tr then 'retour' end], null);
   begin
     select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
     if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' and v_der.nature is distinct from 'livre' then
@@ -108,11 +127,16 @@ begin
          or (coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule'))) then
       insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
       values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
+    elsif v_retour_tr and v_der.nature is distinct from 'livre'
+          and exists (select 1 from public.drop_alertes where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is null) then
+      -- (PR 35) retour appris alors que la livraison attend sa reprise : le JOUR du retour est noté (la reprise le datera ainsi)
+      perform interne.l041_journal('gls_suivi_retour_differe', new.id, null, null, null, jsonb_build_object('attendu', jsonb_build_array('retour')));
     end if;
   exception when others then
     v_err := left(sqlerrm, 200);
     begin
-      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err));
+      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null,
+        jsonb_build_object('erreur', v_err, 'attendu', to_jsonb(coalesce(v_attendu, '{}'::text[]))));
       perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
     exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
@@ -140,10 +164,14 @@ create or replace function interne.l045_gls_completer(p_livre bigint) returns vo
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare e record; b jsonb; v_tx numeric; v_ch numeric; v_cout numeric := 0; v_inc integer := 0; v_vht numeric; v_vttc numeric; v_colis integer;
   v_etat text; v_neuves jsonb := '[]'::jsonb; v_p jsonb; v_c numeric; v_pid text; v_pc record; v_lignes jsonb; v_pieces jsonb;
-  v_recon text[] := '{}';
+  v_recon text[] := '{}'; v_recon_avant text[] := '{}';
 begin
   select * into e from public.gls_benefice_evenements where id = p_livre and nature = 'livre' for update;
   if not found or e.benefice is not null then return; end if;
+  -- (PR 35) éléments DÉJÀ reconstitués (reprise, régularisation précédente) : le marqueur persiste jusqu'à l'affichage
+  if jsonb_typeof(e.secours -> 'reconstitue_avec') = 'array' then
+    select coalesce(array_agg(x), '{}') into v_recon_avant from jsonb_array_elements_text(e.secours -> 'reconstitue_avec') x;
+  end if;
   v_tx := coalesce(e.taux_pct, interne.l041_reglage('benefice_taux_charges_gls_pct'));
   if v_tx is not null and (v_tx < 0 or v_tx >= 100) then v_tx := null; end if;
   v_ch := coalesce(e.colis_ht, interne.l041_reglage('gls_cout_colis_ht'));
@@ -151,12 +179,16 @@ begin
   v_lignes := e.lignes_figees;
   if v_lignes is null then v_lignes := interne.l045_lignes(e.cmd_id); v_recon := array_append(v_recon, 'lignes'); end if;
   v_vht := e.vente_ht; v_vttc := e.vente_ttc;
-  if v_vht is null then   -- vente non figée (secours) : prix ACTUEL, signalé
+  if v_vht is null and v_vttc is not null then   -- (PR 35) TTC FIGÉ : HT calculé depuis lui (TVA actuelle, signalé), jamais le prix actuel
+    begin v_vht := interne.l041_ht(v_vttc, interne.l041_tva()); exception when others then v_vht := null; end;
+    if v_vht is not null then v_recon := array_append(v_recon, 'vente_ht'); end if;
+  elsif v_vht is null then   -- vente non figée du tout (secours) : prix ACTUEL, signalé
     b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);
     v_vht := (b ->> 'vente_ht')::numeric; v_vttc := (b ->> 'vente_ttc')::numeric;
     if v_vht is not null then v_recon := array_append(v_recon, 'vente'); end if;
   end if;
   v_colis := coalesce(e.colis, interne.l045_colis(v_lignes, null, null));
+  if e.colis is null and v_colis is not null and coalesce(e.secours -> 'manquant', '[]'::jsonb) ? 'colis' then v_recon := array_append(v_recon, 'colis'); end if;
   v_pieces := e.couts_pieces;
   if v_pieces is null then v_pieces := interne.l045_pieces_figer(e.cmd_id, v_lignes); v_recon := array_append(v_recon, 'couts'); end if;
   for v_p in select x.value from jsonb_array_elements(v_pieces) x loop
@@ -179,14 +211,15 @@ begin
   end loop;
   v_cout := round(v_cout, 2);
   v_etat := case when v_inc > 0 or v_colis is null or v_vht is null then 'incomplet' when v_tx is null then 'reglage_manquant'
-                 when v_ch is null then 'reglage_gls_manquant' when cardinality(v_recon) > 0 or e.etat = 'reconstitue' then 'reconstitue'
+                 when v_ch is null then 'reglage_gls_manquant' when cardinality(v_recon) > 0 or cardinality(v_recon_avant) > 0 or e.etat = 'reconstitue' then 'reconstitue'
                  when e.etat = 'estime' or coalesce(b, interne.l045_benefice_cmd(e.cmd_id, 0, 0)) ->> 'etat' = 'estime' then 'estime' else 'complet' end;
   update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis, cout_ht = v_cout, cout_inconnu = v_inc,
          couts_pieces = v_neuves, taux_pct = v_tx, colis_ht = v_ch, gls_ht = case when v_ch is not null and v_colis is not null then round(v_colis * v_ch, 2) end,
          benefice = case when v_etat in ('complet', 'estime', 'reconstitue') then round(v_vht * (1 - v_tx / 100) - v_cout - v_colis * v_ch, 2) end,
          etat = v_etat,
          secours = case when cardinality(v_recon) > 0 then coalesce(e.secours, '{}'::jsonb)
-                          || jsonb_build_object('reconstitue_avec', to_jsonb(v_recon), 'reconstitue_at', now()) else e.secours end
+                          || jsonb_build_object('reconstitue_avec', (select to_jsonb(array_agg(distinct x)) from unnest(v_recon_avant || v_recon) x),
+                                                'reconstitue_at', now()) else e.secours end
    where id = e.id;
   perform interne.l041_journal('gls_benefice_complete', e.cmd_id, null, null, null,
     jsonb_build_object('evenement', e.id, 'avant', to_jsonb(e), 'apres', (select to_jsonb(x) from public.gls_benefice_evenements x where x.id = e.id),
@@ -206,6 +239,7 @@ revoke all on function interne.l045_gls_completer(bigint) from public, anon, aut
 create or replace function public.liv_gls_reprendre(p_cmd text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare c record; v_liv record; v_id bigint; v_ret bigint; v_jour date; v_jret date; v_err text; v_retour_attendu boolean;
+  v_fin_cycle timestamptz; v_borne timestamptz; v_jret_inconnu boolean; v_a_liv boolean;
   v_aujourdhui date := (now() at time zone 'Europe/Paris')::date;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
 begin
@@ -217,22 +251,41 @@ begin
                       or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes));
   begin
     select * into v_liv from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'livre' order by id desc limit 1;
-    if not found then
+    v_a_liv := found;
+    v_fin_cycle := (select max(cree_at) from public.gls_benefice_evenements where cmd_id = p_cmd);
+    -- (PR 35) livraison à inscrire : aucune, OU erreur de LIVRAISON (journal 046, attendu « livre ») postérieure au dernier
+    -- événement (nouvelle livraison perdue après un cycle livraison + retour ; le secours écrit en même temps n'est pas « postérieur »)
+    if not v_a_liv or exists (select 1 from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd
+                              and coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'livre' and j.cree_at > v_fin_cycle) then
       if coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then
         return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee');   -- alerte gardée
       end if;
-      v_jour := coalesce((select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j
-                           where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd), v_aujourdhui);
+      -- jour de la PREMIÈRE erreur de livraison de ce cycle (journal 046 « livre », ou journal d'avant la 046 sans « attendu »)
+      select j.cree_at into v_borne from public.drop_journal j
+       where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd and j.cree_at > coalesce(v_fin_cycle, '-infinity'::timestamptz)
+         and (coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'livre' or not coalesce(j.details, '{}'::jsonb) ? 'attendu')
+       order by j.cree_at, j.id limit 1;
+      v_jour := coalesce((v_borne at time zone 'Europe/Paris')::date, v_aujourdhui);
       v_id := interne.l045_gls_livre_inserer(p_cmd, v_jour);
       -- valeurs lues À LA REPRISE (pas au jour de la livraison) : marquées « reconstitue », jamais en silence
       update public.gls_benefice_evenements set etat = case when etat in ('complet', 'estime') then 'reconstitue' else etat end,
-             secours = jsonb_build_object('reprise', true, 'reconstitue_avec', jsonb_build_array('vente', 'couts', 'colis', 'reglages'), 'reconstitue_at', now())
+             secours = coalesce(secours, '{}'::jsonb) || jsonb_build_object('reprise', true,
+                         'reconstitue_avec', jsonb_build_array('vente', 'couts', 'colis', 'reglages'), 'reconstitue_at', now())
        where id = v_id;
       select * into v_liv from public.gls_benefice_evenements where id = v_id;
+      v_borne := coalesce(v_borne, now());
+    else
+      v_borne := v_liv.cree_at;
     end if;
     if v_retour_attendu and not exists (select 1 from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'retour' and id > v_liv.id) then
-      v_jret := coalesce((select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j
-                           where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd and j.cree_at >= v_liv.cree_at), v_aujourdhui);
+      -- (PR 35) jour de l'erreur PROPRE AU RETOUR (journal 046 « attendu » retour, ou retour noté pendant l'attente de la reprise),
+      -- à partir de la livraison de ce cycle ; journal d'avant la 046 : seulement s'il est STRICTEMENT postérieur à la livraison
+      v_jret := (select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j
+                  where j.cmd_id = p_cmd and j.action in ('gls_suivi_erreur', 'gls_suivi_retour_differe')
+                    and ((coalesce(j.details -> 'attendu', '[]'::jsonb) ? 'retour' and j.cree_at >= v_borne)
+                         or (j.action = 'gls_suivi_erreur' and not coalesce(j.details, '{}'::jsonb) ? 'attendu' and j.cree_at > v_borne)));
+      v_jret_inconnu := v_jret is null;   -- aucune trace du jour du retour : jour de la reprise, SIGNALÉ
+      v_jret := coalesce(v_jret, v_aujourdhui);
       insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
       values (p_cmd, 'retour', v_jret, v_liv.vente_ttc, v_liv.vente_ht, v_liv.cout_ht, v_liv.cout_inconnu, v_liv.colis,
               v_liv.gls_ht, v_liv.taux_pct, v_liv.colis_ht, v_liv.benefice, v_liv.etat)
@@ -245,11 +298,11 @@ begin
   end;
   if v_id is not null or v_ret is not null then
     perform interne.l041_journal('gls_suivi_repris', p_cmd, null, null, null,
-      jsonb_build_object('livraison', v_id, 'retour', v_ret, 'jour', v_jour, 'jour_retour', v_jret, 'etat', v_liv.etat));
+      jsonb_build_object('livraison', v_id, 'retour', v_ret, 'jour', v_jour, 'jour_retour', v_jret, 'jour_retour_inconnu', v_jret_inconnu, 'etat', v_liv.etat));
   end if;
   update public.drop_alertes set vue_par = interne.l041_acteur(), vue_at = now() where type = 'a_regulariser' and cle = 'gls_suivi:' || p_cmd and vue_at is null;
   return json_build_object('ok', true, 'deja', v_id is null and v_ret is null, 'livraison_creee', v_id is not null, 'retour_cree', v_ret is not null,
-                           'evenement', v_liv.id, 'jour', v_liv.jour, 'etat', v_liv.etat);
+                           'evenement', v_liv.id, 'jour', v_liv.jour, 'jour_retour', v_jret, 'jour_retour_inconnu', v_jret_inconnu, 'etat', v_liv.etat);
 end $$;
 revoke all on function public.liv_gls_reprendre(text) from public, anon, authenticated;
 grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle administrateur vérifié DANS la fonction
