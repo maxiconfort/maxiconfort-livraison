@@ -1,0 +1,190 @@
+// Test de BOUT EN BOUT de la facture automatique (migration 047) : les VRAIES fonctions sms-avis (v2.6) et send-cmd-sms (v3.3)
+// reçoivent de vraies requêtes HTTP, lisent et écrivent une base EN MÉMOIRE (supabase/tests/outils/faux-supabase.mjs) ; l'appel
+// sms-avis → send-cmd-sms est branché en mémoire et l'API SMS d'OVH est un FAUX qui note chaque message. Aucune base, aucun
+// réseau, aucun SMS réel, aucun secret réel. VALEURS FICTIVES uniquement (dépôt PUBLIC).
+// Lancer : node --test supabase/tests/facture-auto-bout-en-bout.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { register } from 'node:module';
+
+register('./outils/chargeur-faux-supabase.mjs', import.meta.url);
+const SB_URL = 'http://base-fictive.invalid';
+const ENV = { SUPABASE_URL: SB_URL, SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_fictif', INTERNAL_CRON_SECRET: 'cron-de-test-uniquement',
+  OVH_APP_KEY: 'ak-fictive', OVH_APP_SECRET: 'as-fictif', OVH_CONSUMER_KEY: 'ck-fictive', OVH_SMS_SERVICE: 'sms-fictif', OVH_SMS_SENDER: 'FICTIF' };
+const gestionnaires = [];
+globalThis.Deno = { env: { get: (k) => ENV[k] }, serve: (h) => { gestionnaires.push(h); } };
+
+// Faux réseau : OVH (heure + envoi), appel interne vers send-cmd-sms ; toute autre adresse = échec du test
+let OVH = 'ok'; let envoisOvh = []; let appelsInternes = [];
+globalThis.fetch = async (url, init = {}) => {
+  const u = String(url);
+  if (u === 'https://eu.api.ovh.com/1.0/auth/time') return new Response(String(Math.floor(Date.now() / 1000)));
+  if (u === 'https://eu.api.ovh.com/1.0/sms/sms-fictif/jobs') {
+    const corps = JSON.parse(init.body); envoisOvh.push(corps);
+    if (OVH === 'refus') return new Response(JSON.stringify({ message: 'refusé' }), { status: 400 });
+    if (OVH === 'indetermine') return new Response('panne', { status: 503 });
+    return new Response(JSON.stringify({ ids: [1], validReceivers: corps.receivers }), { status: 200 });
+  }
+  if (u === SB_URL + '/functions/v1/send-cmd-sms') {
+    appelsInternes.push(JSON.parse(init.body));
+    return envoyer(new Request('http://x/', { method: 'POST', headers: init.headers, body: init.body }));
+  }
+  throw new Error('appel réseau inattendu : ' + u);
+};
+
+await import('../functions/send-cmd-sms/index.ts');
+const envoyer = gestionnaires[0];
+await import('../functions/sms-avis/index.ts');
+const smsAvis = gestionnaires[1];
+
+const aujourdhui = new Date().toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });
+const hier = (() => { const d = new Date(aujourdhui + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })();
+const JETON = (n) => '0000abcd-0000-4000-8000-' + String(n).padStart(12, '0');
+const LIEN = (n) => 'https://livraison.maxiconfort.fr/facture.html?t=' + JETON(n);
+let num = 0;
+const cmd = (id, o = {}) => ({ id, client: 'Client Fictif', tel: '06000000' + String(++num).padStart(2, '0'), statut: 'livré', stpaie: 'Payé', transporteur: 'RANOU',
+  tracking_transporteur: '', sms_envoyes: [], date_livraison: hier, instr: '', litige_statut: null, litige_clos_at: null, gls_livraison_etat: null,
+  gls_livraison_detail: null, tracking_token: JETON(Number(id.replace(/\D/g, '')) || 1), origine: 'LeBonCoin', paie: 'Espèces', mode_paie: '', payment_source: '', ...o });
+
+function preparer(mode, commandes, historique = []) {
+  globalThis.__FAUSSE_BASE = {
+    commandes, sms_historique: historique, avis_google_recus: [], avis_google_controles: [{ jour: aujourdhui, statut: 'ok' }],
+    avis_relances_bloquees: [], parametres: mode === null ? [] : [{ cle: 'facture_sms_auto', valeur: mode }],
+  };
+  globalThis.__PANNES = []; globalThis.__ECRITURES = []; envoisOvh = []; appelsInternes = []; OVH = 'ok';
+}
+const passer = async (corps = {}) => { const r = await smsAvis(new Request('http://x/', { method: 'POST', headers: { 'x-cron-secret': ENV.INTERNAL_CRON_SECRET }, body: JSON.stringify(corps) }));
+  return { http: r.status, j: await r.json() }; };
+const ligne = (id) => globalThis.__FAUSSE_BASE.commandes.find((c) => c.id === id);
+const messages = () => envoisOvh.map((e) => e.message);
+
+test('interrupteur ÉTEINT (valeur de la migration) : le SMS d’avis part comme avant, sans facture', async () => {
+  preparer('eteint', [cmd('#3001')]);
+  const { http, j } = await passer();
+  assert.equal(http, 200, JSON.stringify(j));
+  assert.equal(j.sent, 1); assert.equal(j.factureAuto.mode, 'eteint');
+  assert.equal(envoisOvh.length, 1);
+  assert.doesNotMatch(messages()[0], /facture/i);
+  assert.match(messages()[0], /s'est bien passee \? Votre avis nous aide beaucoup/);
+  assert.deepEqual(appelsInternes, [{ cmdId: '#3001', type: 'avis' }], 'avecFacture jamais demandé');
+  assert.deepEqual(ligne('#3001').sms_envoyes.map((e) => e.type), ['avis']);
+});
+
+test('réglage ABSENT ou illisible = éteint', async () => {
+  preparer(null, [cmd('#3002')]);
+  assert.equal((await passer()).j.factureAuto.mode, 'eteint');
+  assert.doesNotMatch(messages()[0], /facture/i);
+  preparer('actif', [cmd('#3003')]); globalThis.__PANNES = ['parametres:select'];
+  const { j } = await passer();
+  assert.equal(j.factureAuto.mode, 'eteint'); assert.equal(j.factureAuto.interrupteurIllisible, true);
+  assert.equal(envoisOvh.length, 1); assert.doesNotMatch(messages()[0], /facture/i);
+});
+
+test('APERÇU : le SMS d’avis part SEUL, la liste du jour (numéros et motifs seulement) est gardée dans parametres', async () => {
+  preparer('apercu', [cmd('#3011'), cmd('#3012', { origine: 'TikTok Shop' }), cmd('#3013', { tel: '01 00 00 00 13' })]);
+  const { j } = await passer();
+  assert.equal(j.sent, 2, 'le fixe est refusé par le module OVH avant tout envoi (comportement d’avant)');
+  assert.equal(envoisOvh.length, 2);
+  for (const m of messages()) assert.doesNotMatch(m, /facture/i, 'aucune facture ne part en aperçu');
+  for (const a of appelsInternes) assert.equal(a.avecFacture, undefined);
+  assert.deepEqual(j.factureAuto.inclurait, ['#3011']);
+  assert.deepEqual(j.factureAuto.exclues.map((e) => e.id), ['#3012', '#3013']);
+  assert.match(j.factureAuto.exclues[0].motif, /facturée par TikTok Shop/);
+  assert.match(j.factureAuto.exclues[1].motif, /portable/);
+  const ap = globalThis.__FAUSSE_BASE.parametres.find((p) => p.cle === 'facture_sms_auto_dernier_apercu');
+  const v = JSON.parse(ap.valeur);
+  assert.equal(v.jour, aujourdhui); assert.deepEqual(v.inclurait, ['#3011']);
+  assert.doesNotMatch(ap.valeur, /Client Fictif|0600|01 00|facture\.html/, 'ni nom, ni numéro, ni lien');
+  assert.equal(globalThis.__FAUSSE_BASE.parametres.find((p) => p.cle === 'facture_sms_auto').valeur, 'apercu', 'l’interrupteur n’est jamais modifié');
+  for (const id of ['#3011', '#3012', '#3013']) assert.ok(!ligne(id).sms_envoyes.some((e) => e.type === 'facture'));
+});
+
+test('ACTIF : livrée + payée → UN SMS « facture + avis » avec SON lien, marques posées, historique écrit ; second passage : rien', async () => {
+  preparer('actif', [cmd('#3021', { client: 'Mme Éloïse Fictive' })]);
+  const { j } = await passer();
+  assert.equal(j.sent, 1); assert.equal(j.factureAuto.envoyees, 1);
+  assert.deepEqual(appelsInternes, [{ cmdId: '#3021', type: 'avis', avecFacture: true }]);
+  assert.equal(envoisOvh.length, 1);
+  assert.equal(messages()[0], 'Bonjour Eloise, merci pour votre confiance. Votre facture Maxiconfort : ' + LIEN(3021) +
+    '\nVotre avis nous aide beaucoup : https://g.page/r/CbtQ5liS28rbEBM/review');
+  assert.deepEqual(envoisOvh[0].receivers, ['+33' + ligne('#3021').tel.slice(1)], 'au portable de CETTE commande');
+  assert.deepEqual(ligne('#3021').sms_envoyes.map((e) => [e.type, e.facture ?? e.canal]), [['avis', true], ['facture', 'avis']]);
+  const h = globalThis.__FAUSSE_BASE.sms_historique;
+  assert.equal(h.length, 1); assert.equal(h[0].type_sms, 'avis'); assert.equal(h[0].statut, 'envoyé'); assert.equal(h[0].cmd_id, '#3021');
+  assert.ok(h[0].msg.includes(LIEN(3021)));
+  assert.equal(j.details[0].facture, 'envoyee');
+  envoisOvh = [];
+  const r2 = await passer();
+  assert.equal(envoisOvh.length, 0, 'jamais deux fois');
+  assert.equal(r2.j.sent, 0);
+});
+
+test('ACTIF : exclusions — marketplace, fixe, facture déjà envoyée (JARVIS, historique) : SMS d’avis SEUL ; non payée, SAV, annulée : rien', async () => {
+  const anc = { id: 'sms_ancien', tel: '0699999999', type_sms: 'jarvis', statut: 'envoyé', date_sms: '2026-11-01',
+    msg: 'Bonjour, voici la facture de votre commande 3034 : ' + LIEN(3034) + '\nMaxiconfort' };
+  preparer('actif', [cmd('#3031', { origine: 'Amazon' }), cmd('#3032', { paie: 'TikTok Shop' }), cmd('#3033', { tel: '01 00 00 00 33' }), cmd('#3034'),
+    cmd('#3035', { stpaie: 'Non payé' }), cmd('#SAV3036'), cmd('#3037', { statut: 'annulé' }), cmd('#3038', { sms_envoyes: [{ type: 'facture', at: 'x' }] })], [anc]);
+  const { j } = await passer();
+  assert.equal(j.factureAuto.envoyees, 0);
+  for (const m of messages()) assert.doesNotMatch(m, /facture/i);
+  assert.deepEqual(appelsInternes.map((a) => a.cmdId).sort(), ['#3031', '#3032', '#3033', '#3034', '#3038'], 'les demandes d’avis normales partent');
+  for (const a of appelsInternes) assert.equal(a.avecFacture, undefined, a.cmdId);
+  const motifs = Object.fromEntries(j.factureAuto.exclues.map((e) => [e.id, e.motif]));
+  assert.match(motifs['#3031'], /Amazon/); assert.match(motifs['#3032'], /TikTok Shop/); assert.match(motifs['#3033'], /portable/);
+  assert.match(motifs['#3034'], /historique/); assert.match(motifs['#3038'], /déjà envoyée/);
+  for (const id of ['#3035', '#SAV3036', '#3037']) assert.ok(!appelsInternes.some((a) => a.cmdId === id), id + ' : aucune demande');
+});
+
+test('ACTIF : historique SMS illisible → commande REPORTÉE (aucun SMS), reprise au passage suivant', async () => {
+  preparer('actif', [cmd('#3041')]);
+  const { j: j0 } = await passer({ dryRun: true });
+  assert.equal(j0.details[0].facture, 'inclurait');
+  globalThis.__PANNES = ['sms_historique:recherche']; // seule la recherche du lien échoue (le reste de l'historique se lit)
+  const { j } = await passer();
+  assert.equal(envoisOvh.length, 0, 'aucun SMS sans la vérification');
+  assert.equal(j.details[0].action, 'skip_facture_verif_impossible');
+  assert.deepEqual(ligne('#3041').sms_envoyes, [], 'rien n’est marqué : repris au passage suivant');
+  globalThis.__PANNES = [];
+  const { j: j2 } = await passer();
+  assert.equal(j2.factureAuto.envoyees, 1); assert.match(messages()[0], /Votre facture Maxiconfort/);
+});
+
+test('ACTIF : envoi OVH INDÉTERMINÉ → marques posées quand même (indéterminé), jamais de second envoi ; refus certain → rien de marqué', async () => {
+  preparer('actif', [cmd('#3051')]); OVH = 'indetermine';
+  const { j } = await passer();
+  assert.equal(j.failed, 1); assert.equal(envoisOvh.length, 1);
+  assert.deepEqual(ligne('#3051').sms_envoyes.map((e) => [e.type, e.indetermine]), [['avis', true], ['facture', true]]);
+  assert.match(globalThis.__FAUSSE_BASE.sms_historique[0].statut, /^indéterminé/);
+  OVH = 'ok'; envoisOvh = [];
+  await passer();
+  assert.equal(envoisOvh.length, 0, 'pas de renvoi après un résultat indéterminé');
+
+  preparer('actif', [cmd('#3052')]); OVH = 'refus';
+  await passer();
+  assert.deepEqual(ligne('#3052').sms_envoyes, [], 'refus certain : rien n’est parti, rien de marqué (comme le SMS d’avis d’avant)');
+  assert.equal(globalThis.__FAUSSE_BASE.sms_historique[0].statut, 'échec');
+});
+
+test('send-cmd-sms relit l’interrupteur et la commande : avecFacture sans « actif » = SMS d’avis seul ; depuis l’appli = refusé', async () => {
+  preparer('apercu', [cmd('#3061')]);
+  const r = await envoyer(new Request('http://x/', { method: 'POST', headers: { Authorization: 'Bearer sb_secret_fictif' }, body: JSON.stringify({ cmdId: '#3061', type: 'avis', avecFacture: true }) }));
+  const j = await r.json();
+  assert.equal(j.sent, true); assert.equal(j.facture, false); assert.match(j.factureMotif, /non actif/);
+  assert.doesNotMatch(messages()[0], /facture/i);
+
+  preparer('actif', [cmd('#3062', { stpaie: 'Non payé' })]);
+  const j2 = await (await envoyer(new Request('http://x/', { method: 'POST', headers: { Authorization: 'Bearer sb_secret_fictif' }, body: JSON.stringify({ cmdId: '#3062', type: 'avis', avecFacture: true }) }))).json();
+  assert.equal(j2.facture, false); assert.match(j2.factureMotif, /non payée/);
+
+  preparer('actif', [cmd('#3063')]);
+  const r3 = await envoyer(new Request('http://x/', { method: 'POST', headers: { 'x-app-secret': 'faux' }, body: JSON.stringify({ cmdId: '#3063', type: 'avis', avecFacture: true }) }));
+  assert.notEqual(r3.status, 200); assert.equal(envoisOvh.length, 0);
+});
+
+test('dryRun : la décision facture est montrée même interrupteur éteint, AUCUN envoi, aucune écriture', async () => {
+  preparer('eteint', [cmd('#3071'), cmd('#3072', { origine: 'Cdiscount' })]);
+  const { j } = await passer({ dryRun: true });
+  assert.equal(envoisOvh.length, 0); assert.equal(appelsInternes.length, 0);
+  assert.deepEqual(j.details.map((d) => [d.id, d.action, d.facture?.replace(/ :.*/, '')]), [['#3071', 'would_send', 'inclurait'], ['#3072', 'would_send', 'exclue']]);
+  assert.deepEqual(globalThis.__ECRITURES, []);
+});

@@ -47,6 +47,17 @@
 //     d'avis ne part : ni automatique, ni manuelle sur liste. Alerte Telegram (une fois par
 //     jour, partagee avec sms-avis-relance). Reprise au passage suivant.
 //
+// v2.6 (07/12/2026, migration 047) : FACTURE + AVIS (_shared/facture-auto.ts)
+//   - interrupteur parametres.facture_sms_auto : 'eteint' (defaut) = rien ne change ; 'apercu' = le SMS d'avis part
+//     SEUL comme avant, la reponse (factureAuto) et le reglage facture_sms_auto_dernier_apercu listent les commandes qui
+//     auraient recu leur facture (numeros de commande et motifs seulement) ; 'actif' = send-cmd-sms { avecFacture:true }
+//     ajoute la facture au SMS d'avis (2 SMS au plus) apres avoir RELU la commande et l'interrupteur.
+//   - la facture n'est evaluee que pour une commande qui recoit sa demande d'avis aujourd'hui (toutes les gardes ci-dessus
+//     passees) ; exclusions propres : non payee, annulee, SAV, marketplace qui facture elle-meme, sans portable 06/07,
+//     facture deja envoyee par SMS (sms_envoyes OU lien deja dans sms_historique). Historique illisible en mode actif :
+//     la commande est REPORTEE au passage suivant (fenetre de 3 jours), jamais envoyee sans la verification.
+//   - dryRun / cmdIds : la decision facture est montree quel que soit l'interrupteur (aucun envoi).
+//
 // ⏸️ PAUSE PROVINCE/GLS (v1.2, demande Borhen 17/07/2026) — levee le 14/09
 //   (v1.4) pour les livraisons GLS a partir de AVIS_GLS_DEPUIS ; remplacee le
 //   13/10/2026 par la regle « sur validation » ci-dessus.
@@ -67,6 +78,7 @@ import { livraisonGlsContestee } from '../_shared/avis-gls.ts';
 import {
   type AvisRecu, avisGoogleDejaRecu, relancesAutorisees, ajouterJours, DELAI_ANTI_DOUBLON_JOURS, demandeDueAujourdhui, envoiAutomatiqueAutorise, estSav, evaluerAvis, gardeHistorique, indexerSav, type LigneHisto,
 } from '../_shared/avis-garde.ts';
+import { admissibiliteFacture, CLE_FACTURE_AUTO, CLE_FACTURE_DERNIER_APERCU, modeFacture, motifHistorique, type ModeFacture } from '../_shared/facture-auto.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
 const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -84,7 +96,17 @@ const CORS = {
   'Content-Type': 'application/json',
 };
 
-const COLS = 'id,client,tel,statut,stpaie,transporteur,tracking_transporteur,sms_envoyes,date_livraison,instr,litige_statut,litige_clos_at,gls_livraison_etat,gls_livraison_detail';
+const COLS = 'id,client,tel,statut,stpaie,transporteur,tracking_transporteur,sms_envoyes,date_livraison,instr,litige_statut,litige_clos_at,gls_livraison_etat,gls_livraison_detail,tracking_token,origine,paie,mode_paie,payment_source';
+
+// v2.6 : la facture de cette commande peut-elle accompagner sa demande d'avis ?
+async function factureAdmissible(c: any): Promise<{ ok: true } | { ok: false; motif: string; verifImpossible?: true }> {
+  const a = admissibiliteFacture(c);
+  if (!a.ok) return { ok: false, motif: a.motif };
+  const { data, error } = await sb.from('sms_historique').select('msg').ilike('msg', '%' + a.lien + '%').limit(5);
+  if (error) return { ok: false, motif: 'historique SMS illisible', verifImpossible: true };
+  const deja = motifHistorique((data || []).map((x: any) => x.msg), a.lien);
+  return deja ? { ok: false, motif: deja } : { ok: true };
+}
 
 // v2.1 (02/10/2026) : journal durable des SMS d'avis (anti-doublon par NUMERO, 60 j)
 async function chargerHistoAvis(aujourdhui: string): Promise<LigneHisto[]> {
@@ -157,6 +179,11 @@ Deno.serve(async (req: Request) => {
   if (errRecus) return new Response(JSON.stringify({ error: 'select avis_google_recus failed', details: errRecus.message }), { status: 500, headers: CORS });
   const recus = (recusData || []) as AvisRecu[];
 
+  // v2.6 : interrupteur de la facture automatique (illisible = eteint : le SMS d'avis part seul, comme avant)
+  const { data: pFact, error: errFact } = await sb.from('parametres').select('valeur').eq('cle', CLE_FACTURE_AUTO).maybeSingle();
+  const factureMode: ModeFacture = errFact ? 'eteint' : modeFacture(pFact?.valeur);
+  const factureAuto = { mode: factureMode, interrupteurIllisible: errFact ? true : undefined, inclurait: [] as string[], exclues: [] as { id: string; motif: string }[], envoyees: 0 };
+
   // v2.5 : VERROU — sans controle Google reussi du jour meme, AUCUNE demande d'avis ne part
   // (decision Borhen du 13/10/2026 au soir : un client peut avoir laisse un avis spontanement
   // avant notre premiere demande). Vaut pour le passage automatique ET pour l'envoi manuel sur
@@ -172,7 +199,7 @@ Deno.serve(async (req: Request) => {
       alerteControle = ok ? 'alerte Telegram envoyee' : 'ALERTE NON ENVOYEE (Telegram indisponible)';
     }
     return new Response(JSON.stringify({
-      ok: true, version: 'v2.5', dryRun, simulation, valides: valides ? valides.length : undefined, controleGoogle, alerteControle,
+      ok: true, version: 'v2.6', dryRun, simulation, valides: valides ? valides.length : undefined, controleGoogle, alerteControle,
       demandesRetenues: true, scanned: 0, sent: 0, skipped: 0, failed: 0, duration_ms: Date.now() - t0, details: [],
     }), { headers: CORS });
   }
@@ -248,22 +275,41 @@ Deno.serve(async (req: Request) => {
     const contestee = await livraisonGlsContestee(c);
     if (contestee) { skipped++; details.push({ ...base, action: 'skip_suspendu', motif: contestee, client: c.client }); continue; }
 
+    // v2.6 : facture + avis (evaluee seulement quand la demande d'avis part aujourd'hui)
+    let facture: string | undefined; let avecFacture = false;
+    if (factureMode !== 'eteint' || dryRun) {
+      const fa = await factureAdmissible(c);
+      if (fa.ok) {
+        avecFacture = factureMode === 'actif' && !dryRun;
+        facture = avecFacture ? 'demandee' : 'inclurait';
+        factureAuto.inclurait.push(c.id);
+      } else if (fa.verifImpossible && factureMode === 'actif' && !dryRun) {
+        // jamais de SMS d'avis sans la facture faute d'avoir pu verifier : la commande est reprise au passage suivant
+        skipped++; details.push({ ...base, action: 'skip_facture_verif_impossible', motif: fa.motif }); continue;
+      } else {
+        facture = 'exclue : ' + fa.motif;
+        factureAuto.exclues.push({ id: c.id, motif: fa.motif });
+      }
+    }
+
     if (dryRun) {
       sent++;
       histo.push({ tel, type_sms: 'avis', statut: 'envoyé', date_sms: aujourdhui });
-      details.push({ ...base, action: 'would_send', client: c.client, to: tel, reprise: ev.historique ? ev.cloture : undefined, surValidation: auto ? undefined : true });
+      details.push({ ...base, action: 'would_send', client: c.client, to: tel, reprise: ev.historique ? ev.cloture : undefined, surValidation: auto ? undefined : true, facture });
       continue;
     }
     try {
       const resp = await fetch(`${SB_URL}/functions/v1/send-cmd-sms`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${SB_SR_KEY}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cmdId: c.id, type: 'avis' }),
+        body: JSON.stringify(avecFacture ? { cmdId: c.id, type: 'avis', avecFacture: true } : { cmdId: c.id, type: 'avis' }),
       });
       const data = await resp.json().catch(() => ({}));
       // v2.1 : memoriser l'essai pour la suite du passage (2e commande du meme client)
       if (!data.skipped) histo.push({ tel, type_sms: 'avis', statut: data.sent ? 'envoyé' : 'échec', date_sms: aujourdhui });
-      if (data.sent) { sent++; details.push({ ...base, action: 'sent', to: data.to }); }
+      if (avecFacture) facture = data.facture === true ? (data.sent ? 'envoyee' : 'envoi_echoue_ou_indetermine') : ('non ajoutee : ' + (data.factureMotif || data.reason || data.error || '?'));
+      if (data.sent && data.facture === true) factureAuto.envoyees++;
+      if (data.sent) { sent++; details.push({ ...base, action: 'sent', to: data.to, facture }); }
       else if (data.skipped) { skipped++; details.push({ ...base, action: 'skip_send', reason: data.reason }); }
       else { failed++; details.push({ ...base, action: 'failed', error: data.error }); }
     } catch (e: any) {
@@ -271,8 +317,14 @@ Deno.serve(async (req: Request) => {
     }
   }
 
+  // v2.6 : mode apercu (passage reel) -> la liste du jour est gardee dans parametres (numeros de commande et motifs seulement)
+  if (factureMode === 'apercu' && !dryRun) {
+    const { error: errAp } = await sb.from('parametres').upsert({ cle: CLE_FACTURE_DERNIER_APERCU, valeur: JSON.stringify({ jour: aujourdhui, a: new Date().toISOString(), inclurait: factureAuto.inclurait, exclues: factureAuto.exclues }) }, { onConflict: 'cle' });
+    if (errAp) console.warn('sms-avis: apercu facture non enregistre : ' + errAp.message);
+  }
+
   return new Response(JSON.stringify({
-    ok: true, version: 'v2.5', dryRun, simulation, valides: valides ? valides.length : undefined, controleGoogle, demandesRetenues: false, dateCible, scanned, sent, skipped, failed,
-    duration_ms: Date.now() - t0, details,
+    ok: true, version: 'v2.6', dryRun, simulation, valides: valides ? valides.length : undefined, controleGoogle, demandesRetenues: false, dateCible, scanned, sent, skipped, failed,
+    factureAuto, duration_ms: Date.now() - t0, details,
   }), { headers: CORS });
 });

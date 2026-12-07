@@ -2,7 +2,11 @@
 // Reproduit la sémantique PostgREST / SQL des filtres utilisés par la fonction : un filtre sur une valeur NULL est faux
 // (eq, neq, in, not in, like…), sauf « is.null ». Les lignes viennent de globalThis.__FAUSSE_BASE[table] ; chaque requête
 // est notée dans globalThis.__REQUETES (table, colonnes, head) pour vérifier la charge.
-const motif = (p, i) => new RegExp('^' + String(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.') + '$', i ? 'i' : '');
+// 07/12/2026 (facture automatique) : écritures simulées insert / update / upsert, appliquées à la fausse base et notées dans
+// globalThis.__ECRITURES (table, op, valeurs) ; globalThis.__PANNES = ['table:op', …] fait échouer une opération (op = select,
+// insert, update, upsert ; « recherche » = lecture filtrée par ilike) avec { error }. LIKE / ILIKE couvrent aussi les retours à
+// la ligne, comme en SQL.
+const motif = (p, i) => new RegExp('^' + String(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.') + '$', i ? 'is' : 's');
 const vide = (v) => v === null || v === undefined;
 function cond(col, op, val) {
   return (r) => {
@@ -38,7 +42,7 @@ class Requete {
   gte(c, v) { this.filtres.push(cond(c, 'gte', v)); return this; }
   lte(c, v) { this.filtres.push(cond(c, 'lte', v)); return this; }
   like(c, v) { this.filtres.push(cond(c, 'like', v)); return this; }
-  ilike(c, v) { this.filtres.push(cond(c, 'ilike', v)); return this; }
+  ilike(c, v) { this.filtres.push(cond(c, 'ilike', v)); this.recherche = true; return this; }
   in(c, l) { this.filtres.push((r) => !vide(r[c]) && l.map(String).includes(String(r[c]))); return this; }
   not(c, op, v) { const f = cond(c, op, v); this.filtres.push((r) => (vide(r[c]) && op !== 'is' ? false : !f(r))); return this; }
   or(ch) { this.filtres.push(ouLogique(ch)); return this; }
@@ -47,7 +51,23 @@ class Requete {
   range(de, a) { this.de = de; this.a = a; return this; }
   limit(n) { this.lim = n; return this; }
   maybeSingle() { this.unique = true; return this; }
+  insert(v) { this.op = 'insert'; this.valeurs = v; return this; }
+  update(v) { this.op = 'update'; this.valeurs = v; return this; }
+  upsert(v, o = {}) { this.op = 'upsert'; this.valeurs = v; this.conflit = o.onConflict || 'id'; return this; }
+  ecrire() {
+    const base = ((globalThis.__FAUSSE_BASE ||= {})[this.table] ||= []);
+    (globalThis.__ECRITURES ||= []).push({ table: this.table, op: this.op, valeurs: JSON.parse(JSON.stringify(this.valeurs)) });
+    const lignes = Array.isArray(this.valeurs) ? this.valeurs : [this.valeurs];
+    if (this.op === 'insert') for (const l of lignes) base.push({ ...l });
+    else if (this.op === 'update') for (const r of base.filter((x) => this.filtres.every((f) => f(x)))) Object.assign(r, JSON.parse(JSON.stringify(this.valeurs)));
+    else for (const l of lignes) { const r = base.find((x) => String(x[this.conflit]) === String(l[this.conflit])); if (r) Object.assign(r, l); else base.push({ ...l }); }
+    return { data: null, error: null };
+  }
   executer() {
+    const pannes = globalThis.__PANNES || [];
+    if (this.recherche && !this.op && pannes.includes(this.table + ':recherche')) return { data: null, error: { message: 'panne simulée ' + this.table + ':recherche' } };
+    if (pannes.includes(this.table + ':' + (this.op || 'select'))) return { data: null, error: { message: 'panne simulée ' + this.table + ':' + (this.op || 'select') } };
+    if (this.op) return this.ecrire();
     (globalThis.__REQUETES ||= []).push({ table: this.table, cols: this.cols, head: !!this.opts.head });
     let l = (globalThis.__FAUSSE_BASE?.[this.table] || []).filter((r) => this.filtres.every((f) => f(r)));
     const count = this.opts.count === 'exact' && !globalThis.__SANS_COMPTE ? l.length : null; // __SANS_COMPTE : la base ne rend pas le nombre exact

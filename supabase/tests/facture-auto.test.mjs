@@ -1,0 +1,107 @@
+// Tests unitaires de supabase/functions/_shared/facture-auto.ts (facture automatique par SMS après livraison, migration 047).
+// Lancer : node --test supabase/tests/facture-auto.test.mjs
+// VALEURS FICTIVES uniquement (dépôt PUBLIC) : aucun client, aucun numéro, aucun prix réel.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+globalThis.Deno ??= { env: { get: () => undefined } }; // ovh-sms.ts lit ses réglages à l'import (aucun secret ici)
+const F = await import('../functions/_shared/facture-auto.ts');
+const { mesureSms } = await import('../functions/_shared/jarvis-action-logique.ts');
+
+const JETON = '0123abcd-0000-4000-8000-00000000beef'; // forme d'un jeton de l'appli (UUID), fictif
+const LIEN = 'https://livraison.maxiconfort.fr/facture.html?t=' + JETON;
+const LIEN_AVIS = 'https://g.page/r/exemple-fictif/review';
+const cmd = (o = {}) => ({ id: '#2000', client: 'Client Fictif', tel: '06 00 00 00 00', statut: 'livré', stpaie: 'Payé', tracking_token: JETON,
+  origine: 'LeBonCoin', paie: 'Espèces', mode_paie: '', payment_source: '', sms_envoyes: [], ...o });
+
+test('interrupteur : seules les valeurs exactes allument quelque chose ; tout le reste = éteint', () => {
+  assert.equal(F.modeFacture('actif'), 'actif');
+  assert.equal(F.modeFacture(' ACTIF '), 'actif');
+  assert.equal(F.modeFacture('apercu'), 'apercu');
+  assert.equal(F.modeFacture('aperçu'), 'apercu');
+  for (const v of ['eteint', '', null, undefined, '1', 'oui', 'true', 'on', 'actif!', 'actifs']) assert.equal(F.modeFacture(v), 'eteint', String(v));
+});
+
+test('commande livrée, payée, portable, jeton : admissible avec SON lien', () => {
+  const a = F.admissibiliteFacture(cmd());
+  assert.equal(a.ok, true);
+  assert.equal(a.lien, LIEN);
+  assert.equal(F.admissibiliteFacture(cmd({ tel: '+33 7 00 00 00 00' })).ok, true);
+});
+
+test('exclusions : annulée, non livrée, non payée, SAV, sans jeton, sans portable', () => {
+  const motif = (o) => { const a = F.admissibiliteFacture(cmd(o)); assert.equal(a.ok, false, JSON.stringify(o)); return a.motif; };
+  assert.match(motif({ statut: 'annulé' }), /annulée/);
+  assert.match(motif({ statut: 'en-route' }), /non livrée/);
+  assert.match(motif({ stpaie: 'Non payé' }), /non payée/);
+  assert.match(motif({ stpaie: '' }), /non payée/);
+  assert.match(motif({ stpaie: 'Partiel' }), /non payée/);
+  assert.match(motif({ id: '#SAV1234567' }), /SAV/);
+  assert.match(motif({ tracking_token: '' }), /jeton/);
+  assert.match(motif({ tel: '' }), /téléphone/);
+  assert.match(motif({ tel: '01 00 00 00 00' }), /portable/);
+  assert.match(motif({ tel: '09 00 00 00 00' }), /portable/);
+  assert.match(motif({ tel: '06 00 00 00' }), /portable/);
+  assert.equal(F.admissibiliteFacture(null).ok, false);
+});
+
+test('marketplaces qui facturent elles-mêmes : exclues par origine, mode de paiement ou source ; Leboncoin et le site restent', () => {
+  for (const o of [{ origine: 'TikTok Shop' }, { origine: 'Amazon' }, { origine: 'cdiscount' }, { origine: 'ManoMano' }, { paie: 'TikTok Shop' },
+    { paie: 'Manomano' }, { paie: 'Autre plateforme' }, { mode_paie: 'Fnac Darty' }, { payment_source: 'TIKTOK' }]) {
+    const a = F.admissibiliteFacture(cmd(o));
+    assert.equal(a.ok, false, JSON.stringify(o));
+    assert.match(a.motif, /facturée par/);
+  }
+  for (const o of [{ origine: 'LeBonCoin' }, { origine: 'Site Maxiconfort' }, { origine: 'Appel direct' }, { paie: 'LeBonCoin' }, { payment_source: 'LEBONCOIN' }, { origine: 'TikTok Ads' }]) {
+    assert.equal(F.admissibiliteFacture(cmd(o)).ok, true, JSON.stringify(o));
+  }
+});
+
+test('une seule fois : marque « facture » de sms_envoyes (même indéterminée) ou lien déjà dans l’historique', () => {
+  assert.match(F.admissibiliteFacture(cmd({ sms_envoyes: [{ type: 'facture', at: 'x' }] })).motif, /déjà envoyée/);
+  assert.match(F.admissibiliteFacture(cmd({ sms_envoyes: [{ type: 'facture', at: 'x', indetermine: true }] })).motif, /déjà envoyée/);
+  assert.equal(F.admissibiliteFacture(cmd({ sms_envoyes: [{ type: 'veille' }, { type: 'depart' }] })).ok, true);
+  assert.match(F.motifHistorique(['Bonjour, voici la facture de votre commande 2000 : ' + LIEN + '\nMaxiconfort'], LIEN), /historique/);
+  assert.equal(F.motifHistorique(['autre SMS', null, 'facture.html?t=autre-jeton-0000'], LIEN), null);
+});
+
+test('texte facture + avis : deux lignes, sans accent, lien de la facture puis lien d’avis, 2 SMS au plus', () => {
+  const t = F.texteAvisFacture('Mme Éloïse Fictive', LIEN, LIEN_AVIS);
+  assert.equal(t.texte, 'Bonjour Eloise, merci pour votre confiance. Votre facture Maxiconfort : ' + LIEN + '\nVotre avis nous aide beaucoup : ' + LIEN_AVIS);
+  assert.equal(t.sms, 2, 'deux liens = deux SMS');
+  assert.equal(mesureSms(t.texte).codage, 'GSM-7');
+  assert.ok(t.texte.indexOf(LIEN) < t.texte.indexOf(LIEN_AVIS));
+});
+
+test('prénom : civilité retirée, caractères spéciaux retirés, nom absent ou trop long = sans prénom ou coupé', () => {
+  assert.equal(F.prenomSms('M. Jean-Pierre Fictif'), 'Jean-Pierre');
+  assert.equal(F.prenomSms('Madame Zoé'), 'Zoe');
+  assert.equal(F.prenomSms('😀 Test'), 'Test', 'emoji retiré');
+  assert.equal(F.prenomSms('😀'), '');
+  assert.equal(F.prenomSms(''), '');
+  assert.equal(F.prenomSms('A'.repeat(50)).length, 20);
+  assert.match(F.texteAvisFacture('', LIEN, LIEN_AVIS).texte, /^Bonjour, merci/);
+  assert.match(F.texteAvisFacture('{}[]', LIEN, LIEN_AVIS).texte, /^Bonjour, merci/, 'jamais de caractère d’extension GSM dans le prénom');
+});
+
+test('texte trop long : refus (le SMS d’avis partira seul), jamais plus de 2 SMS', () => {
+  const r = F.texteAvisFacture('Fictif', LIEN, 'https://exemple.test/' + 'a'.repeat(200));
+  assert.ok('erreur' in r);
+  assert.match(r.erreur, /trop long/);
+});
+
+test('marques posées après envoi : avis + facture, indéterminé noté', () => {
+  assert.deepEqual(F.marquesAvisFacture('T'), [{ type: 'avis', at: 'T', facture: true }, { type: 'facture', at: 'T', canal: 'avis' }]);
+  assert.deepEqual(F.marquesAvisFacture('T', true).map((m) => m.indetermine), [true, true]);
+});
+
+test('migration 047 : interrupteur ÉTEINT par défaut, valeur existante jamais écrasée, retour arrière fourni', () => {
+  const sql = fs.readFileSync(new URL('../migrations/047_facture_sms_auto.sql', import.meta.url), 'utf8');
+  const actif = sql.split(/\r?\n/).map((l) => l.replace(/--.*$/, '')).join('\n');
+  assert.match(actif, /insert into public\.parametres \(cle, valeur\) values\s+\('facture_sms_auto', 'eteint'\)/);
+  assert.match(actif, /on conflict \(cle\) do nothing/);
+  assert.doesNotMatch(actif, /'actif'|'apercu'/, 'la migration n’allume jamais rien');
+  assert.doesNotMatch(actif, /\b(update|delete|drop|create)\b/i, 'aucune autre écriture, aucun objet créé');
+  assert.match(sql, /RETOUR ARRIÈRE[\s\S]*update public\.parametres set valeur = 'eteint'[\s\S]*delete from public\.parametres where cle in \('facture_sms_auto', 'facture_sms_auto_dernier_apercu'\)/);
+});
