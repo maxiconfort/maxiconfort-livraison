@@ -1,5 +1,8 @@
--- 046 (07/12/2026) : BÉNÉFICE GLS, CORRECTIF COURT. La 045 est appliquée et n'est pas modifiée : deux de ses fonctions sont
+-- 046 (07/12/2026) : BÉNÉFICE GLS, CORRECTIF COURT. La 045 est appliquée et n'est pas modifiée : trois de ses fonctions sont
 -- remplacées (même nom, même signature), liv_benefice_jour est enveloppée, un déclencheur est ajouté au journal.
+--
+-- 0. COLIS DES LITS COFFRES : 2 colis seuls, 3 avec matelas (la 045 en comptait 1 et 2 : bénéfice trop haut d'un colis). Les
+--    livraisons déjà inscrites ne sont pas recalculées.
 --
 -- 1. FONCTIONNEMENT NORMAL — pièce GLS confirmée livrée (drop_confirmer_livraison) alors que son prix de revient manque : la 041
 --    fige un coût VIDE (pieces_couts, source « inconnu »). La 045 relisait ce vide pour toujours : « Régulariser » ne complétait
@@ -23,8 +26,8 @@
 --   alter function interne.l045_benefice_jour(text) set schema public;
 --   alter function public.l045_benefice_jour(text) rename to liv_benefice_jour;
 --   grant execute on function public.liv_benefice_jour(text) to anon;
---   -- rejouer, tels quels, les blocs « create or replace function interne.l045_cout_piece » et « create or replace function
---   -- public.liv_gls_reprendre » de la 045 (et leurs « revoke » / « grant ») ;
+--   -- rejouer, tels quels, les blocs « create or replace function interne.l045_colis », « create or replace function
+--   -- interne.l045_cout_piece » et « create or replace function public.liv_gls_reprendre » de la 045 (et leurs « revoke » / « grant ») ;
 --   commit;
 
 begin;
@@ -36,6 +39,33 @@ begin
     raise exception 'Contrôle 046 : migration 045 absente — l''appliquer d''abord. Migration annulée.';
   end if;
 end $$;
+
+-- 0. NOMBRE DE COLIS : la règle 045 (1 par article, 2 par ensemble) ; un lit coffre (fiche de catégorie « Lit coffre », seule
+--    ou composant d'un ensemble) compte UN colis de plus : coffre seul = 2, coffre + matelas = 3.
+create or replace function interne.l045_colis(p_lignes jsonb, p_produit text, p_qte integer) returns integer
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare v_lignes jsonb; l jsonb; v_pid text; v_n integer := 0; v_ens boolean; v_coffres integer;
+begin
+  if jsonb_typeof(p_lignes) = 'array' and jsonb_array_length(p_lignes) > 0 then v_lignes := p_lignes;
+  else v_lignes := jsonb_build_array(jsonb_build_object('produit', p_produit, 'qte', p_qte)); end if;
+  for l in select x.value from jsonb_array_elements(v_lignes) x loop
+    if jsonb_typeof(l) <> 'object' then continue; end if;
+    v_pid := interne.l045_produit_ligne(l ->> 'produitId', coalesce(nullif(l ->> 'nom', ''), l ->> 'produit'));
+    if v_pid is null then return null; end if;   -- article non reconnu : nombre de colis INCONNU (complété plus tard)
+    v_ens := false; v_coffres := 0;
+    select jsonb_typeof(composants) = 'array' and jsonb_array_length(composants) > 0,
+           case when cat = 'Lit coffre' then 1 else 0 end into v_ens, v_coffres from public.produits where id = v_pid;
+    if coalesce(v_ens, false) then
+      select coalesce(v_coffres, 0) + coalesce(sum(interne.l040_qte(c.value -> 'qte')), 0)::integer into v_coffres
+        from public.produits p cross join lateral jsonb_array_elements(p.composants) c
+        join public.produits f on f.id = c.value ->> 'id'
+       where p.id = v_pid and f.cat = 'Lit coffre';
+    end if;
+    v_n := v_n + interne.l040_qte(l -> 'qte') * (case when coalesce(v_ens, false) then 2 else 1 end + coalesce(v_coffres, 0));
+  end loop;
+  return v_n;
+end $$;
+revoke all on function interne.l045_colis(jsonb, text, integer) from public, anon, authenticated;
 
 -- 1. coût EFFECTIF d'une pièce (même source pour la livraison GLS figée et sa régularisation) : la 045, sauf le coût figé vide
 create or replace function interne.l045_cout_piece(p_piece bigint, out cout numeric, out source text)

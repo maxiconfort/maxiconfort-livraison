@@ -191,6 +191,21 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const nosLivreurs = await un(P, "select (interne.l041_marge('#N1') ->> 'cout_inconnu')::int as n");
   test('bénéfice de nos livreurs (041) non touché : le coût figé vide y reste inconnu', nosLivreurs.n === 1, nosLivreurs);
 
+  // COLIS DES LITS COFFRES : seul = 2, avec matelas (deux lignes ou ensemble) = 3 ; les autres articles inchangés
+  await q(P, `insert into public.produits (id, nom, cat, prix, stock, composants) values
+    ('cof', 'Coffre fictif', 'Lit coffre', 300, 5, null), ('mat', 'Matelas fictif', 'Matelas', 100, 5, null),
+    ('pcof', 'Pack coffre fictif', 'Ensemble', 400, 5, '[{"id":"cof","qte":1},{"id":"mat","qte":1}]'::jsonb),
+    ('ens', 'Ensemble fictif', 'Ensemble', 200, 5, '[{"id":"pa","qte":1},{"id":"mat","qte":1}]'::jsonb)`);
+  const colis = async (lignes) => (await un(P, 'select interne.l045_colis($1::jsonb, null, null) as n', [JSON.stringify(lignes)])).n;
+  const c1 = await colis([{ produitId: 'cof', qte: 1 }]), c2 = await colis([{ produitId: 'cof', qte: 1 }, { produitId: 'mat', qte: 1 }]),
+    c3 = await colis([{ produitId: 'pcof', qte: 1 }]), c4 = await colis([{ produitId: 'cof', qte: 2 }]),
+    c5 = await colis([{ produitId: 'ens', qte: 1 }]), c6 = await colis([{ produitId: 'mat', qte: 2 }]), c7 = await colis([{ produitId: 'inconnu', qte: 1 }]);
+  test('colis : coffre seul 2, coffre + matelas 3, pack coffre 3, deux coffres 4', c1 === 2 && c2 === 3 && c3 === 3 && c4 === 4, { c1, c2, c3, c4 });
+  test('colis : ensemble sans coffre 2, deux matelas 2, article non reconnu inconnu (inchangés)', c5 === 2 && c6 === 2 && c7 === null, { c5, c6, c7 });
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('cof', 30, 'CUMP')");
+  await cmd('#C1', [{ produitId: 'cof', qte: 1 }], 120); await livreGls('#C1');
+  test('livraison d\'un coffre : 2 colis comptés (100 × 0,95 − 30 − 24 = 41)', (await ev('#C1'))[0].colis === 2 && Number((await ev('#C1'))[0].benefice) === 41, await ev('#C1'));
+
   console.log('\nB bis. 046 — PANNES : jamais d\'alerte fermée ni de chiffre faux présenté comme sûr');
   // P1 rejoué : retrait perdu
   await cmd('#P4', [{ produitId: 'pb', qte: 1 }], 120); await livreGls('#P4');
@@ -238,7 +253,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const m45 = lireMigration('045_encaissements_gls.sql').split('\r').join(''), m46 = lireMigration('046_gls_court.sql').split('\r').join('');
   const bloc = (s, debut) => { const i = s.indexOf(debut); const j = s.indexOf('\nrevoke all on function', i); const k = s.indexOf('\n', j + 1);
     let fin = k; if (s.slice(k + 1).startsWith('grant execute')) fin = s.indexOf('\n', k + 1); return s.slice(i, fin + 1); };
-  const rejeu = bloc(m45, 'create or replace function interne.l045_cout_piece') + bloc(m45, 'create or replace function public.liv_gls_reprendre');
+  const rejeu = bloc(m45, 'create or replace function interne.l045_colis') + bloc(m45, 'create or replace function interne.l045_cout_piece') + bloc(m45, 'create or replace function public.liv_gls_reprendre');
   const ra = m46.indexOf('--   begin;'), rb = m46.indexOf('--   commit;', ra);
   const retour = m46.slice(ra, rb + '--   commit;'.length).split('\n').map((l) => l.replace(/^--   /, '')).filter((l) => !/^-- /.test(l))
     .map((l) => (l === 'commit;' ? rejeu + l : l)).join('\n');
