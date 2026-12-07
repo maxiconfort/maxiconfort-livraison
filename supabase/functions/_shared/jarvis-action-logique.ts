@@ -400,19 +400,33 @@ const MOT_HORS_VILLE = new RegExp(`^(?=(?:${MOTS_VOIE}|${MOTS_ACCES})[\\s.])|^(?
 // Doute = pas de ville (le code postal reste) : après le premier mot, chaque mot doit être une particule de nom de commune ou en suivre une
 // (« Noisy le Grand », « Villeneuve Saint Georges »). « Paris M. Dupont » ou « Paris Dupont » ne passent pas : jamais un nom de personne.
 const PARTICULE = /^(?:le|la|les|de|des|du|en|sur|sous|aux|au|à|lès|lez|et|saint|sainte|st\.?|ste\.?)$/i;
-const formeDeCommune = (v: string) => v.split(/\s+/).every((m, i, l) => i === 0 || PARTICULE.test(m) || PARTICULE.test(l[i - 1]) || /^[dl]['’]/i.test(m));
-function villeSeule(suite: string): string | null {
+// « de » et « du » ouvrent aussi un nom de personne : acceptés seulement devant une autre particule (« de la Grange »).
+const formeDeCommune = (v: string) => v.split(/\s+/).every((m, i, l) => i === 0 || (/^(?:de|du)$/i.test(m) ? PARTICULE.test(l[i + 1] ?? '') : PARTICULE.test(m) || PARTICULE.test(l[i - 1]) || /^[dl]['’]/i.test(m)));
+// Communes d'Île-de-France composées SANS particule : liste fermée, on rend ces mots-là et rien de ce qui suit.
+const COMPOSEES = ['athis mons', 'blanc mesnil', 'bois colombes', 'boulogne billancourt', 'brie comte robert', 'cergy pontoise', 'chatenay malabry', 'claye souilly', 'corbeil essonnes', 'evry courcouronnes',
+  'la garenne colombes', 'le blanc mesnil', 'le kremlin bicetre', 'le plessis robinson', 'levallois perret', 'maisons alfort', 'maisons laffitte', 'mitry mory', 'neuilly plaisance', 'pontault combault', 'ris orangis', 'rueil malmaison', 'viry chatillon'];
+const sansAccents = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+function communeComposee(v: string): string | null {
+  const morceaux = v.split(/([\s-]+)/); // les séparateurs saisis sont gardés
+  for (const c of COMPOSEES) { const debut = morceaux.slice(0, c.split(' ').length * 2 - 1).join(''); if (sansAccents(debut).replace(/[\s-]+/g, ' ') === c) return debut; }
+  return null;
+}
+// Paris, Lyon et Marseille, reconnues avec leur département : le nom seul, tout ce qui suit est écarté (« Paris de Dupont » = « Paris »).
+const GRANDES: [string, RegExp][] = [['75', /^Paris(?![-\p{L}\d])/iu], ['69', /^Lyon(?![-\p{L}\d])/iu], ['13', /^Marseille(?![-\p{L}\d])/iu]];
+function villeSeule(suite: string, cp: string): string | null {
   const reste = suite.replace(/\s+cedex(\s+\d+)?\b.*$/i, '').replace(/\s+France\s*$/i, '');
   const arr = reste.match(/^(?:Paris|Lyon|Marseille)\s+\d{1,2}\s*(?:er|e|ème|eme)(?![\p{L}\d])/iu);
+  const grande = arr ? undefined : GRANDES.find(([d, motif]) => cp.startsWith(d) && motif.test(reste));
+  if (grande) return reste.match(grande[1])![0];
   let v = arr ? arr[0] : (reste.match(/^[\p{L}'’. -]+/u)?.[0] ?? '').split(/\s-\s/)[0];
   const mot = v.match(MOT_HORS_VILLE); if (mot) v = v.slice(0, mot.index);
   const ville = texte(v.replace(/[\s.'’-]+$/, ''), 40).trim();
-  return ville && (arr || formeDeCommune(ville)) ? ville : null;
+  return communeComposee(ville) ?? (ville && (arr || formeDeCommune(ville)) ? ville : null);
 }
 function cpVilleApercu(adresse: string): { cp: string | null; ville: string | null } {
   const entree = (i: number) => ENTREE_AVANT.test(adresse.slice(0, i));
   const m = [...adresse.matchAll(/\b(\d{5})\b[^\S\r\n]*,?[^\S\r\n]*([^,\d\s][^,\r\n]*)/g)].filter((x) => !entree(x.index!) && !/^france$/i.test(x[2].trim())).pop();
-  if (m) return { cp: m[1], ville: villeSeule(m[2]) };
+  if (m) return { cp: m[1], ville: villeSeule(m[2], m[1]) };
   const seul = [...adresse.matchAll(/\b\d{5}\b/g)].filter((x) => !entree(x.index!)).pop();
   return { cp: seul ? seul[0] : null, ville: null };
 }

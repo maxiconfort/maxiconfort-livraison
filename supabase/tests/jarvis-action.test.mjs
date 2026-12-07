@@ -993,6 +993,19 @@ test('v2.25 aperçu : « code d’accès » n’est pas un code postal ; lieu-di
 
 test('v2.25 aperçu : doute = code postal seul ; un nom de personne collé à la ville n’est jamais transmis', () => {
   const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
-  for (const a of ['75012 Paris M. Dupont', '75012 Paris Dupont', '75012 Paris Mme Fictive', '75012, Paris Monsieur Fictif Jean', '75012 Paris de M. Dupont']) assert.deepEqual(lu(a), ['75012', null], a);
+  for (const a of ['75012 Paris M. Dupont', '75012 Paris Dupont', '75012 Paris Mme Fictive', '75012, Paris Monsieur Fictif Jean', '75012 Paris de M. Dupont', '75012 Paris de Dupont']) assert.deepEqual(lu(a), ['75012', 'Paris'], a);
   for (const v of ['Noisy le Grand', 'Villeneuve Saint Georges', 'Saint Maur des Fossés', 'Aulnay sous Bois', 'Le Perreux sur Marne', 'Ivry sur Seine', 'Saint Cyr au Mont d’Or', 'La Courneuve', 'Fontenay aux Roses']) assert.deepEqual(lu('1 rue Fictive 94000 ' + v), ['94000', v], v);
+});
+
+test('v2.25 revue #39 : commune composée sans particule lue sans son complément ; « de Dupont » jamais transmis', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 92100 Boulogne Billancourt'), ['92100', 'Boulogne Billancourt']);
+  assert.deepEqual(lu('1 rue Fictive 92100 Boulogne Billancourt Dupont'), ['92100', 'Boulogne Billancourt']);
+  assert.deepEqual(lu('92100, BOULOGNE-BILLANCOURT'), ['92100', 'BOULOGNE-BILLANCOURT']);
+  assert.deepEqual(lu('92290 Châtenay Malabry de M. Fictif'), ['92290', 'Châtenay Malabry']);
+  assert.deepEqual(lu('94270 Le Kremlin Bicêtre'), ['94270', 'Le Kremlin Bicêtre']);
+  assert.deepEqual(lu('94100 Saint Maur des Fossés'), ['94100', 'Saint Maur des Fossés']);
+  assert.deepEqual(lu('78580 Saint Germain de la Grange'), ['78580', 'Saint Germain de la Grange']);
+  for (const a of ['93100 Montreuil de Dupont', '93100 Montreuil du Pont', '93100 Montreuil Dupont']) assert.deepEqual(lu(a), ['93100', null], a);
+  assert.deepEqual(lu('69003 Lyon Dupont'), ['69003', 'Lyon']);
 });
