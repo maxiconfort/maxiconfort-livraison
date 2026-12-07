@@ -1039,3 +1039,15 @@ test('v2.25 revue #39 : « France » est gardé quand il fait partie du nom de l
   assert.deepEqual(lu('95700 Roissy-en-France'), ['95700', 'Roissy-en-France']);
   assert.deepEqual(lu('94140 Alfortville France'), ['94140', 'Alfortville']);
 });
+
+test('v2.25 revue #39 : code d’accès à la ligne suivante jamais rendu ; un nom derrière une particule n’est jamais une ville', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive, digicode :\n45678'), [null, null]);
+  assert.deepEqual(lu('1 rue Fictive, code\r\n45678 gauche'), [null, null]);
+  assert.deepEqual(lu('94140 Alfortville, digicode :\r\n45678 gauche'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive code A12\n94140 Alfortville'), ['94140', 'Alfortville']);
+  for (const a of ['93100 Montreuil le Dupont', '93100 Montreuil de la Fontaine', '93100 Montreuil sur Dupont', '94000 Saint Maur Dupont']) assert.deepEqual(lu(a), ['93100' === a.slice(0, 5) ? '93100' : '94000', null], a);
+  assert.deepEqual(lu('93160 Noisy le Grand Dupont'), ['93160', 'Noisy le Grand']);
+  assert.deepEqual(lu('94240 L’Haÿ les Roses'), ['94240', 'L’Haÿ les Roses']);
+  assert.deepEqual(lu('93200 Saint Denis'), ['93200', 'Saint Denis']);
+});

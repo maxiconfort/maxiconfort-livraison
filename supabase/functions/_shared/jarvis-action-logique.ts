@@ -393,23 +393,27 @@ export function rechercheApprochee<T extends { client?: unknown }>(cherche0: str
  *  de l'adresse. Un nombre annoncé par « code », « digicode », « interphone », « porte » ou « portail » n'est pas un code postal (sauf nom de
  *  voie : « rue de la Porte »). Une commune qui porte un mot de voie (« Rue », « Porte-de-Savoie ») reste lue. Sans ville lisible : le code seul. Pure. */
 // « code » et « digicode » : jusqu'à quatre mots entre le libellé et le nombre (« code d'entrée principale : ») ; ni « code postal » ni un nom de voie (« rue du Code »).
-const ENTREE_AVANT = /(?:(?<!\b(?:rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|du|de|des)[^\S\r\n]+)\b(?:code|digicode)(?![^\S\r\n]*postal)(?:[^\S\r\n]+[\p{L}'’-]+){0,4}|\binterphone(?:[^\S\r\n]+(?:(?:d['’]|de[^\S\r\n]+(?:la[^\S\r\n]+|l['’])?|du[^\S\r\n]+)[^\S\r\n]*)?(?:porte|portail|immeuble|b[âa]timent|entr[ée]e|acc[èe]s))*|(?<!\b(?:de|la|des|les|rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place)[^\S\r\n]+)(?<![-\w])(?:porte|portail)(?:[^\S\r\n]+d['’](?:entr[ée]e|acc[èe]s))?)[^\S\r\n]*(?:[:#.=]|n°)?[^\S\r\n]*$/iu;
+const ENTREE_AVANT = /(?:(?<!\b(?:rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|du|de|des)[^\S\r\n]+)\b(?:code|digicode)(?![^\S\r\n]*postal)(?:[^\S\r\n]+[\p{L}'’-]+){0,4}|\binterphone(?:[^\S\r\n]+(?:(?:d['’]|de[^\S\r\n]+(?:la[^\S\r\n]+|l['’])?|du[^\S\r\n]+)[^\S\r\n]*)?(?:porte|portail|immeuble|b[âa]timent|entr[ée]e|acc[èe]s))*|(?<!\b(?:de|la|des|les|rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place)[^\S\r\n]+)(?<![-\w])(?:porte|portail)(?:[^\S\r\n]+d['’](?:entr[ée]e|acc[èe]s))?)\s*(?:[:#.=]|n°)?\s*$/iu; // « digicode : » puis le nombre à la ligne suivante compris
 const MOTS_VOIE = 'rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square|r[ée]sidence|porte|portail';
 const MOTS_ACCES = 'b[âa]t|b[âa]timent|escalier|[ée]tage|appartement|appt|apt|code|digicode|interphone|chez|t[ée]l|lieu[- ]?dit|hameau|quartier|lotissement|domaine|villa|zone|zac';
 // Là où couper la ville : en tête, un mot suivi d'autre chose (« rue Fictive », jamais « Rue » ou « Apt » seuls) ; ensuite, tout mot de voie ou d'accès.
 const MOT_HORS_VILLE = new RegExp(`^(?=(?:${MOTS_VOIE}|${MOTS_ACCES})[\\s.])|^(?=(?:${MOTS_ACCES})-)|\\s(?=(?:${MOTS_VOIE}|${MOTS_ACCES})(?:[\\s.-]|$))|-(?=(?:${MOTS_ACCES})(?:[\\s.-]|$))`, 'i');
-// Doute = pas de ville (le code postal reste) : après le premier mot, chaque mot doit être une particule de nom de commune ou en suivre une
-// (« Noisy le Grand », « Villeneuve Saint Georges »). « Paris M. Dupont » ou « Paris Dupont » ne passent pas : jamais un nom de personne.
-const PARTICULE = /^(?:le|la|les|de|des|du|en|sur|sous|aux|au|à|lès|lez|et|saint|sainte|st\.?|ste\.?)$/i;
-// « de » et « du » ouvrent aussi un nom de personne : acceptés seulement devant une autre particule (« de la Grange »).
-const formeDeCommune = (v: string) => v.split(/\s+/).every((m, i, l) => i === 0 || (/^(?:de|du)$/i.test(m) ? PARTICULE.test(l[i + 1] ?? '') : PARTICULE.test(m) || PARTICULE.test(l[i - 1]) || /^[dl]['’]/i.test(m)));
-// Communes d'Île-de-France composées SANS particule : liste fermée, on rend ces mots-là et rien de ce qui suit.
+// Doute = pas de ville (le code postal reste). Un seul mot (traits d'union compris), ou article / « Saint » suivi d'un mot (« La Courneuve », « Saint Denis »).
+// Tout autre nom écrit avec des espaces doit être dans la liste ci-dessous : une particule ne prouve rien (« Montreuil le Dupont »).
+const ARTICLE_OU_SAINT = /^(?:le|la|les|saint|sainte|st\.?|ste\.?)$/i;
+const formeDeCommune = (v: string) => { const mots = v.split(/\s+/); return mots.length === 1 || (mots.length === 2 && ARTICLE_OU_SAINT.test(mots[0])); };
+// Communes composées, d'Île-de-France surtout : liste fermée, on rend ces mots-là et rien de ce qui suit.
 const COMPOSEES = ['athis mons', 'blanc mesnil', 'bois colombes', 'boulogne billancourt', 'brie comte robert', 'cergy pontoise', 'chatenay malabry', 'claye souilly', 'corbeil essonnes', 'evry courcouronnes',
-  'la garenne colombes', 'le blanc mesnil', 'le kremlin bicetre', 'le plessis robinson', 'levallois perret', 'maisons alfort', 'maisons laffitte', 'mitry mory', 'neuilly plaisance', 'pontault combault', 'ris orangis', 'rueil malmaison', 'viry chatillon'];
+  'la garenne colombes', 'le blanc mesnil', 'le kremlin bicetre', 'le plessis robinson', 'levallois perret', 'maisons alfort', 'maisons laffitte', 'mitry mory', 'neuilly plaisance', 'pontault combault', 'ris orangis', 'rueil malmaison', 'viry chatillon',
+  'asnieres sur seine', 'aulnay sous bois', 'bry sur marne', 'champigny sur marne', 'chennevieres sur marne', 'choisy le roi', 'clichy sous bois', 'conflans sainte honorine', 'epinay sur seine', 'fontenay aux roses', 'fontenay sous bois',
+  'issy les moulineaux', 'ivry sur seine', 'joinville le pont', 'juvisy sur orge', "l'hay les roses", "l'ile saint denis", 'le perreux sur marne', 'le pre saint gervais', 'limeil brevannes', 'mantes la jolie', 'montigny le bretonneux',
+  'neuilly sur marne', 'neuilly sur seine', 'noisy le grand', 'noisy le sec', 'nogent sur marne', 'roissy en brie', 'roissy en france', 'rosny sous bois', 'saint germain en laye', 'saint germain de la grange', 'saint maur des fosses',
+  'saint michel sur orge', 'saint ouen sur seine', 'saint cyr l\'ecole', "saint cyr au mont d'or", 'sainte genevieve des bois', 'savigny sur orge', 'tremblay en france', 'villeneuve la garenne', 'villeneuve le roi', 'villeneuve saint georges',
+  'villiers le bel', 'villiers sur marne', 'vitry sur seine'];
 const sansAccents = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 function communeComposee(v: string): string | null {
   const morceaux = v.split(/([\s-]+)/); // les séparateurs saisis sont gardés
-  for (const c of COMPOSEES) { const debut = morceaux.slice(0, c.split(' ').length * 2 - 1).join(''); if (sansAccents(debut).replace(/[\s-]+/g, ' ') === c) return debut; }
+  for (const c of COMPOSEES) { const debut = morceaux.slice(0, c.split(' ').length * 2 - 1).join(''); if (sansAccents(debut).replace(/’/g, "'").replace(/[\s-]+/g, ' ') === c) return debut; }
   return null;
 }
 // Paris, Lyon et Marseille, reconnues avec leur département : le nom seul, tout ce qui suit est écarté (« Paris de Dupont » = « Paris »).
