@@ -158,7 +158,7 @@ declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer;
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
   select count(*) into n from public.drop_alertes
-   where type = 'a_regulariser' and cle like 'gls_suivi:%' and cle not like 'gls_suivi:#TEST%' and vue_at is null;
+   where type = 'a_regulariser' and cle like 'gls_suivi:%' and vue_at is null;
   return (r || jsonb_build_object('gls_alertes_ouvertes', n,
                                   'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0))::json;
 end $$;

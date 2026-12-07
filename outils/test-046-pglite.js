@@ -263,6 +263,10 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('panne de la livraison ET du journal : alerte qui reste ouverte après « Reprendre », bénéfice PARTIEL', n9 === 1 && errP9 === null && (await alerteOuverte('#P9'))
     && (await jour()).benefice_partiel === true, { rp, n9, errP9 });
   await voir('#P9');
+  // aucune exception par préfixe : une alerte ouverte sur une commande « #TEST… » rend aussi le bénéfice partiel
+  await q(P, "insert into public.drop_alertes (type, cle, message) values ('a_regulariser', 'gls_suivi:#TEST-REEL', 'essai')");
+  test('alerte sur un identifiant commençant par #TEST : comptée, bénéfice PARTIEL', (await jour()).benefice_partiel === true && (await jour()).gls_alertes_ouvertes >= 1);
+  await voir('#TEST-REEL');
   await contexte(P); await db.exec('drop trigger test_panne_journal on public.drop_journal'); await db.exec('reset role');
   const rL = await rpc('livreur', 'public.liv_gls_reprendre($1)', ['#P7']);
   test('reprise toujours refusée au livreur', rL.erreur === 'admin_requis');
