@@ -254,7 +254,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await cmd('#P9', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P9'); await livreGls('#P9'); await finPanne('#P9');
   await maj('#P9', "gls_livraison_etat = 'retour'");
   await contexte(P); await db.exec(`create function public.test_panne_journal() returns trigger language plpgsql as $$ begin
-    if new.cmd_id = '#P9' and new.action = 'gls_suivi_erreur' then raise exception 'journal en panne'; end if; return new; end $$;
+    if new.cmd_id in ('#P9', '#P10') and new.action = 'gls_suivi_erreur' then raise exception 'journal en panne'; end if; return new; end $$;
     create trigger test_panne_journal before insert on public.drop_journal for each row execute function public.test_panne_journal();`); await db.exec('reset role');
   await panne('#P9'); await maj('#P9', "gls_livraison_etat = 'en_transit', statut = 'en-route'");
   let errP9 = null; try { await livreGls('#P9'); } catch (e) { errP9 = e.message; } await finPanne('#P9');
@@ -263,6 +263,19 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('panne de la livraison ET du journal : alerte qui reste ouverte après « Reprendre », bénéfice PARTIEL', n9 === 1 && errP9 === null && (await alerteOuverte('#P9'))
     && (await jour()).benefice_partiel === true, { rp, n9, errP9 });
   await voir('#P9');
+  // alerte VUE, puis panne simultanée de l'événement et du journal : elle doit se rouvrir
+  const n9b = await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P9'");
+  await maj('#P9', "gls_livraison_etat = 'en_transit', statut = 'en-route'"); const vue9 = !(await alerteOuverte('#P9'));
+  await panne('#P9', 'retour'); await maj('#P9', "gls_livraison_etat = 'retour'"); await finPanne('#P9');
+  test('alerte VUE puis panne de l\'événement ET du journal : alerte ROUVERTE sans nouvelle ligne au journal, bénéfice PARTIEL',
+    vue9 && (await alerteOuverte('#P9')) && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P9'")) === n9b
+    && (await jour()).benefice_partiel === true, { vue9, n9b });
+  await voir('#P9');
+  // jamais d'alerte auparavant, journal en panne dès la première erreur : l'alerte naît quand même
+  await cmd('#P10', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P10'); await livreGls('#P10'); await finPanne('#P10');
+  test('première panne avec journal en panne : alerte créée quand même, aucune ligne au journal', (await alerteOuverte('#P10'))
+    && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P10'")) === 0);
+  await voir('#P10');
   // aucune exception par préfixe : une alerte ouverte sur une commande « #TEST… » rend aussi le bénéfice partiel
   await q(P, "insert into public.drop_alertes (type, cle, message) values ('a_regulariser', 'gls_suivi:#TEST-REEL', 'essai')");
   test('alerte sur un identifiant commençant par #TEST : comptée, bénéfice PARTIEL', (await jour()).benefice_partiel === true && (await jour()).gls_alertes_ouvertes >= 1);
@@ -279,15 +292,15 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const m45 = lireMigration('045_encaissements_gls.sql').split('\r').join(''), m46 = lireMigration('046_gls_court.sql').split('\r').join('');
   const bloc = (s, debut) => { const i = s.indexOf(debut); const j = s.indexOf('\nrevoke all on function', i); const k = s.indexOf('\n', j + 1);
     let fin = k; if (s.slice(k + 1).startsWith('grant execute')) fin = s.indexOf('\n', k + 1); return s.slice(i, fin + 1); };
-  const rejeu = bloc(m45, 'create or replace function interne.l045_colis') + bloc(m45, 'create or replace function interne.l045_cout_piece') + bloc(m45, 'create or replace function public.liv_gls_reprendre');
+  const rejeu = bloc(m45, 'create or replace function interne.l045_colis') + bloc(m45, 'create or replace function interne.l045_cout_piece') + bloc(m45, 'create or replace function public.liv_gls_reprendre') + bloc(m45, 'create or replace function interne.l045_gls_suivi');
   const ra = m46.indexOf('--   begin;'), rb = m46.indexOf('--   commit;', ra);
   const retour = m46.slice(ra, rb + '--   commit;'.length).split('\n').map((l) => l.replace(/^--   /, '')).filter((l) => !/^-- /.test(l))
     .map((l) => (l === 'commit;' ? rejeu + l : l)).join('\n');
   err = null; await contexte(P); try { await db.exec(retour); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
   B = await jour();
   rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P4']);
-  test('retour arrière joué : bénéfice et reprise de la 045 rétablis, déclencheur retiré', err === null && B.ok && B.gls_alertes_ouvertes === undefined && rp.deja === true
-    && (await nb("pg_trigger where tgname = 'drop_journal_gls_046'")) === 0 && (await nb("pg_proc where proname = 'l046_gls_alerte_rouvrir'")) === 0, { err, rp });
+  test('retour arrière joué : bénéfice, reprise et suivi GLS de la 045 rétablis', err === null && B.ok && B.gls_alertes_ouvertes === undefined && rp.deja === true
+    && (await nb("pg_proc where proname = 'l045_gls_suivi' and position('046' in prosrc) > 0")) === 0, { err, rp });
   err = null; await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
   test('046 réappliquée après le retour arrière', err === null && (await jour()).gls_alertes_ouvertes !== undefined, err);
 

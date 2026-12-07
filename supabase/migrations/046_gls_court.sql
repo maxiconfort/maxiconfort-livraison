@@ -1,5 +1,5 @@
 -- 046 (07/12/2026) : BÉNÉFICE GLS, CORRECTIF COURT. La 045 est appliquée et n'est pas modifiée : trois de ses fonctions sont
--- remplacées (même nom, même signature), liv_benefice_jour est enveloppée, un déclencheur est ajouté au journal.
+-- remplacées, ainsi que la fonction du déclencheur GLS (même nom, même signature), et liv_benefice_jour est enveloppée.
 --
 -- 0. COLIS DES LITS COFFRES : 2 colis seuls, 3 avec matelas (la 045 en comptait 1 et 2 : bénéfice trop haut d'un colis). Les
 --    livraisons déjà inscrites ne sont pas recalculées.
@@ -14,20 +14,20 @@
 --       rien n'est écrit, l'alerte reste ouverte, réponse « cycle_a_verifier » (l'administrateur vérifie, corrige, puis marque
 --       l'alerte vue). Livraison absente : inscrite comme en 045, mais « Reprendre » ne ferme JAMAIS l'alerte : le journal
 --       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue.
---    b. toute panne journalisée (gls_suivi_erreur) rouvre son alerte, même au message identique (la 041 ne la rouvrait pas).
+--    b. toute panne du suivi rouvre son alerte, même au message identique, et MÊME SI LE JOURNAL EST EN PANNE (en 045 le
+--       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte).
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
 --       l'écran affiche « Bénéfice PARTIEL ».
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune donnée supprimée ; joué par outils/test-046-pglite.js) :
 --   begin;
---   drop trigger if exists drop_journal_gls_046 on public.drop_journal;
---   drop function if exists interne.l046_gls_alerte_rouvrir();
 --   drop function if exists public.liv_benefice_jour(text);
 --   alter function interne.l045_benefice_jour(text) set schema public;
 --   alter function public.l045_benefice_jour(text) rename to liv_benefice_jour;
 --   grant execute on function public.liv_benefice_jour(text) to anon;
 --   -- rejouer, tels quels, les blocs « create or replace function interne.l045_colis », « create or replace function
---   -- interne.l045_cout_piece » et « create or replace function public.liv_gls_reprendre » de la 045 (et leurs « revoke » / « grant ») ;
+--   -- interne.l045_cout_piece », « create or replace function public.liv_gls_reprendre » et « create or replace function
+--   -- interne.l045_gls_suivi » de la 045 (et leurs « revoke » / « grant ») ;
 --   commit;
 
 begin;
@@ -130,18 +130,59 @@ end $$;
 revoke all on function public.liv_gls_reprendre(text) from public, anon, authenticated;
 grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle administrateur vérifié DANS la fonction
 
--- 2 b. toute panne journalisée du suivi GLS rouvre son alerte (la 041 ne rouvre pas une alerte vue au message identique)
-create or replace function interne.l046_gls_alerte_rouvrir() returns trigger
-language plpgsql security definer set search_path = public, pg_catalog as $$
+-- 2 b. panne du suivi GLS (déclencheur de la 045 remplacé, calcul inchangé) : alerte et journal écrits SÉPARÉMENT
+create or replace function interne.l045_gls_suivi() returns trigger
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
+  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text;
 begin
-  update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
-   where type = 'a_regulariser' and cle = 'gls_suivi:' || new.cmd_id and vue_at is not null;
+  if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
+  begin
+    select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
+    if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' and v_der.nature is distinct from 'livre' then
+      perform interne.l045_gls_livre_inserer(new.id, v_jour);           -- (10e avis, 2) même calcul que la reprise explicite
+      select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
+      if coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes) then
+        insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+        values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
+        return null;
+      end if;
+    end if;
+    if v_der.nature = 'livre' and ((coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour')
+         or (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)
+             and (coalesce(old.litige_statut, '') = '' or lower(old.litige_statut) = any (v_fermes)))
+         or (coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule'))) then
+      insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+      values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
+    end if;
+  exception when others then
+    v_err := left(sqlerrm, 200);
+    begin   -- 046 : l'ALERTE d'abord, dans son propre bloc (le journal peut être en panne), rouverte même au message identique
+      perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
+        'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
+      update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
+       where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is not null;
+    exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
+    end;
+    begin
+      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err));
+    exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
+    end;
+    begin
+      if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre'
+         and not exists (select 1 from public.gls_benefice_evenements where cmd_id = new.id and nature = 'livre'
+                           and id > coalesce((select max(id) from public.gls_benefice_evenements where cmd_id = new.id and nature = 'retour'), 0)) then
+        insert into public.gls_benefice_evenements (cmd_id, nature, jour, etat, lignes_figees) values (new.id, 'livre', v_jour, 'incomplet',
+          (select case when jsonb_typeof(new.lignes) = 'array' and jsonb_array_length(new.lignes) > 0 then new.lignes
+                       else jsonb_build_array(jsonb_build_object('produit', new.produit, 'qte', new.qte)) end));
+      end if;
+    exception when others then
+      raise warning '045 : suivi GLS de % non enregistré (%)', new.id, v_err;   -- jamais bloquant
+    end;
+  end;
   return null;
 end $$;
-revoke all on function interne.l046_gls_alerte_rouvrir() from public, anon, authenticated;
-drop trigger if exists drop_journal_gls_046 on public.drop_journal;
-create trigger drop_journal_gls_046 after insert on public.drop_journal for each row
-  when (new.action = 'gls_suivi_erreur') execute function interne.l046_gls_alerte_rouvrir();
+revoke all on function interne.l045_gls_suivi() from public, anon, authenticated;
 
 -- 2 c. bénéfice du jour : celui de la 045 (déplacé, inchangé), signalé PARTIEL tant qu'une alerte du suivi GLS est ouverte
 do $$
@@ -171,7 +212,8 @@ begin
   if position('046' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_cout_piece')) = 0 then
     raise exception 'Auto-contrôle 046 : coût figé vide non relu. Migration annulée.'; end if;
-  if not exists (select 1 from pg_trigger where tgrelid = 'public.drop_journal'::regclass and tgname = 'drop_journal_gls_046' and not tgisinternal)
+  if position('046' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0
      or to_regprocedure('interne.l045_benefice_jour(text)') is null then
     raise exception 'Auto-contrôle 046 : alerte ou bénéfice du jour non branchés. Migration annulée.'; end if;
 end $$;
