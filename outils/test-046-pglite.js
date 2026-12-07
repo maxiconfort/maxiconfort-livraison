@@ -464,9 +464,9 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('ph2', 11, 'CUMP')");
   await q(P, "update public.produits_revient set prix_revient_ht = 50 where produit_id = 'ph3'");
   await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
-  const h2b = await un(P, "select cout_ht, cout_inconnu, etat, benefice from public.gls_benefice_evenements where cmd_id = '#H2' and nature = 'livre'");
-  test('régularisation : inconnu repris de la source actuelle (11), connu gardé (5, pas 50) : 100 × 0,95 − 16 − 2 × 12 = 55', Number(h2b.cout_ht) === 16
-    && h2b.cout_inconnu === 0 && Number(h2b.benefice) === 55 && h2b.etat !== 'reconstitue', h2b);
+  const h2b = await un(P, "select cout_ht, cout_inconnu, etat, benefice, secours from public.gls_benefice_evenements where cmd_id = '#H2' and nature = 'livre'");
+  test('régularisation : inconnu repris de la source actuelle (11), connu gardé (5, pas 50) : 100 × 0,95 − 16 − 2 × 12 = 55, coût complété SIGNALÉ « reconstitue » (9e avis)', Number(h2b.cout_ht) === 16
+    && h2b.cout_inconnu === 0 && Number(h2b.benefice) === 55 && h2b.etat === 'reconstitue' && (h2b.secours.reconstitue_avec || []).includes('couts'), h2b);
   test('achat ANNULÉ toujours inconnu après la régularisation (046)',
     (await un(P, "select cout_inconnu from public.gls_benefice_evenements where cmd_id = '#G18' and nature = 'livre'")).cout_inconnu === 1);
   // 3) calcul en échec à la livraison : le SECOURS garde ce qui est disponible (prix, coûts, colis, réglages)
@@ -1058,6 +1058,45 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const y6 = await evl('#Y6');
   test('avis : TTC figé 1 200 puis prix 240, 1 pièce livrée sur 3 de même poids → vente reconnue 333,33 (calculée depuis les poids, arrondie une fois)',
     okZ && Number(y6.vente_ttc) === 1200 && Number(y6.vente_ht) === 333.33 && (y6.secours.reconstitue_avec || []).includes('vente_ht'), y6);
+
+  console.log('\n20. PR 35 (9e avis) : entrée de secours gardée en attente ; coût complété signalé ; coûts irrécupérables laissés NULL');
+  // 1) panne (le SECOURS inscrit la livraison), puis retour, puis relivraison, puis reprise
+  await cmd('#R1', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await panne("new.cmd_id = '#R1' and new.secours is null");
+  e = await livrerGls('#R1');
+  await sansPanne();
+  const att1 = (await un(P, "select interne.l046_attente('#R1') as a")).a;
+  await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#R1'");
+  await livrerGls('#R1');
+  const avantR1 = (await jours('#R1')).map((x) => x.nature).join(',');
+  const rr1 = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#R1']);
+  const apresR1 = (await jours('#R1')).map((x) => x.nature).join(',');
+  test('panne (secours) → retour → relivraison → reprise : l\'entrée de secours reste EN ATTENTE, retour et relivraison mis en file ; reprise : livre, retour, livre ; alerte fermée',
+    e === null && att1 === true && avantR1 === 'livre' && (await nb("public.drop_journal where cmd_id = '#R1' and action = 'gls_suivi_differe'")) === 2
+    && rr1.ok && apresR1 === 'livre,retour,livre' && (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#R1'")).vue_at !== null, { att1, avantR1, rr1, apresR1 });
+  // 2) coût d'une pièce complété depuis la source actuelle : « reconstitue », affiché ainsi
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pr7', 'Article fictif sans revient r7', 'Accessoire', 60, 5)");
+  await cmd('#R2', [{ produitId: 'pr7', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await livrerGls('#R2');
+  const r2a = await evl('#R2');
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pr7', 9, 'CUMP')");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const r2b = await evl('#R2'); B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('coût inconnu complété depuis la source actuelle : « reconstitue » (coûts listés), affiché ainsi à l\'écran du bénéfice',
+    r2a.etat === 'incomplet' && recon(r2b, 'couts') && ((B.gls || []).find((x) => x.cmd_id === '#R2') || {}).etat === 'reconstitue', { r2a, r2b });
+  // 3) coûts non figés et reconstruction en panne à la régularisation : NULL gardé (jamais [] ni coût nul), nouvel essai réussi ensuite
+  await cmd('#R3', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  let retablirPf = await casser('interne.l045_pieces_figer(text, jsonb)', "create or replace function interne.l045_pieces_figer(p_cmd text, p_lignes jsonb default null) returns jsonb language plpgsql as $$ begin raise exception 'coûts impossibles (simulé)'; end $$");
+  await livrerGls('#R3');
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);   // reconstruction encore en panne
+  const r3a = await evl('#R3');
+  const r3aPieces = (await un(P, "select couts_pieces from public.gls_benefice_evenements where cmd_id = '#R3'")).couts_pieces;
+  await retablirPf();
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const r3b = await evl('#R3');
+  test('coûts irrécupérables à la régularisation : couts_pieces et coût laissés NULL, bénéfice NON calculé ; régularisation suivante : coûts reconstruits, « reconstitue »',
+    r3aPieces === null && r3a.cout_ht === null && r3a.benefice === null && r3a.etat === 'incomplet'
+    && r3b.cout_ht !== null && r3b.benefice !== null && recon(r3b, 'couts'), { r3a, r3aPieces, r3b });
 
   // RETOUR ARRIÈRE de la 046 (texte de son en-tête ; blocs de la 045 rejoués tels quels), puis réapplication
   const src46 = lireMigration('046_gls_correctifs.sql').split('\r').join('');

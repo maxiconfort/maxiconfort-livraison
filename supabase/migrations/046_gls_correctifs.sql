@@ -24,7 +24,7 @@
 --    l'état actuel du suivi) : rien n'est écrit, alerte gardée, réponse « cycle_incertain » avec le motif. Correction manuelle,
 --    puis public.liv_gls_cycle_corrige (administrateur, journalisé) : la file et le compteur repartent de l'état actuel.
 -- E. RÉGULARISATION (interne.l045_gls_completer) : complète une seule fois les valeurs manquantes ; coût d'une pièce simplement
---    inconnu : source actuelle (interne.l046_cout_piece_regul), coûts connus et achats annulés inchangés ; toute valeur du jour
+--    inconnu : source actuelle (interne.l046_cout_piece_regul), SIGNALÉ « reconstitue » ; coûts connus et achats annulés inchangés ; toute valeur du jour
 --    perdue puis complétée avec une valeur actuelle rend l'événement « reconstitue » (secours.reconstitue_avec), marque qui
 --    persiste ; TTC figé : HT reconstruit depuis lui ; lecture en erreur : rien d'inventé, pas d'interruption.
 
@@ -240,15 +240,14 @@ language sql stable security definer set search_path = public, interne, pg_catal
                     and not exists (select 1 from public.drop_journal r where r.cmd_id = p_cmd and r.action in ('gls_suivi_repris', 'gls_suivi_corrige') and r.id > j.id)) $$;
 revoke all on function interne.l046_ancien_en_suspens(text) from public, anon, authenticated;
 
--- une entrée de la file reste-t-elle à appliquer ? (une entrée d'avant la 046 en suspens compte : l'ordre est inconnu). Lecture seule.
+-- la file attend-elle une reprise ? TOUTE entrée après le point repris compte, même entièrement appliquée par le secours (la
+-- reprise doit la voir avant toute écriture suivante) ; une entrée d'avant la 046 en suspens aussi. Lecture seule.
 create or replace function interne.l046_attente(p_cmd text) returns boolean
 language sql stable security definer set search_path = public, interne, pg_catalog as $$
   select interne.l046_ancien_en_suspens(p_cmd)
       or exists (select 1 from public.drop_journal j
                   where j.cmd_id = p_cmd and j.action in ('gls_suivi_erreur', 'gls_suivi_differe') and j.id > interne.l046_point_repris(p_cmd)
-                    and jsonb_typeof(j.details -> 'attendu') = 'array'
-                    and exists (select 1 from jsonb_array_elements_text(j.details -> 'attendu') x
-                                 where not coalesce(j.details -> 'applique', '[]'::jsonb) ? x)) $$;
+                    and jsonb_typeof(j.details -> 'attendu') = 'array') $$;
 revoke all on function interne.l046_attente(text) from public, anon, authenticated;
 
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -425,7 +424,7 @@ begin
           v_c := v_c * greatest(coalesce((v_p ->> 'qte')::integer, 1), 1);
         end if;
       end if;
-      if v_c is not null then v_p := v_p || jsonb_build_object('cout', v_c, 'complete', true); end if;
+      if v_c is not null then v_p := v_p || jsonb_build_object('cout', v_c, 'complete', true); v_recon := array_append(v_recon, 'couts'); end if;   -- valeur actuelle : signalée
     end if;
     if v_p ->> 'cout' is null then v_inc := v_inc + 1; else v_cout := v_cout + (v_p ->> 'cout')::numeric; end if;
     v_neuves := v_neuves || jsonb_build_array(v_p);
@@ -436,8 +435,10 @@ begin
   exception when others then v_est := e.etat = 'estime'; end;
   v_etat := interne.l046_etat(v_inc > 0 or v_colis is null or v_vht is null, v_tx, v_ch,
                               cardinality(v_recon) > 0 or cardinality(v_recon_avant) > 0 or e.etat = 'reconstitue', v_est);
-  update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis, cout_ht = v_cout, cout_inconnu = v_inc,
-         couts_pieces = v_neuves, taux_pct = v_tx, colis_ht = v_ch, gls_ht = case when v_ch is not null and v_colis is not null then round(v_colis * v_ch, 2) end,
+  -- coûts impossibles à reconstruire : laissés NULL (jamais un tableau vide ni un coût nul) pour réessayer à la prochaine régularisation
+  update public.gls_benefice_evenements set vente_ttc = v_vttc, vente_ht = v_vht, colis = v_colis,
+         cout_ht = case when v_pieces is null then null else v_cout end, cout_inconnu = v_inc,
+         couts_pieces = case when v_pieces is null then null else v_neuves end, taux_pct = v_tx, colis_ht = v_ch, gls_ht = case when v_ch is not null and v_colis is not null then round(v_colis * v_ch, 2) end,
          benefice = interne.l046_benefice(v_etat, v_vht, v_tx, v_cout, v_colis, v_ch),
          etat = v_etat,
          secours = case when cardinality(v_recon) > 0 then coalesce(e.secours, '{}'::jsonb)
