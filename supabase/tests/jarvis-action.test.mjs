@@ -929,3 +929,18 @@ test('v2.22 (revue Codex PR 26 sur fd751b8) : composant introuvable signalé et 
   assert.equal(catN.get('p').non_vendable, true);
   assert.match(lignesCommande([{ produitId: 'p', produit: 'Matelas Fictif P', qte: 1 }], catN).erreur || '', /pas encore vendable/);
 });
+
+test('v2.25 aperçu : code postal et ville lus avec ou sans virgule (format de l’appli), sans rien montrer de plus', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 75012 Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('1 rue Fictive, 75012, Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('1 rue Fictive, 93160, Noisy-le-Grand, 93160, France'), ['93160', 'Noisy-le-Grand']);
+  assert.deepEqual(lu('1 rue Fictive, 94140 Alfortville CEDEX 2'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 75012 Paris France'), ['75012', 'Paris']);
+  assert.deepEqual(lu('12000 route Fictive, 75012, Paris'), ['75012', 'Paris'], 'le dernier code postal lisible');
+  assert.deepEqual(lu('1 rue Fictive, 75012'), ['75012', null], 'code seul : pas « sans code postal »');
+  assert.deepEqual(lu('1 rue Fictive, 75012\ncode porte A12'), ['75012', null], 'jamais la ligne suivante');
+  assert.deepEqual(lu('1 rue Fictive, 75012, Paris, digicode 45678 porte gauche'), ['75012', 'Paris'], 'code d’entrée jamais pris pour un code postal');
+  assert.deepEqual(lu('rue sans code'), [null, null]);
+  assert.deepEqual(lu('1 rue Fictive 123456 Ville'), [null, null]);
+});

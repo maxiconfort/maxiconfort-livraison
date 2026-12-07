@@ -388,13 +388,23 @@ export function rechercheApprochee<T extends { client?: unknown }>(cherche0: str
   if (tous.length > max) r.plus = true; return r;
 }
 
+/** v2.25 (audit 07/12) — Code postal et ville pour l'aperçu : « 75012 Paris » ou « 75012, Paris » (format de l'appli). Ville lue sur la même
+ *  ligne et jusqu'à la virgule seulement ; « France » et « CEDEX » retirés ; un nombre annoncé comme code d'entrée n'est jamais un code postal.
+ *  Code postal sans ville lisible : le code seul (l'adresse n'est pas « sans code postal »). Pure. */
+function cpVilleApercu(adresse: string): { cp: string | null; ville: string | null } {
+  const entree = (i: number) => /(code|digicode|interphone|porte)\W{0,4}$/i.test(adresse.slice(0, i));
+  const m = [...adresse.matchAll(/\b(\d{5})\b[^\S\r\n]*,?[^\S\r\n]*([^,\d\s][^,\r\n]*)/g)].filter((x) => !entree(x.index!) && !/^france$/i.test(x[2].trim())).pop();
+  if (m) return { cp: m[1], ville: texte(m[2].replace(/\s+France$/i, '').replace(/\s+cedex(\s+\d+)?$/i, ''), 40).trim() || null };
+  const seul = [...adresse.matchAll(/\b\d{5}\b/g)].filter((x) => !entree(x.index!)).pop();
+  return { cp: seul ? seul[0] : null, ville: null };
+}
 /** Aperçu SANS coordonnées complètes : commande, produit, statut, code postal et ville seulement. */
 export function apercuCommande(c: Record<string, unknown>) {
-  const adr = String(c.adresse || ''); const m = adr.match(/\b(\d{5})\s+([^,\n]{2,40})/);
+  const { cp, ville } = cpVilleApercu(String(c.adresse || ''));
   return { cmd: String(c.id || ''), produit: texte(c.produit, 120), statut: String(c.statut || ''), transporteur: String(c.transporteur || ''), date_livraison: String(c.date_livraison || ''),
     // v2.11 (GO Borhen 10/11/2026 18:50 « go noms complets ») : NOM COMPLET du client (jamais téléphone, e-mail ni adresse complète).
     client_nom: texte(c.client, 60),
-    cp: m ? m[1] : null, ville: m ? texte(m[2], 40) : null, colis_suivis: String(c.tracking_transporteur || '').split(',').map((x) => x.trim()).filter(Boolean).length };
+    cp, ville, colis_suivis: String(c.tracking_transporteur || '').split(',').map((x) => x.trim()).filter(Boolean).length };
 }
 /** Fiche détaillée pour JARVIS (N1) : toujours sans téléphone, e-mail ni adresse complète ; les montants ne sont pas des données personnelles. */
 export function ficheCommande(c: Record<string, unknown>) {
