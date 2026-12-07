@@ -1028,7 +1028,7 @@ test('v2.25 revue #39 : un code d’accès n’apparaît jamais dans l’aperçu
   }
   assert.deepEqual([lu('1 rue du Code 75012 Paris').cp, lu('1 rue du Code 75012 Paris').ville], ['75012', 'Paris']);
   assert.deepEqual([lu('Code postal : 94140 Alfortville').cp, lu('Code postal : 94140 Alfortville').ville], ['94140', 'Alfortville']);
-  assert.equal(lu('1 rue Fictive code A12, 94140 Alfortville').cp, '94140');
+  assert.equal(lu('1 rue Fictive code A12, 94140 Alfortville').cp, null, 'règle stricte du 07/12 : rien n’est lu après un code');
 });
 
 test('v2.25 revue #39 : « France » est gardé quand il fait partie du nom de la commune, retiré quand c’est le pays', () => {
@@ -1045,7 +1045,7 @@ test('v2.25 revue #39 : code d’accès à la ligne suivante jamais rendu ; un n
   assert.deepEqual(lu('1 rue Fictive, digicode :\n45678'), [null, null]);
   assert.deepEqual(lu('1 rue Fictive, code\r\n45678 gauche'), [null, null]);
   assert.deepEqual(lu('94140 Alfortville, digicode :\r\n45678 gauche'), ['94140', 'Alfortville']);
-  assert.deepEqual(lu('1 rue Fictive code A12\n94140 Alfortville'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive code A12\n94140 Alfortville'), [null, null]);
   for (const a of ['93100 Montreuil le Dupont', '93100 Montreuil de la Fontaine', '93100 Montreuil sur Dupont', '94000 Saint Maur Dupont']) assert.deepEqual(lu(a), ['93100' === a.slice(0, 5) ? '93100' : '94000', null], a);
   assert.deepEqual(lu('93160 Noisy le Grand Dupont'), ['93160', 'Noisy le Grand']);
   assert.deepEqual(lu('94240 L’Haÿ les Roses'), ['94240', 'L’Haÿ les Roses']);
@@ -1065,4 +1065,11 @@ test('v2.25 revue #39 (10e retour) : quel que soit le libellé d’accès, le co
   assert.deepEqual(lu('1 rue Fictive code A12 94140 Alfortville'), [null, null]);
   for (const a of ['interphone bâtiment B12 45678 gauche', 'porte 12A 45678 gauche', 'code B12 puis 45678']) assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, ' + a), ['94140', 'Alfortville'], a);
   assert.deepEqual(lu('Code postal : 94140 Alfortville'), ['94140', 'Alfortville']);
+});
+
+test('v2.25 revue #39 (décision Borhen 07/12) : après un mot d’accès, aucun nombre n’est lu, même après une virgule ou à la ligne', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  for (const a of ['1 rue Fictive, digicode bâtiment A, 45678', '1 rue Fictive, interphone Dupont; 45678 gauche', '1 rue Fictive, porte A\n\n45678', 'digicode 1234, code postal 94140 Alfortville']) assert.deepEqual(lu(a), [null, null], a);
+  assert.deepEqual(lu('94140 Alfortville, digicode bâtiment A, 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue de la Porte, 94140 Alfortville'), ['94140', 'Alfortville']);
 });
