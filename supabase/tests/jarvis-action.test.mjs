@@ -1015,3 +1015,18 @@ test('v2.25 revue #39 : « digicode » seul n’est pas un code postal ; commune
   for (const a of ['94140 Alfortville, digicode 45678 gauche', '94140 Alfortville digicode 45678 gauche', '94140 Alfortville, Digicode: 45678 gauche']) assert.deepEqual(lu(a), ['94140', 'Alfortville'], a);
   assert.deepEqual(lu('38380 Saint-Pierre-de-Chartreuse'), ['38380', 'Saint-Pierre-de-Chartreuse']);
 });
+
+test('v2.25 revue #39 : un code d’accès n’apparaît jamais dans l’aperçu, quel que soit le libellé ; « rue du Code » et « code postal » restent lus', () => {
+  const lu = (adresse) => apercuCommande(cmd({ adresse }));
+  const libelles = ['code d\'entrée : ', 'code d’entree ', 'code entrée: ', 'code d\'entrée principale : ', 'code cage B ', 'digicode de la résidence : ', 'le code est ', 'Code de la porte d’entrée : '];
+  for (const l of libelles) for (const suite of ['', ' gauche', ' puis 2e étage']) {
+    const avec = lu('94140 Alfortville, ' + l + '45678' + suite);
+    assert.deepEqual([avec.cp, avec.ville], ['94140', 'Alfortville'], l + suite);
+    const sans = lu('1 rue Fictive, ' + l + '45678' + suite);
+    assert.deepEqual([sans.cp, sans.ville], [null, null], 'sans code postal : ' + l + suite);
+    assert.ok(!JSON.stringify([avec, sans]).includes('45678'), l + suite);
+  }
+  assert.deepEqual([lu('1 rue du Code 75012 Paris').cp, lu('1 rue du Code 75012 Paris').ville], ['75012', 'Paris']);
+  assert.deepEqual([lu('Code postal : 94140 Alfortville').cp, lu('Code postal : 94140 Alfortville').ville], ['94140', 'Alfortville']);
+  assert.equal(lu('1 rue Fictive code A12, 94140 Alfortville').cp, '94140');
+});
