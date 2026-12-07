@@ -961,3 +961,19 @@ test('v2.25 aperçu : la ville n’emporte jamais le reste de l’adresse ; une 
   assert.deepEqual(lu('1 rue Fictive, 93160, Noisy-le-Grand'), ['93160', 'Noisy-le-Grand']);
   assert.deepEqual(lu('1 rue Fictive, 06200, L’Haÿ-les-Roses'), ['06200', 'L’Haÿ-les-Roses']);
 });
+
+test('v2.25 aperçu : « porte 45678 » n’est pas un code postal ; compléments collés par un tiret écartés ; communes « Rue », « Apt » lues', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive, porte 45678'), [null, null]);
+  assert.deepEqual(lu('1 rue Fictive, 94140, Alfortville, porte : 45678 gauche'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive, 94140 Alfortville portail 45678 vert'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue de la Porte 75012 Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris bâtiment A'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris chez-M. Fictif'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris-chez M. Fictif'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 chez-M. Fictif'), ['75012', null]);
+  assert.deepEqual(lu('1 rue Fictive 80120 Rue'), ['80120', 'Rue']);
+  assert.deepEqual(lu('1 rue Fictive, 84400, Apt'), ['84400', 'Apt']);
+  assert.deepEqual(lu('1 rue Fictive 73800 Porte-de-Savoie'), ['73800', 'Porte-de-Savoie']);
+  assert.deepEqual(lu('1 rue Fictive 17880 Les Portes-en-Ré'), ['17880', 'Les Portes-en-Ré']);
+});
