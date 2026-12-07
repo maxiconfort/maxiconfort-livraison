@@ -24,6 +24,11 @@
 --    été apprise, puis note le point atteint (« jusqu_a ») et seulement alors ferme l'alerte. Sans trace : filet sur l'état
 --    actuel, au jour de la reprise, SIGNALÉ (jour_inconnu / jour_retour_inconnu). Chaque nouvelle panne ou mise en file ROUVRE
 --    l'alerte gls_suivi:<commande>, même message identique (les autres alertes de la 041 ne changent pas).
+-- 5. (PR 35, 5e avis) VALEURS FIGÉES, toutes passées en revue (vente TTC, vente HT, coûts, colis, taux GLS, coût par colis,
+--    lignes, jour) : une valeur du jour PERDUE (erreur de lecture d'un réglage, prix absent, calcul en panne) est déclarée
+--    manquante (secours.manquant) et, complétée par une valeur actuelle, signalée « reconstitue » (secours.reconstitue_avec). Un
+--    réglage simplement ABSENT ce jour-là suit la règle de la 045 (complété quand il est saisi). Commande sans prix : plus de
+--    vente figée à 0. Lecture actuelle en erreur pendant la régularisation : rien d'inventé, pas d'interruption.
 -- Aucune valeur commerciale ici (dépôt public).
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune commande, aucun événement n'est supprimé ; joué par outils/test-046-pglite.js) :
@@ -85,10 +90,12 @@ begin
          from jsonb_array_elements(v_pieces) x;
   end if;
   begin v_colis := interne.l045_colis(p_lignes, null, null); exception when others then v_colis := null; v_manque := array_append(v_manque, 'colis'); end;
+  -- (PR 35, 5e avis) réglage ABSENT (vide, illisible, hors bornes : règle de la 045, complété quand il est saisi) ≠ ERREUR DE
+  -- LECTURE (valeur du jour perdue : déclarée manquante, et signalée « reconstitué » si la régularisation la complète)
   begin v_tx := interne.l041_reglage('benefice_taux_charges_gls_pct'); if v_tx is not null and (v_tx < 0 or v_tx >= 100) then v_tx := null; end if;
-  exception when others then v_tx := null; end;
+  exception when others then v_tx := null; v_manque := array_append(v_manque, 'taux'); end;
   begin v_ch := interne.l041_reglage('gls_cout_colis_ht'); if v_ch is not null and v_ch < 0 then v_ch := null; end if;
-  exception when others then v_ch := null; end;
+  exception when others then v_ch := null; v_manque := array_append(v_manque, 'colis_ht'); end;
   if p_lignes is null then v_manque := array_append(v_manque, 'lignes'); end if;
   insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht,
                                               etat, couts_pieces, lignes_figees, secours)
@@ -128,6 +135,12 @@ begin
     if n = 'livre' then
       if d.nature is distinct from 'livre' then
         v_id := interne.l045_gls_livre_inserer(p_cmd, p_jour); v_l := v_l + 1; v_livre_ici := true;
+        -- (PR 35, 5e avis) commande SANS prix : la 045 figerait une vente à 0 ; vente déclarée manquante, « incomplet »
+        if (select prix from public.commandes where id = p_cmd) is null then
+          update public.gls_benefice_evenements set vente_ttc = null, vente_ht = null, benefice = null, etat = 'incomplet',
+                 secours = coalesce(secours, '{}'::jsonb) || jsonb_build_object('manquant', jsonb_build_array('vente'), 'erreur', 'prix absent')
+           where id = v_id;
+        end if;
         if p_trace is not null then   -- valeurs lues À LA REPRISE : marquées « reconstitue », jamais en silence
           update public.gls_benefice_evenements set etat = case when etat in ('complet', 'estime') then 'reconstitue' else etat end,
                  secours = coalesce(secours, '{}'::jsonb) || p_trace || jsonb_build_object('reprise', true,
@@ -240,10 +253,21 @@ begin
   if jsonb_typeof(e.secours -> 'reconstitue_avec') = 'array' then
     select coalesce(array_agg(x), '{}') into v_recon_avant from jsonb_array_elements_text(e.secours -> 'reconstitue_avec') x;
   end if;
-  v_tx := coalesce(e.taux_pct, interne.l041_reglage('benefice_taux_charges_gls_pct'));
-  if v_tx is not null and (v_tx < 0 or v_tx >= 100) then v_tx := null; end if;
-  v_ch := coalesce(e.colis_ht, interne.l041_reglage('gls_cout_colis_ht'));
-  if v_ch is not null and v_ch < 0 then v_ch := null; end if;
+  -- réglages : valeur figée ; sinon réglage ACTUEL (règle de la 045 pour un réglage absent ce jour-là). (PR 35, 5e avis) Valeur
+  -- du jour PERDUE (erreur de lecture au secours, secours.manquant) : complétée mais SIGNALÉE « reconstitué ». Lecture actuelle
+  -- en erreur : rien n'est inventé (reste « réglage manquant »), la régularisation ne s'arrête pas.
+  v_tx := e.taux_pct;
+  if v_tx is null then
+    begin v_tx := interne.l041_reglage('benefice_taux_charges_gls_pct'); exception when others then v_tx := null; end;
+    if v_tx is not null and (v_tx < 0 or v_tx >= 100) then v_tx := null; end if;
+    if v_tx is not null and coalesce(e.secours -> 'manquant', '[]'::jsonb) ? 'taux' then v_recon := array_append(v_recon, 'taux'); end if;
+  end if;
+  v_ch := e.colis_ht;
+  if v_ch is null then
+    begin v_ch := interne.l041_reglage('gls_cout_colis_ht'); exception when others then v_ch := null; end;
+    if v_ch is not null and v_ch < 0 then v_ch := null; end if;
+    if v_ch is not null and coalesce(e.secours -> 'manquant', '[]'::jsonb) ? 'colis_ht' then v_recon := array_append(v_recon, 'colis_ht'); end if;
+  end if;
   v_lignes := e.lignes_figees;
   if v_lignes is null then v_lignes := interne.l045_lignes(e.cmd_id); v_recon := array_append(v_recon, 'lignes'); end if;
   v_vht := e.vente_ht; v_vttc := e.vente_ttc;
@@ -253,6 +277,8 @@ begin
   elsif v_vht is null then   -- vente non figée du tout (secours) : prix ACTUEL, signalé
     b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);
     v_vht := (b ->> 'vente_ht')::numeric; v_vttc := (b ->> 'vente_ttc')::numeric;
+    -- (PR 35, 5e avis) commande toujours sans prix : aucune vente inventée (0), reste « incomplet »
+    if (select prix from public.commandes where id = e.cmd_id) is null then v_vht := null; v_vttc := null; end if;
     if v_vht is not null then v_recon := array_append(v_recon, 'vente'); end if;
   end if;
   v_colis := coalesce(e.colis, interne.l045_colis(v_lignes, null, null));

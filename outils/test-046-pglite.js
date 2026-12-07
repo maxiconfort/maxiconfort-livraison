@@ -766,6 +766,106 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     e15r === null && e15l === null && al15 === null && r15.ok && r15.retours_crees === 1 && r15.livraisons_creees === 1 && j15 === 'livre,retour,livre'
     && (await nb("public.drop_journal where action = 'gls_suivi_differe' and cmd_id = '#H15'")) === 1, { r15, j15 });
 
+  console.log('\n17. PR 35 (5e avis) : CHAQUE valeur figée d\'une livraison GLS, CHAQUE façon de la perdre');
+  // Inventaire : vente TTC, vente HT, coûts, colis, taux de charges GLS, coût par colis, lignes, jour. Une valeur du jour PERDUE
+  // (erreur de lecture, prix absent, calcul en panne) est déclarée manquante et, si la régularisation la complète avec une valeur
+  // actuelle, l'événement est « reconstitue » avec l'élément listé. Un réglage simplement ABSENT ce jour-là suit la règle de la 045
+  // (complété quand il est saisi, sans « reconstitué »). Le jour : section 16 (file) et 2c (filet signalé).
+  const casser = async (sig, corps) => { const d = (await un(P, 'select pg_get_functiondef($1::regprocedure) as d', [sig])).d;
+    await contexte(P); try { await db.exec(corps); } finally { await db.exec('reset role'); }
+    return async () => { await contexte(P); try { await db.exec(d); } finally { await db.exec('reset role'); } }; };
+  const reglageEnPanne = (cle) => casser('interne.l041_reglage(text)', `create or replace function interne.l041_reglage(p_cle text) returns numeric
+    language plpgsql stable security definer set search_path = public, pg_catalog as $$ declare v text; begin
+      if p_cle = '${cle}' then raise exception 'lecture du réglage impossible (simulée)'; end if;
+      select valeur into v from public.parametres where cle = p_cle; v := replace(btrim(coalesce(v, '')), ',', '.');
+      if v !~ '^-?[0-9]+(\\.[0-9]+)?$' then return null; end if; return v::numeric; end $$`);
+  const evl = (id) => un(P, "select vente_ttc, vente_ht, cout_ht, colis, taux_pct, colis_ht, etat, benefice, secours from public.gls_benefice_evenements where cmd_id = $1 and nature = 'livre'", [id]);
+  const livrerGls = (id) => echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = $1", [id]);
+  const regler = (cle, v) => q(P, 'update public.parametres set valeur = $2 where cle = $1', [cle, v]);
+  const recon = (x, el) => x && x.etat === 'reconstitue' && x.benefice !== null && x.secours && (x.secours.reconstitue_avec || []).includes(el);
+  const manque = (x, el) => x && x.secours && (x.secours.manquant || []).includes(el);
+  const srcReglage = (await un(P, "select pg_get_functiondef('interne.l041_reglage(text)'::regprocedure) as d")).d;
+  // taux de charges GLS : erreur de LECTURE au secours
+  await cmd('#V1', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  let retablir = await reglageEnPanne('benefice_taux_charges_gls_pct');
+  e = await livrerGls('#V1'); await retablir();
+  const v1a = await evl('#V1');
+  await regler('benefice_taux_charges_gls_pct', '7'); await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v1b = await evl('#V1'); B = await rpc('admin', 'public.liv_benefice_jour($1)', [AUJ]);
+  test('taux : erreur de lecture → livré quand même, taux déclaré manquant ; régularisé avec le taux actuel (7) → « reconstitue », listé, affiché ainsi',
+    e === null && v1a.taux_pct === null && manque(v1a, 'taux') && Number(v1b.taux_pct) === 7 && recon(v1b, 'taux')
+    && ((B.gls || []).find((x) => x.cmd_id === '#V1') || {}).etat === 'reconstitue', { v1a, v1b });
+  await regler('benefice_taux_charges_gls_pct', '5');
+  // coût par colis GLS : erreur de LECTURE au secours
+  await cmd('#V2', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  retablir = await reglageEnPanne('gls_cout_colis_ht');
+  e = await livrerGls('#V2'); await retablir();
+  const v2a = await evl('#V2');
+  await regler('gls_cout_colis_ht', '20'); await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v2b = await evl('#V2');
+  test('coût par colis : erreur de lecture → manquant ; régularisé avec le coût actuel (20) → « reconstitue », listé',
+    e === null && v2a.colis_ht === null && manque(v2a, 'colis_ht') && Number(v2b.colis_ht) === 20 && recon(v2b, 'colis_ht'), { v2a, v2b });
+  await regler('gls_cout_colis_ht', '12');
+  // réglage simplement ABSENT ce jour-là (vide) : règle de la 045, complété quand il est saisi, SANS « reconstitué »
+  await cmd('#V3', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await regler('benefice_taux_charges_gls_pct', '');
+  e = await livrerGls('#V3');
+  const v3a = await evl('#V3');
+  await regler('benefice_taux_charges_gls_pct', '5'); await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v3b = await evl('#V3');
+  test('taux ABSENT (vide) ce jour-là : « réglage manquant », pas de secours ; complété à la saisie (5), sans « reconstitué » (règle 045)',
+    e === null && v3a.etat === 'reglage_manquant' && v3a.secours === null && Number(v3b.taux_pct) === 5 && ['complet', 'estime'].includes(v3b.etat), { v3a, v3b });
+  // lecture ACTUELLE en erreur pendant la régularisation : rien d'inventé, aucune interruption
+  await cmd('#V4', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await regler('benefice_taux_charges_gls_pct', '');
+  await livrerGls('#V4');
+  await regler('benefice_taux_charges_gls_pct', '5');
+  retablir = await reglageEnPanne('benefice_taux_charges_gls_pct');
+  const rg4 = await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v4a = await evl('#V4'); await retablir();
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v4b = await evl('#V4');
+  test('régularisation pendant une erreur de lecture du réglage : terminée sans erreur, rien d\'inventé (« réglage manquant ») ; complétée ensuite',
+    rg4.ok && v4a.etat === 'reglage_manquant' && v4a.benefice === null && v4b.benefice !== null, { rg4, v4a, v4b });
+  test('fonction de lecture des réglages rétablie à l\'identique', (await un(P, "select pg_get_functiondef('interne.l041_reglage(text)'::regprocedure) as d")).d === srcReglage);
+  // vente : commande SANS prix au moment de la livraison (la 045 figeait 0)
+  await cmd('#V5', [{ produitId: 'ph3', qte: 1 }], null, { transporteur: 'GLS', livreur: '' });
+  e = await livrerGls('#V5');
+  const v5a = await evl('#V5');
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v5b = await evl('#V5');
+  await q(P, "update public.commandes set prix = 120 where id = '#V5'"); await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v5c = await evl('#V5');
+  test('vente : prix absent à la livraison → vente manquante (jamais 0), « incomplet » ; toujours sans prix → rien d\'inventé ; prix saisi → 120 « reconstitue »',
+    e === null && v5a.vente_ttc === null && v5a.vente_ht === null && v5a.etat === 'incomplet' && manque(v5a, 'vente')
+    && v5b.vente_ht === null && v5b.benefice === null && Number(v5c.vente_ttc) === 120 && recon(v5c, 'vente'), { v5a, v5b, v5c });
+  // coûts : calcul des coûts en panne au secours
+  await cmd('#V6', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  retablir = await casser('interne.l045_pieces_figer(text, jsonb)', "create or replace function interne.l045_pieces_figer(p_cmd text, p_lignes jsonb default null) returns jsonb language plpgsql as $$ begin raise exception 'coûts impossibles (simulé)'; end $$");
+  e = await livrerGls('#V6'); await retablir();
+  const v6a = await evl('#V6');
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v6b = await evl('#V6');
+  test('coûts : calcul en panne → livré, coûts manquants ; régularisés avec les coûts actuels → « reconstitue », listé',
+    e === null && v6a.cout_ht === null && manque(v6a, 'couts') && v6b.cout_ht !== null && recon(v6b, 'couts'), { v6a, v6b });
+  // colis : calcul des colis en panne au secours
+  await cmd('#V7', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  retablir = await casser('interne.l045_colis(jsonb, text, integer)', "create or replace function interne.l045_colis(p_lignes jsonb, p_produit text, p_qte integer) returns integer language plpgsql as $$ begin raise exception 'colis impossibles (simulé)'; end $$");
+  e = await livrerGls('#V7'); await retablir();
+  const v7a = await evl('#V7');
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v7b = await evl('#V7');
+  test('colis : calcul en panne → livré, colis manquants ; régularisés → 1 colis, « reconstitue », listé',
+    e === null && v7a.colis === null && manque(v7a, 'colis') && v7b.colis === 1 && recon(v7b, 'colis'), { v7a, v7b });
+  // lignes : événement sans lignes figées (ancien) → lignes de la commande actuelle, signalé
+  await cmd('#V8', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
+  await livrerGls('#V8');
+  await q(P, "update public.gls_benefice_evenements set lignes_figees = null, couts_pieces = null, cout_ht = null, benefice = null, etat = 'incomplet' where cmd_id = '#V8'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', [AUJ]);
+  const v8 = await evl('#V8');
+  test('lignes : non figées → lignes actuelles, « reconstitue » (lignes et coûts listés)', recon(v8, 'lignes') && recon(v8, 'couts'), v8);
+  // vente HT (conversion en panne) : section 14, test 3 ; jour : sections 16 (file) et 14 (2c, filet signalé)
+
   // RETOUR ARRIÈRE de la 046 (texte de son en-tête ; blocs de la 045 rejoués tels quels), puis réapplication
   const src46 = lireMigration('046_gls_correctifs.sql').split('\r').join('');
   const bloc = (src, debut) => { const i = src.indexOf(debut); const j = src.indexOf('\nrevoke all on function', i); const k = src.indexOf('\n', j + 1);
