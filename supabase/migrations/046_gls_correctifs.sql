@@ -27,6 +27,7 @@
 --    PERDUE tant qu'aucun événement n'a été écrit après son erreur (interne.l046_livraison_perdue) ; le secours garde le journal
 --    qui l'a produit et si un retrait était attendu dans la même écriture (litige déjà ouvert) ; un retour appris pendant
 --    l'attente est noté dès qu'une livraison est perdue, quel que soit l'état « vu » de l'alerte.
+--    (PR 35, 3e avis) chaque nouvelle panne du suivi GLS ROUVRE l'alerte gls_suivi:<commande>, même avec un message identique.
 -- Aucune valeur commerciale ici (dépôt public).
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune commande, aucun événement n'est supprimé ; joué par outils/test-046-pglite.js) :
@@ -168,6 +169,10 @@ begin
       returning id into v_jid;
       perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
+      -- (PR 35, 3e avis) CHAQUE nouvelle panne du suivi GLS ROUVRE son alerte, même message identique (interne.l041_alerte ne
+      -- rouvre que si le message change) : rien ne reste en attente sans alerte visible. Les autres alertes de la 041 ne changent pas.
+      update public.drop_alertes set vue_par = null, vue_at = null, cree_at = now()
+       where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id and vue_at is not null;
     exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin

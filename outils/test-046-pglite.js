@@ -637,15 +637,25 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('2 : secours avec litige déjà ouvert : trace du cycle gardée (journal, retrait attendu) ; retour repris daté J-2, pas aujourd\'hui',
     e === null && ts13.secours.retour_attendu === true && ts13.secours.journal != null && tr13.ok && tr13.retour_cree
     && tj13.length === 2 && tj13[0].jour === await jourMoins(2) && tj13[1].jour === await jourMoins(2) && tr13.jour_retour_inconnu === false, { ts13, tr13, tj13 });
-  // 3) 1er cycle réparé (alerte VUE), 2e livraison perdue avec le MÊME message (alerte non rouverte), retour appris à J-1
+  // 3) 1er cycle réparé (alerte VUE), 2e livraison perdue avec le MÊME message : l'alerte est ROUVERTE (3e avis) et visible ;
+  //    même si elle est ensuite marquée vue sans reprise, le retour appris à J-1 est noté et daté
   await cmd('#H14', [{ produitId: 'ph3', qte: 1 }], 120, { transporteur: 'GLS', livreur: '' });
   await panne("new.cmd_id = '#H14'");
   e = await echec(P, "update public.commandes set gls_livraison_etat = 'livre', statut = 'livré' where id = '#H14'");
   await sansPanne();
   const tr14a = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#H14']);
+  const vueApresReprise = (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#H14'")).vue_at;
   await q(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#H14'");
   await panne("new.cmd_id = '#H14'");
   const te14 = await echec(P, "update public.commandes set gls_livraison_etat = 'livre' where id = '#H14'");
+  const tal14 = await un(P, "select vue_at, message from public.drop_alertes where cle = 'gls_suivi:#H14'");
+  const ecran14 = await rpc('admin', 'public.liv_achats_auto($1)', [AUJ]);
+  test('3 (3e avis) : nouvelle panne au MÊME message après une reprise : alerte ROUVERTE et VISIBLE à l\'écran des alertes (une seule)',
+    te14 === null && vueApresReprise !== null && tal14.vue_at === null && /panne simulée 046/.test(tal14.message)
+    && (ecran14.alertes || []).filter((x) => x.cle === 'gls_suivi:#H14').length === 1
+    && (await nb("public.drop_alertes where cle = 'gls_suivi:#H14'")) === 1, { vueApresReprise, tal14 });
+  // l'administrateur la marque vue SANS reprendre : la trace du retour ne dépend pas de cet état
+  await q(P, "update public.drop_alertes set vue_at = now(), vue_par = 'test' where cle = 'gls_suivi:#H14'");
   const tvue14 = (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#H14'")).vue_at;
   await reculer('#H14', 3);
   const te14b = await echec(P, "update public.commandes set gls_livraison_etat = 'retour' where id = '#H14'");
@@ -657,6 +667,12 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     e === null && te14 === null && te14b === null && tr14a.ok && tvue14 !== null && tr14.ok && tr14.livraison_creee && tr14.retour_cree
     && tj14.length === 4 && tj14[2].nature === 'livre' && tj14[2].jour === await jourMoins(3) && tj14[3].nature === 'retour' && tj14[3].jour === await jourMoins(1)
     && (await nb("public.drop_journal where action = 'gls_suivi_retour_differe' and cmd_id = '#H14'")) === 1, { tr14a, tvue14, tr14, tj14 });
+  test('3 : après la reprise réussie, l\'alerte GLS est refermée', (await un(P, "select vue_at from public.drop_alertes where cle = 'gls_suivi:#H14'")).vue_at !== null);
+  // les AUTRES alertes (041) gardent leur règle : même message → pas rouverte
+  await q(P, "select interne.l041_alerte('a_regulariser', 'test046:autre', null, null, null, 'Message fictif', null)");
+  await q(P, "update public.drop_alertes set vue_at = now(), vue_par = 'test' where cle = 'test046:autre'");
+  await q(P, "select interne.l041_alerte('a_regulariser', 'test046:autre', null, null, null, 'Message fictif', null)");
+  test('autres alertes (041) inchangées : même message → reste vue', (await un(P, "select vue_at from public.drop_alertes where cle = 'test046:autre'")).vue_at !== null);
 
   // RETOUR ARRIÈRE de la 046 (texte de son en-tête ; blocs de la 045 rejoués tels quels), puis réapplication
   const src46 = lireMigration('046_gls_correctifs.sql').split('\r').join('');
