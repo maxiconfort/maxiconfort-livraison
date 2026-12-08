@@ -128,6 +128,17 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   bac.dropAutoAvantLivre('#D1', reprendre);
   await attendre(20);
   test('sans réseau : repris une fois, sans boucle, contrôles d\'avant (rien masqué sur une information périmée)', reprises === 1 && /Provenance manquante/.test(aLaReprise), [reprises, aLaReprise]);
+  bac.fetch = async (url) => ({ ok: true, status: 200, text: async () => (/liv_auto_actif/.test(url) ? 'true' : '{}'), json: async () => true });
+  bac.commandes.push(CMD('#D2'));
+  await bac.dropAutoVerifier(true);
+  bac._dropAutoOkA = Date.now() - 16 * 60000;
+  reprises = 0;
+  bac.dropAutoAvantLivre('#D1', reprendre);
+  test('appui sur une AUTRE livraison pendant l\'attente : rien n\'est repris', bac.dropAutoAvantLivre('#D2', reprendre) === true);
+  await attendre(20);
+  test('… ni la première ni la seconde ; l\'attente est libérée', reprises === 0 && bac._dropAutoAttente === null, [reprises, bac._dropAutoAttente]);
+  test('reprise seulement si le statut de l\'arrêt n\'a pas changé (bouton et signature)',
+    /sn\.statut === _stAvant\) setLvSt/.test(extraireFonction('function setLvSt(tid, idx, st, _annOk)')) && /sn\.statut === _stSigAvant\) validerSig/.test(extraireFonction('function validerSig()')));
   bac.role = 'collab';
   test('collaboratrice : aucune attente', bac.dropAutoAvantLivre('#D1', reprendre) === false);
   bac.role = 'livreur'; bac.dropAutoEtat = false;

@@ -6337,7 +6337,7 @@ function dropAutoPour(cmdId) {
 // le téléphone restait posé → au clic, contrôles pièce par pièce d'avant → « Livré » refusé (provenance manquante). La règle des
 // 15 min est GARDÉE ; au « Livré », une lecture périmée (ou jamais réussie) est d'abord RELUE, puis le geste est repris tout seul.
 // Sans réponse (pas de réseau) : le geste est repris quand même et les contrôles d'avant s'appliquent, comme avant.
-var _dropAutoAttente = false, _dropAutoReprise = false, DROP_AUTO_ATTENTE_MS = 8000;
+var _dropAutoAttente = null, _dropAutoAbandon = false, _dropAutoReprise = false, DROP_AUTO_ATTENTE_MS = 8000;
 function dropAutoARelire(cmdId) {
   if (!cmdId || _dropAutoReprise || dropAutoEtat === false || !(_dropAutoLuA > 0) || dropAutoConnu()) return false;
   if (!dropModuleActif() || (typeof role !== 'undefined' && role === 'collab')) return false;
@@ -6346,13 +6346,20 @@ function dropAutoARelire(cmdId) {
 // vrai = « Livré » mis en attente (`reprendre` sera appelée une seule fois, après la réponse ou après le délai)
 function dropAutoAvantLivre(cmdId, reprendre) {
   if (!dropAutoARelire(cmdId)) return false;
-  toast('⏳ Vérification en cours, la livraison continue toute seule…', 'info');
-  if (_dropAutoAttente) return true;      // second appui pendant l'attente : ignoré
-  _dropAutoAttente = true;
+  if (_dropAutoAttente) {
+    // second appui sur la MÊME livraison : ignoré. Appui sur une AUTRE : les deux sont abandonnées, pour que la signature de la
+    // première ne s'ouvre jamais devant un autre client
+    if (_dropAutoAttente !== cmdId) { _dropAutoAbandon = true; toast('✋ Rien n\'est validé : attendez quelques secondes, puis retouchez « Livré » sur la bonne livraison', 'err'); }
+    return true;
+  }
+  toast('⏳ Vérification en cours, patientez quelques secondes…', 'info');
+  _dropAutoAttente = cmdId; _dropAutoAbandon = false;
   var fait = false;
   var fin = function() {
     if (fait) return;
-    fait = true; _dropAutoAttente = false; _dropAutoReprise = true;
+    fait = true; _dropAutoAttente = null;
+    if (_dropAutoAbandon) { _dropAutoAbandon = false; return; }
+    _dropAutoReprise = true;
     try { reprendre(); } catch(e) { console.warn('[livré] reprise :', e && e.message); }
     _dropAutoReprise = false;
   };
@@ -6364,6 +6371,7 @@ function dropAutoAvantLivre(cmdId, reprendre) {
 function dropAutoEntretenir() {
   if (typeof role === 'undefined' || !role || role === 'collab' || !dropModuleActif()) return;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  if (Date.now() - _dropAutoLuA < 60000) return;   // au plus une lecture par minute (allers-retours avec le GPS)
   var avant = dropAutoConnu();
   dropAutoVerifier(true).then(function(a) { if (a !== avant) dropRafraichir(); }, function() {});
 }
@@ -16434,8 +16442,8 @@ function setLvSt(tid, idx, st, _annOk) {
   if (st === 'annulé' && s && s.statut !== 'annulé' && !_annOk) { var _cAnn = commandes.find(function(c){ return c.id === s.cmdId; }) || null; annDemanderMotif(_cAnn || { id: s.cmdId || '', client: s.client || '' }, function(m){ if (_cAnn) { _cAnn.annMotif = m.motif; _cAnn.annCom = m.commentaire; } setLvSt(tid, idx, st, true); }); return; }
   // v7.5.215 : réglage du livreur simplifié périmé → relu AVANT le contrôle des pièces, puis ce geste est repris
   if (st === 'livré' && s && s.statut !== 'livré' && typeof dropAutoAvantLivre === 'function') {
-    var _cmdAvant = s.cmdId;
-    if (dropAutoAvantLivre(_cmdAvant, function() { var tn = tournees.find(function(x) { return x.id === tid; }); if (tn && tn.stops[idx] && tn.stops[idx].cmdId === _cmdAvant) setLvSt(tid, idx, st); })) return;
+    var _cmdAvant = s.cmdId, _stAvant = s.statut;
+    if (dropAutoAvantLivre(_cmdAvant, function() { var tn = tournees.find(function(x) { return x.id === tid; }), sn = tn && tn.stops[idx]; if (sn && sn.cmdId === _cmdAvant && sn.statut === _stAvant) setLvSt(tid, idx, st); })) return;
   }
   // v7.5.199 (dropshipping) : « Livré » BLOQUÉ tant qu'une pièce n'a pas sa provenance, qu'un enlèvement n'est pas payé ou que les pièces
   // ne sont pas confirmées ; reporté / absent : les pièces achetées partent dans le stock du camion (base, rejouable)
@@ -16766,8 +16774,8 @@ function validerSig(){
   const s=t.stops[idx];
   // v7.5.215 : même relecture à la validation (signature longue) ; reprise seulement si la même fenêtre est encore ouverte
   if (s && typeof dropAutoAvantLivre === 'function') {
-    var _arretAvant = sigStopId;
-    if (dropAutoAvantLivre(s.cmdId, function() { var m = document.getElementById('m-sig'); if (sigStopId === _arretAvant && m && m.classList.contains('on')) validerSig(); })) return;
+    var _arretAvant = sigStopId, _cmdSigAvant = s.cmdId, _stSigAvant = s.statut;
+    if (dropAutoAvantLivre(_cmdSigAvant, function() { var m = document.getElementById('m-sig'), tn = tournees.find(function(x) { return x.id === tid; }), sn = tn && tn.stops[idx]; if (sigStopId === _arretAvant && m && m.classList.contains('on') && sn && sn.cmdId === _cmdSigAvant && sn.statut === _stSigAvant) validerSig(); })) return;
   }
   // v7.5.199 : même contrôle des pièces qu'à l'ouverture de la signature (elles ont pu changer entre-temps)
   if (s && typeof dropBloqueLivre === 'function') { var _dropB2 = dropBloqueLivre(s.cmdId, true); if (_dropB2) { if (typeof DROP_MSG_VERIF !== 'undefined' && _dropB2 === DROP_MSG_VERIF) toast('⏳ ' + _dropB2, 'info'); else toast('🔒 ' + _dropB2, 'err'); return; } }
