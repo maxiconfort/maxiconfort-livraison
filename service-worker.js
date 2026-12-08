@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
+// v7.5.215 - Livre refuse apres 15 minutes sans lecture du reglage du livreur simplifie : reglage relu au clic et au retour sur l application (08/12/2026)
 // v7.5.214 - Fiches masquees (inactives dans la base) retirees de l ecran Stock et des nouvelles commandes, commandes deja prises inchangees (07/12/2026)
 // v7.5.213 - Encaissements simple (benefice net du jour, un bloc par livreur : je lui dois / il me doit / il manque, J ai recu l argent ; detail replie), GLS dans le benefice (migration 045), commandes du site sans correspondance sure a regulariser, clotures non confirmees relancees
 // v7.5.212 - Livreur simplifie (migration 044, interrupteur eteint par defaut) : provenance et achat declares par la base au livre, plus de pieces a declarer pour le livreur, liste du matin en tete de tournee, benefice du jour (administrateur) en tete des Encaissements, depenses automatiques marquees, avertissement achat manuel et automatique
@@ -81,7 +82,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-214';
+const CACHE_VERSION = 'maxiconfort-v7-5-215';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)

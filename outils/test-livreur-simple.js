@@ -109,6 +109,33 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   bac._dropAutoOkA = Date.now() - 16 * 60000;
   test('lecture de plus de 15 min : INCONNU → contrôles d\'avant', (await bac.dropAutoVerifier(true)) === false && /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
 
+  console.log('\n4 ter. RÉGLAGE PÉRIMÉ AU MOMENT DU « LIVRÉ » (v7.5.215 : téléphone posé plus de 15 min)');
+  ({ bac } = nouveauBac({ reponse: allume, stock: { mx_drop_actif: '041', mx_drop_pieces: piecesNonDeclarees } }));
+  bac.commandes.push(CMD('#D1'));
+  let reprises = 0, aLaReprise = null;
+  const reprendre = () => { reprises++; aLaReprise = bac.dropAutoAvantLivre('#D1', reprendre) ? 'boucle' : bac.dropBloqueLivre('#D1', true); };
+  await bac.dropAutoVerifier(true);
+  test('lecture fraîche : aucune attente', bac.dropAutoAvantLivre('#D1', reprendre) === false && reprises === 0);
+  bac._dropAutoOkA = Date.now() - 16 * 60000;
+  test('le défaut : lecture périmée → « Livré » refusé pour provenance manquante', /Provenance manquante/.test(bac.dropBloqueLivre('#D1', true)));
+  test('lecture périmée : le geste est mis en attente', bac.dropAutoAvantLivre('#D1', reprendre) === true);
+  test('second appui pendant l\'attente : ignoré', bac.dropAutoAvantLivre('#D1', reprendre) === true);
+  await attendre(20);
+  test('réponse reçue : geste repris UNE fois et « Livré » permis', reprises === 1 && aLaReprise === '', [reprises, aLaReprise]);
+  bac._dropAutoOkA = Date.now() - 16 * 60000;
+  bac.fetch = async () => { throw new Error('Failed to fetch'); };
+  reprises = 0;
+  bac.dropAutoAvantLivre('#D1', reprendre);
+  await attendre(20);
+  test('sans réseau : repris une fois, sans boucle, contrôles d\'avant (rien masqué sur une information périmée)', reprises === 1 && /Provenance manquante/.test(aLaReprise), [reprises, aLaReprise]);
+  bac.role = 'collab';
+  test('collaboratrice : aucune attente', bac.dropAutoAvantLivre('#D1', reprendre) === false);
+  bac.role = 'livreur'; bac.dropAutoEtat = false;
+  test('interrupteur éteint : aucune attente', bac.dropAutoAvantLivre('#D1', reprendre) === false);
+  test('« Livré » et validation de la signature : relecture AVANT le contrôle des pièces',
+    ['function setLvSt(tid, idx, st, _annOk)', 'function validerSig()'].every((n) => { const c = extraireFonction(n); return c.indexOf('dropAutoAvantLivre(') > -1 && c.indexOf('dropAutoAvantLivre(') < c.indexOf('dropBloqueLivre('); }));
+  test('entretien au retour sur l\'application et toutes les 5 min', /visibilityState === 'visible' && typeof dropAutoEntretenir/.test(html) && /dropAutoEntretenir\(\); \} catch\(e\) \{\} \}, 300000\)/.test(html));
+
   console.log('\n4 bis. BÉNÉFICE : date changée pendant la lecture ; fin de journée');
   ({ bac } = nouveauBac({ role: 'admin', reponse: (url, opt, env) => ({ status: 200, json: /liv_achats_auto/.test(url) ? { ok: true, achats: [], alertes: [] }
     : { ok: true, date: env.body && env.body.p_date, benefice: 1, commandes_comptees: 0, commandes: [], province_non_calculee: [] } }) }));
