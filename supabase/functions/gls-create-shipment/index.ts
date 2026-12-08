@@ -204,13 +204,49 @@ function detectMultiColis(produit: string): { label: string; colis: number[] } |
   return null;
 }
 
+// v5.18 : DÉSIGNATION PAR COLIS — chaque étiquette dit ce qu'il y a dans SON carton (avant : le nom de la ligne vendue,
+// coupé à 40 caractères, identique sur les colis d'un même pack). Ne change ni le nombre de colis ni les poids.
+// Article non reconnu : le nom vendu, comme avant.
+// ── DEBUT designationColis
+function designationColis(nom: string, rang: number, nbColis: number): string {
+  const t = String(nom || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/×/g, 'x').toLowerCase();
+  const coffre = /lit\s*coffre/.test(t), nico = /lit\s*nico/.test(t);
+  // « sans matelas » ou « matelas pour lit … » : la règle de colisage peut s'y tromper, on n'affirme rien
+  if (/sans\s+matelas/.test(t) || (/^\s*matelas/.test(t) && (coffre || nico || /lit\s*superpos/.test(t)))) return nom;
+  let type = '';
+  if (coffre) type = rang < 2 ? 'LIT COFFRE' : 'MATELAS';
+  else if (nico) type = rang < 1 ? 'LIT NICO' : 'MATELAS';
+  else if (/^\s*lits?\s*superpos/.test(t)) type = 'LIT SUPERPOSE';
+  // un ensemble parti en un seul colis, ou « matelas + sommier » non reconnu : on ne devine pas, nom vendu
+  else if (/(ensemble|pack)/.test(t) && /sommier/.test(t) && /matelas/.test(t)) type = nbColis < 2 ? '' : rang < 1 ? 'MATELAS' : 'SOMMIER';
+  else if (/^\s*sommier/.test(t) && !/matelas/.test(t)) type = 'SOMMIER';
+  else if (/^\s*matelas/.test(t) && !/sommier/.test(t)) type = 'MATELAS';
+  if (!type) return nom;
+  const dim = t.match(/(\d{2,3})\s*[x\/]\s*(\d{3})/);
+  const taille = dim ? ' ' + dim[1] + 'x' + dim[2] : '';
+  let detail = '';
+  if (type === 'MATELAS') {
+    // épaisseur : « 140x190x15 », sinon « 20 cm » (jamais la longueur d'une dimension « 90x190 cm »)
+    // lue seulement dans la partie qui parle du matelas (jamais la hauteur d'un lit ou d'un sommier)
+    const partie = (t.match(/matelas[^+]*/) || [''])[0].split('sommier')[0];
+    const triple = partie.match(/\d{2,3}\s*x\s*\d{3}\s*x\s*(\d{2})(?!\d)/);
+    const ep = (triple && triple[1]) || (partie.replace(/\d{2,3}\s*x\s*\d{3}(\s*cm)?/g, ' ').match(/(?:^|[^\d])(1[0-9]|2[0-9]|3[0-5])\s*cm/) || [])[1];
+    if (ep) detail = ' ' + ep + 'cm';
+  } else {
+    const couleur = t.match(/\b(noir|blanc|beige|gris|marron)\b/);
+    if (couleur) detail = ' ' + couleur[1].toUpperCase();
+  }
+  return type + taille + detail;
+}
+// ── FIN designationColis
+
 // v5.11 : calcule TOUS les colis a partir des LIGNES de la commande (cmd.lignes),
 // chaque ligne x sa quantite. Avant, on ne lisait que le resume cmd.produit qui
 // n'affiche que le 1er article (ex "Matelas ... (+1 autre)") -> le sommier (ligne 2)
 // etait IGNORE et l'etiquette GLS sous-comptait les colis. Repli sur cmd.produit
 // si la commande n'a pas de lignes exploitables (anciennes commandes / saisie manuelle).
-function buildColis(cmd: any): { poids: number; nom: string }[] {
-  const out: { poids: number; nom: string }[] = [];
+function buildColis(cmd: any): { poids: number; nom: string; designation: string }[] {
+  const out: { poids: number; nom: string; designation: string }[] = [];
   const lignes = Array.isArray(cmd.lignes) ? cmd.lignes : [];
   for (const l of lignes) {
     const nom = (l?.produit || l?.nom || '').toString().trim();
@@ -219,7 +255,7 @@ function buildColis(cmd: any): { poids: number; nom: string }[] {
     const mc = detectMultiColis(nom);
     const colisUnit = (mc && mc.colis.length > 0) ? mc.colis : [15]; // defaut 15kg/article
     for (let q = 0; q < qte; q++) {
-      for (const poids of colisUnit) out.push({ poids, nom });
+      colisUnit.forEach((poids, rang) => out.push({ poids, nom, designation: designationColis(nom, rang, colisUnit.length) }));
     }
   }
   // Repli : aucune ligne exploitable -> ancien comportement base sur cmd.produit
@@ -227,7 +263,9 @@ function buildColis(cmd: any): { poids: number; nom: string }[] {
     const mc = detectMultiColis(cmd.produit || '');
     const weight = parseFloat(cmd.poids || '') || 25.0;
     const colis = (mc && mc.colis.length > 0) ? mc.colis : [weight];
-    for (const poids of colis) out.push({ poids, nom: (cmd.produit || '').toString() });
+    const resume = (cmd.produit || '').toString();
+    // sans règle de colisage, on ne sait pas ce que contient chaque colis : nom vendu, comme avant
+    colis.forEach((poids, rang) => out.push({ poids, nom: resume, designation: mc ? designationColis(resume, rang, colis.length) : resume }));
   }
   return out;
 }
@@ -330,7 +368,7 @@ function buildShipmentPayload(cmd: any, testMode: boolean): any {
     ShipmentUnitReference: [reference + '-' + (idx + 1)],
     Weight: c.poids,
     // max GLS = 50 (nom 40 + ' (xx/yy)' <= 50)
-    Note1: glsSafe(c.nom, 40) + ' (' + (idx + 1) + '/' + nbColisTotal + ')',
+    Note1: glsSafe(c.designation, 40) + ' (' + (idx + 1) + '/' + nbColisTotal + ')',
     Note2: note2,
   }));
 
