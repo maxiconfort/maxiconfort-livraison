@@ -139,6 +139,7 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   test('… ni la première ni la seconde ; l\'attente est libérée', reprises === 0 && bac._dropAutoAttente === null, [reprises, bac._dropAutoAttente]);
   test('reprise seulement si le statut de l\'arrêt n\'a pas changé (bouton et signature)',
     /sn\.statut === _stAvant\) setLvSt/.test(extraireFonction('function setLvSt(tid, idx, st, _annOk)')) && /sn\.statut === _stSigAvant\) validerSig/.test(extraireFonction('function validerSig()')));
+  test('la reprise ne remplace jamais une signature déjà ouverte', /classList\.contains\('on'\)\) return;[^\n]*setLvSt\(tid, idx, st\)/.test(extraireFonction('function setLvSt(tid, idx, st, _annOk)')));
   bac.role = 'collab';
   test('collaboratrice : aucune attente', bac.dropAutoAvantLivre('#D1', reprendre) === false);
   bac.role = 'livreur'; bac.dropAutoEtat = false;

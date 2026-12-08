@@ -16443,7 +16443,7 @@ function setLvSt(tid, idx, st, _annOk) {
   // v7.5.215 : réglage du livreur simplifié périmé → relu AVANT le contrôle des pièces, puis ce geste est repris
   if (st === 'livré' && s && s.statut !== 'livré' && typeof dropAutoAvantLivre === 'function') {
     var _cmdAvant = s.cmdId, _stAvant = s.statut;
-    if (dropAutoAvantLivre(_cmdAvant, function() { var tn = tournees.find(function(x) { return x.id === tid; }), sn = tn && tn.stops[idx]; if (sn && sn.cmdId === _cmdAvant && sn.statut === _stAvant) setLvSt(tid, idx, st); })) return;
+    if (dropAutoAvantLivre(_cmdAvant, function() { var tn = tournees.find(function(x) { return x.id === tid; }), sn = tn && tn.stops[idx]; var m = document.getElementById('m-sig'); if (m && m.classList.contains('on')) return; /* une autre signature est ouverte : jamais remplacée */ if (sn && sn.cmdId === _cmdAvant && sn.statut === _stAvant) setLvSt(tid, idx, st); })) return;
   }
   // v7.5.199 (dropshipping) : « Livré » BLOQUÉ tant qu'une pièce n'a pas sa provenance, qu'un enlèvement n'est pas payé ou que les pièces
   // ne sont pas confirmées ; reporté / absent : les pièces achetées partent dans le stock du camion (base, rejouable)
