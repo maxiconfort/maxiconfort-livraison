@@ -11478,7 +11478,7 @@ function cmdfTotal(list, roleCourant) {
 function cmdfCA(list, roleCourant) {
   if (roleCourant !== 'admin') return null;
   var ttc = Math.round(list.reduce(function (a, c) { return a + cmdfMontant(c); }, 0) * 100) / 100;
-  return { n: list.filter(function (c) { return c.statut !== 'annulé'; }).length, annulees: list.filter(function (c) { return c.statut === 'annulé'; }).length, ttc: ttc, ht: Math.round(ttc / 1.2 * 100) / 100 };
+  return { n: list.filter(function (c) { return c.statut !== 'annulé' && !(c.origine && c.origine.indexOf('Remboursement') >= 0); }).length, annulees: list.filter(function (c) { return c.statut === 'annulé'; }).length, ttc: ttc, ht: Math.round(ttc / 1.2 * 100) / 100 };
 }
 function cmdfLibelleCA(e, statut, anneeCourante) {
   var p = (e.du || e.au) ? cmdfLibellePeriode(e, anneeCourante) : 'toutes dates';
