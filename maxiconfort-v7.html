@@ -591,6 +591,10 @@ html .cmd-quick.active,html .cmd-quick.on,html .cmd-quick[style*="var(--blue)"]{
 .cmdf-periode .seg-d{flex:0 0 auto}
 .cmdf-filtres{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
 .cmdf-total{font-size:13px;color:var(--gris);margin:0 2px 8px}
+.cmdf-ca{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline;background:var(--carte);border-radius:16px;box-shadow:var(--ombre);padding:10px 14px;margin:0 0 10px}
+.cmdf-ca .t{font-size:12px;color:var(--gris);flex:1 1 100%}
+.cmdf-ca b{font-size:20px}
+.cmdf-ca span{font-size:13px;color:var(--gris)}
 th.cmdf-tri{cursor:pointer;user-select:none;white-space:nowrap}
 th.cmdf-tri:hover{color:var(--texte)}
 .cmdf-fl{display:inline-block;min-width:12px;margin-left:4px;color:var(--texte)}
@@ -1043,6 +1047,7 @@ html .nav-plus .ni{font-size:14.5px}
     <div id="cmd-stats-jour" style="margin-bottom:12px"></div>
 
     <div class="cmdf-total" id="cmdf-total"></div>
+    <div class="cmdf-ca" id="cmdf-ca" style="display:none"></div>
     <div class="tw" id="cmd-table-wrap" style="overflow:visible">
       <table>
         <thead><tr><th>#</th><th>Client</th><th>Adresse</th><th>Produit</th><th>Montant</th><th>Paiement</th><th>Origine</th><th class="cmdf-tri" data-tri="prise" onclick="cmdfTrierPar('prise')" title="Trier par date de prise">📅 Date prise<span class="cmdf-fl"></span></th><th class="cmdf-tri" data-tri="livraison" onclick="cmdfTrierPar('livraison')" title="Trier par date de livraison">🚚 À livrer le<span class="cmdf-fl"></span></th><th>Livreur</th><th>Statut</th><th></th></tr></thead>
@@ -11469,6 +11474,17 @@ function cmdfTotal(list, roleCourant) {
   var annulees = list.some(function (c) { return c.statut === 'annulé'; });
   return txt + ' · ' + s.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' €' + (annulees ? ' (hors annulées)' : '');
 }
+// Encart « Chiffre d'affaires » de la sélection (administrateur seulement) : TTC = somme des montants (annulées exclues, remboursements négatifs), HT = TTC ÷ 1,2 (TVA 20 %).
+function cmdfCA(list, roleCourant) {
+  if (roleCourant !== 'admin') return null;
+  var ttc = Math.round(list.reduce(function (a, c) { return a + cmdfMontant(c); }, 0) * 100) / 100;
+  return { n: list.filter(function (c) { return c.statut !== 'annulé'; }).length, ttc: ttc, ht: Math.round(ttc / 1.2 * 100) / 100 };
+}
+function cmdfLibelleCA(e, statut, anneeCourante) {
+  var p = (e.du || e.au) ? cmdfLibellePeriode(e, anneeCourante) : 'toutes dates';
+  var champ = e.champ === 'livraison' ? 'date de livraison' : 'date de prise';
+  return 'Chiffre d\'affaires · ' + (statut ? 'statut « ' + statut + ' »' : 'tous statuts') + ' · ' + p + ' (' + champ + ')';
+}
 // ── Liaison avec la page (DOM) ──
 function cmdfEtatCourant() { if (!cmdfEtat) cmdfEtat = cmdfLire(); return cmdfEtat; }
 function cmdfMajPage() {
@@ -11604,6 +11620,13 @@ function cmdAppliquerFiltres() {
   list = cmdfTrier(list, cmdfE); // v7.5.190
   var tot = document.getElementById('cmdf-total');
   if (tot) tot.textContent = cmdfTotal(list, typeof role === 'undefined' ? null : role); // montant : administrateur seulement
+  var caBox = document.getElementById('cmdf-ca');
+  if (caBox) {
+    var ca = cmdfCA(list, typeof role === 'undefined' ? null : role);
+    var eur = function (v) { return v.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
+    caBox.style.display = ca ? '' : 'none';
+    if (ca) caBox.innerHTML = '<div class="t">' + cmdfLibelleCA(cmdfE, statut, new Date().getFullYear()) + '</div><b>' + eur(ca.ht) + ' HT</b><b>' + eur(ca.ttc) + ' TTC</b><span>' + ca.n + (ca.n > 1 ? ' commandes' : ' commande') + '</span>';
+  }
   cmdfMajPage();
   renderCmds(list);
 }
