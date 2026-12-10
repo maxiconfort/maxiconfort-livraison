@@ -96,6 +96,13 @@ console.log('\n1. FONCTIONS PURES (bloc CMDF)');
   test('total COLLABORATRICE : nombre seul, aucun montant', bac.cmdfTotal(CMDS, 'collab') === '6 commandes' && !/€|\d,\d/.test(bac.cmdfTotal(CMDS, 'collab')));
   test('rôle inconnu / non connecté : jamais de montant', bac.cmdfTotal(CMDS, null) === '6 commandes' && bac.cmdfTotal(CMDS, 'livreur') === '6 commandes');
   test('singulier et liste vide', bac.cmdfTotal([CMDS[0]], 'collab') === '1 commande' && bac.cmdfTotal([], 'collab') === '0 commande' && nombres(bac.cmdfTotal([], 'admin')) === '0 commande · 0 €');
+  const ca = bac.cmdfCA(CMDS, 'admin');
+  test('encart CA ADMIN : TTC = total, HT = TTC ÷ 1,2, annulée et remboursement exclus du compte des ventes', ca.ttc === 980.5 && ca.ht === 817.08 && ca.n === 4, JSON.stringify(ca));
+  test('encart CA : une ligne de remboursement ne compte pas comme une vente (mais son montant est retranché)', bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'Remboursement', montantEnc: 50 })], 'admin').n === 1 && bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'Remboursement', montantEnc: 50 })], 'admin').ttc === 250);
+  test('encart CA : jamais pour une collaboratrice, un livreur ou un rôle inconnu', bac.cmdfCA(CMDS, 'collab') === null && bac.cmdfCA(CMDS, 'livreur') === null && bac.cmdfCA(CMDS, null) === null);
+  test('encart CA liste vide : 0 / 0', egal(bac.cmdfCA([], 'admin'), { n: 0, annulees: 0, ttc: 0, ht: 0 }));
+  test('libellé encart : statut + période + champ de date', bac.cmdfLibelleCA(bac.cmdfNormaliser({ du: '2026-12-01', au: '2026-12-12', champ: 'livraison' }), 'livré', 2026) === "Chiffre d'affaires · statut « livré » · 01/12 → 12/12 (date de livraison)");
+  test('libellé encart sans filtre : tous statuts, toutes dates', bac.cmdfLibelleCA(bac.cmdfNormaliser({}), '', 2026) === "Chiffre d'affaires · tous statuts · toutes dates (date de livraison)", bac.cmdfLibelleCA(bac.cmdfNormaliser({}), '', 2026));
 }
 
 console.log('\n2. PAGE : PÉRIODE COMBINÉE AUX AUTRES FILTRES (vrai cmdAppliquerFiltres)');
