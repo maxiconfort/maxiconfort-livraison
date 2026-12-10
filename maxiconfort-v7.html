@@ -11478,7 +11478,7 @@ function cmdfTotal(list, roleCourant) {
 function cmdfCA(list, roleCourant) {
   if (roleCourant !== 'admin') return null;
   var ttc = Math.round(list.reduce(function (a, c) { return a + cmdfMontant(c); }, 0) * 100) / 100;
-  return { n: list.filter(function (c) { return c.statut !== 'annulé'; }).length, ttc: ttc, ht: Math.round(ttc / 1.2 * 100) / 100 };
+  return { n: list.filter(function (c) { return c.statut !== 'annulé'; }).length, annulees: list.filter(function (c) { return c.statut === 'annulé'; }).length, ttc: ttc, ht: Math.round(ttc / 1.2 * 100) / 100 };
 }
 function cmdfLibelleCA(e, statut, anneeCourante) {
   var p = (e.du || e.au) ? cmdfLibellePeriode(e, anneeCourante) : 'toutes dates';
@@ -11625,7 +11625,7 @@ function cmdAppliquerFiltres() {
     var ca = cmdfCA(list, typeof role === 'undefined' ? null : role);
     var eur = function (v) { return v.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
     caBox.style.display = ca ? '' : 'none';
-    if (ca) caBox.innerHTML = '<div class="t">' + cmdfLibelleCA(cmdfE, statut, new Date().getFullYear()) + '</div><b>' + eur(ca.ht) + ' HT</b><b>' + eur(ca.ttc) + ' TTC</b><span>' + ca.n + (ca.n > 1 ? ' commandes' : ' commande') + '</span>';
+    if (ca) caBox.innerHTML = '<div class="t">' + cmdfLibelleCA(cmdfE, statut, new Date().getFullYear()) + '</div><b>' + ca.n + (ca.n > 1 ? ' ventes' : ' vente') + '</b><b>' + eur(ca.ht) + ' HT</b><b>' + eur(ca.ttc) + ' TTC</b>' + (ca.annulees ? '<span>' + ca.annulees + ' annulée' + (ca.annulees > 1 ? 's' : '') + ' non comptée' + (ca.annulees > 1 ? 's' : '') + '</span>' : '');
   }
   cmdfMajPage();
   renderCmds(list);
