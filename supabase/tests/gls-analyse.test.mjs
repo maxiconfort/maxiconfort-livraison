@@ -218,7 +218,8 @@ test('gls-sync v16 : « en-route » ne s’écrit que depuis « en-attente » (c
   const debut = src.lastIndexOf('if (enRoute) {', i); assert.ok(debut > 0, 'bloc enRoute présent');
   const ligne = src.slice(i, src.indexOf(';', i));
   assert.match(ligne, /\.eq\('id', cmd\.id\)\.eq\('statut', 'en-attente'\)/);
-  assert.match(src.slice(debut, i), /try \{/); assert.match(src.slice(i, i + 400), /catch/);
+  assert.match(src.slice(debut, i), /try \{/); assert.match(src.slice(i, i + 900), /catch/);
   assert.ok(src.lastIndexOf('if (!dryRun) {', debut) > src.lastIndexOf('const enRoute', debut), 'écriture dans le bloc « pas en essai à blanc »');
+  assert.match(src, /version: 'v16'/); assert.match(src, /errEnRoute/);
   assert.equal((src.match(/statut: 'en-route'/g) || []).length, 1, 'une seule écriture de ce statut');
 });

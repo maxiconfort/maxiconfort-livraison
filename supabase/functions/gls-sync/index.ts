@@ -338,7 +338,7 @@ Deno.serve(async (req: Request) => {
   // v12 : seuil de detection colis bloque (jours sans scan)
   const stuckDays: number = (typeof body.stuckDays === 'number' && body.stuckDays > 0) ? body.stuckDays : STUCK_DAYS_DEFAULT;
   const summary = {
-    version: 'v15',
+    version: 'v16',
     started_at: new Date().toISOString(),
     dryRun, useProd, useRstt002, useShipIT, stuckDays,
     cmds_a_checker: 0, cmds_livre: 0, cmds_partiel: 0, cmds_retour: 0, cmds_erreur: 0, cmds_bloquees: 0, alertes_sms: 0,
@@ -465,6 +465,7 @@ Deno.serve(async (req: Request) => {
       && (cmd.gls_livraison_detail !== analyse.detail);
     let alerteSms = false;
     let alerteLivraison = false;
+    let enRouteEcrit: boolean | null = null; // v16 : null = pas tenté, true = écrit, false = échec ou statut changé entre-temps
     const enRoute = doitPasserEnRoute(cmd, analyse); // v16 : colis scanné par GLS, pas encore livré
     if (enRoute && dryRun) summary.cmds_en_route = (summary.cmds_en_route || 0) + 1;
     if (analyse.etat === 'partiel') summary.cmds_partiel++;
@@ -497,7 +498,9 @@ Deno.serve(async (req: Request) => {
       //   si le livreur ou Borhen a changé le statut entre-temps, rien n'est écrasé). Non bloquant.
       if (enRoute) {
         try {
-          const { data: majEnRoute } = await sb.from('commandes').update({ statut: 'en-route' }).eq('id', cmd.id).eq('statut', 'en-attente').select('id');
+          const { data: majEnRoute, error: errEnRoute } = await sb.from('commandes').update({ statut: 'en-route' }).eq('id', cmd.id).eq('statut', 'en-attente').select('id');
+          if (errEnRoute) { enRouteEcrit = false; summary.cmds_en_route_erreur = (summary.cmds_en_route_erreur || 0) + 1; }
+          else enRouteEcrit = !!(majEnRoute && majEnRoute.length);
           if (majEnRoute && majEnRoute.length) summary.cmds_en_route = (summary.cmds_en_route || 0) + 1;
         } catch (_e) { /* non bloquant */ }
       }
@@ -526,7 +529,7 @@ Deno.serve(async (req: Request) => {
     if (analyse.etat === 'erreur') summary.cmds_erreur++;
     summary.details.push({
       ...base, livreCount: analyse.nbLivres, errorCount: analyse.nbErreurs,
-      bloque, etaitBloque, alerteSms, alerteLivraison, nouveauProbleme, expedition, en_route: enRoute,
+      bloque, etaitBloque, alerteSms, alerteLivraison, nouveauProbleme, expedition, en_route: enRoute, en_route_ecrit: enRouteEcrit,
       dernier_scan: dernierScanNonLivre ? new Date(dernierScanNonLivre).toISOString() : null,
       status: `${analyse.etat} (${analyse.nbLivres}/${analyse.nbColis} livré${analyse.nbLivres > 1 ? 's' : ''}${analyse.nbErreurs > 0 ? ', ' + analyse.nbErreurs + ' err' : ''})`,
     });
