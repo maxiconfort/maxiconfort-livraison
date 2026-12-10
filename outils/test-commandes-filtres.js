@@ -99,6 +99,7 @@ console.log('\n1. FONCTIONS PURES (bloc CMDF)');
   const ca = bac.cmdfCA(CMDS, 'admin');
   test('encart CA ADMIN : TTC = total, HT = TTC ÷ 1,2, annulée et remboursement exclus du compte des ventes', ca.ttc === 980.5 && ca.ht === 817.08 && ca.n === 4, JSON.stringify(ca));
   test('encart CA : une ligne de remboursement ne compte pas comme une vente (mais son montant est retranché)', bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'Remboursement', montantEnc: 50 })], 'admin').n === 1 && bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'Remboursement', montantEnc: 50 })], 'admin').ttc === 250);
+  test('encart CA : un SAV (origine « SAV - … ») ne compte ni comme vente ni dans le chiffre d’affaires', (() => { const r = bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'SAV - Échange', prix: 70 })], 'admin'); return r.n === 1 && r.ttc === 300; })());
   test('encart CA : jamais pour une collaboratrice, un livreur ou un rôle inconnu', bac.cmdfCA(CMDS, 'collab') === null && bac.cmdfCA(CMDS, 'livreur') === null && bac.cmdfCA(CMDS, null) === null);
   test('encart CA liste vide : 0 / 0', egal(bac.cmdfCA([], 'admin'), { n: 0, annulees: 0, ttc: 0, ht: 0 }));
   test('libellé encart : statut + période + champ de date', bac.cmdfLibelleCA(bac.cmdfNormaliser({ du: '2026-12-01', au: '2026-12-12', champ: 'livraison' }), 'livré', 2026) === "Chiffre d'affaires · statut « livré » · 01/12 → 12/12 (date de livraison)");
