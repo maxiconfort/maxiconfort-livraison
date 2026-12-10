@@ -100,6 +100,8 @@ console.log('\n1. FONCTIONS PURES (bloc CMDF)');
   test('encart CA ADMIN : TTC = total, HT = TTC ÷ 1,2, annulée et remboursement exclus du compte des ventes', ca.ttc === 1030.5 && ca.ht === 858.75 && ca.n === 4, JSON.stringify(ca));
   test('encart CA : une ligne de remboursement ne compte pas comme une vente (mais son montant est retranché)', bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'Remboursement', montantEnc: 50 })], 'admin').n === 1 && bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'Remboursement', montantEnc: 50 })], 'admin').ttc === 250);
   test('encart CA : un SAV (origine « SAV - … ») ne compte ni comme vente ni dans le chiffre d’affaires', (() => { const r = bac.cmdfCA([CMDS[0], Object.assign({}, CMDS[1], { origine: 'SAV - Échange', prix: 70 })], 'admin'); return r.n === 1 && r.ttc === 300; })());
+  test('encart CA avec le filtre SAV : les SAV sont montrés (inclureSav)', (() => { const l = [CMDS[0], Object.assign({}, CMDS[1], { origine: 'SAV - Échange', prix: 70 })]; const r = bac.cmdfCA(l, 'admin', true); return r.n === 2 && r.ttc === 370; })());
+  test('libellé encart : « SAV seulement »', bac.cmdfLibelleCA(bac.cmdfNormaliser({}), 'sav', 2026).indexOf('SAV seulement') > 0);
   test('encart CA : jamais pour une collaboratrice, un livreur ou un rôle inconnu', bac.cmdfCA(CMDS, 'collab') === null && bac.cmdfCA(CMDS, 'livreur') === null && bac.cmdfCA(CMDS, null) === null);
   test('encart CA liste vide : 0 / 0', egal(bac.cmdfCA([], 'admin'), { n: 0, annulees: 0, ttc: 0, ht: 0 }));
   test('libellé encart : statut + période + champ de date', bac.cmdfLibelleCA(bac.cmdfNormaliser({ du: '2026-12-01', au: '2026-12-12', champ: 'livraison' }), 'livré', 2026) === "Chiffre d'affaires · statut « livré » · 01/12 → 12/12 (date de livraison)");
@@ -121,6 +123,8 @@ console.log('\n2. PAGE : PÉRIODE COMBINÉE AUX AUTRES FILTRES (vrai cmdApplique
   test('+ recherche', x.dernier().join() === '#3', x.dernier());
   x.el('cmd-search').value = ''; x.el('cmd-filter-statut').value = 'en-attente'; x.bac.cmdAppliquerFiltres();
   test('+ statut', x.dernier().join() === '#1,#2,#3,#SAV9', x.dernier());
+  x.el('cmd-filter-statut').value = 'sav'; x.bac.cmdAppliquerFiltres();
+  test('filtre de statut « SAV » : seulement les commandes d’origine SAV, quel que soit leur statut', x.dernier().join() === '#SAV9', x.dernier());
   x.el('cmd-filter-statut').value = ''; x.bac.cmdfChamp('prise');
   test('bascule sur la date de prise', x.dernier().join() === '#1,#2,#3,#4,#SAV9', x.dernier());
   test('choix « Date de prise » allumé', x.segBtns[0].classList.contains('on') && !x.segBtns[1].classList.contains('on'));
