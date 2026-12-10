@@ -211,3 +211,14 @@ test('gls-sync : suivi aller en échec → l\'étiquette retour est quand même 
   // aller inconnu + retour pris en charge : le retour est constaté
   assert.equal(majApresLivraison('livre', null, 'x', { etat: 'transit' }).gls_livraison_etat, 'retour');
 });
+
+test('gls-sync v16 : « en-route » ne s’écrit que depuis « en-attente » (condition reposée dans la requête), jamais en essai à blanc, jamais bloquant', () => {
+  const src = readFileSync(new URL('../functions/gls-sync/index.ts', import.meta.url), 'utf8');
+  const i = src.indexOf("update({ statut: 'en-route' })"); assert.ok(i > 0, 'écriture en-route présente');
+  const debut = src.lastIndexOf('if (enRoute) {', i); assert.ok(debut > 0, 'bloc enRoute présent');
+  const ligne = src.slice(i, src.indexOf(';', i));
+  assert.match(ligne, /\.eq\('id', cmd\.id\)\.eq\('statut', 'en-attente'\)/);
+  assert.match(src.slice(debut, i), /try \{/); assert.match(src.slice(i, i + 400), /catch/);
+  assert.ok(src.lastIndexOf('if (!dryRun) {', debut) > src.lastIndexOf('const enRoute', debut), 'écriture dans le bloc « pas en essai à blanc »');
+  assert.equal((src.match(/statut: 'en-route'/g) || []).length, 1, 'une seule écriture de ce statut');
+});

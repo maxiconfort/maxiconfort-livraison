@@ -1,6 +1,8 @@
 // ════════════════════════════════════════════════════════════════════
-// Edge Function : gls-sync (v15 — 28/09/2026)
+// Edge Function : gls-sync (v16 — 10/12/2026)
 // ════════════════════════════════════════════════════════════════════
+// v16 (10/12) : colis SCANNÉ par GLS et pas encore livré => la commande passe « en-route » (depuis « en-attente » seulement ;
+//   même preuve que le SMS d'expédition ; dryRun la signale sans l'écrire : champ en_route et compteur cmds_en_route).
 // v15 (28/09) : FIN DU FAUX « LIVRÉ ».
 //   - Analyse de l'historique GLS par _shared/gls-analyse.ts (testé en Node) :
 //     un « delivered » APRÈS un retour à l'expéditeur, au dépôt d'origine
@@ -51,7 +53,7 @@ import {
   doitSurveillerApresLivraison, majApresLivraison, JOURS_SURVEILLANCE_RETOUR, lirePages,
   type AnalyseColis, type AnalyseCommande,
 } from '../_shared/gls-analyse.ts';
-import { doitEnvoyerExpedition, PREUVE_PRISE_EN_CHARGE } from '../_shared/sms-garde.ts';
+import { doitEnvoyerExpedition, doitPasserEnRoute, PREUVE_PRISE_EN_CHARGE } from '../_shared/sms-garde.ts';
 
 const GLS_API_KEY       = Deno.env.get('GLS_API_KEY') || '';
 const GLS_CLIENT_SECRET = Deno.env.get('GLS_CLIENT_SECRET') || '';
@@ -463,6 +465,8 @@ Deno.serve(async (req: Request) => {
       && (cmd.gls_livraison_detail !== analyse.detail);
     let alerteSms = false;
     let alerteLivraison = false;
+    const enRoute = doitPasserEnRoute(cmd, analyse); // v16 : colis scanné par GLS, pas encore livré
+    if (enRoute && dryRun) summary.cmds_en_route = (summary.cmds_en_route || 0) + 1;
     if (analyse.etat === 'partiel') summary.cmds_partiel++;
     if (analyse.etat === 'retour') summary.cmds_retour++;
     // 19/10/2026 : SMS « expediee par GLS » au PREMIER scan réel de prise en charge (plus à la création de l'étiquette).
@@ -489,6 +493,14 @@ Deno.serve(async (req: Request) => {
           gls_dernier_scan: dernierScanNonLivre ? new Date(dernierScanNonLivre).toISOString() : null,
         }).eq('id', cmd.id);
       } catch (_e) { /* non bloquant */ }
+      // v16 (10/12/2026) : colis scanné par GLS => commande « en-route » (seulement depuis « en-attente », condition reposée dans la requête :
+      //   si le livreur ou Borhen a changé le statut entre-temps, rien n'est écrasé). Non bloquant.
+      if (enRoute) {
+        try {
+          const { data: majEnRoute } = await sb.from('commandes').update({ statut: 'en-route' }).eq('id', cmd.id).eq('statut', 'en-attente').select('id');
+          if (majEnRoute && majEnRoute.length) summary.cmds_en_route = (summary.cmds_en_route || 0) + 1;
+        } catch (_e) { /* non bloquant */ }
+      }
       // v15 : alerte livraison PARTIELLE ou RETOUR (1 fois par changement d'état, max 1/jour/commande)
       if (nouveauProbleme && await reserverAlerte('livraison-' + analyse.etat, cmd.id, cmd.id, analyse.detail)) {
         const lignes = analyse.colis.filter((c) => c.etat !== 'livre').map((c) => c.trackId + ' ' + c.etat).join(', ');
@@ -514,7 +526,7 @@ Deno.serve(async (req: Request) => {
     if (analyse.etat === 'erreur') summary.cmds_erreur++;
     summary.details.push({
       ...base, livreCount: analyse.nbLivres, errorCount: analyse.nbErreurs,
-      bloque, etaitBloque, alerteSms, alerteLivraison, nouveauProbleme, expedition,
+      bloque, etaitBloque, alerteSms, alerteLivraison, nouveauProbleme, expedition, en_route: enRoute,
       dernier_scan: dernierScanNonLivre ? new Date(dernierScanNonLivre).toISOString() : null,
       status: `${analyse.etat} (${analyse.nbLivres}/${analyse.nbColis} livré${analyse.nbLivres > 1 ? 's' : ''}${analyse.nbErreurs > 0 ? ', ' + analyse.nbErreurs + ' err' : ''})`,
     });

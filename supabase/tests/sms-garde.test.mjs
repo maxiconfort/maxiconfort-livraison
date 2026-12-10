@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   texteConfirmation, dejaEnvoye, expeditionAutorisee, doitEnvoyerExpedition,
-  confirmationRattrapageEligible, PREUVE_PRISE_EN_CHARGE, FENETRE_EXPEDITION_H,
+  confirmationRattrapageEligible, doitPasserEnRoute, PREUVE_PRISE_EN_CHARGE, FENETRE_EXPEDITION_H,
 } from '../functions/_shared/sms-garde.ts';
 
 const GSM = /^[A-Za-z0-9 @£$¥èéùìòÇØøÅå_!"#%&'()*+,\-./:;<=>?¡ÄÖÑÜ§¿äöñüà\n]*$/;
@@ -83,4 +83,18 @@ test('gls-sync : prise en charge de plus de ' + FENETRE_EXPEDITION_H + ' h → p
   assert.equal(doitEnvoyerExpedition(cmd, [{ priseEnCharge: true, priseEnChargeAt: il(80) }], { maintenantMs: NOW }), false);
   assert.equal(doitEnvoyerExpedition(cmd, [{ priseEnCharge: true, priseEnChargeAt: il(71) }], { maintenantMs: NOW }), true);
   assert.equal(doitEnvoyerExpedition(cmd, [{ priseEnCharge: true, priseEnChargeAt: null }], { maintenantMs: NOW }), false);
+});
+
+test('en-route (10/12) : un colis scanné par GLS et pas livré fait passer « en-attente » à « en-route », rien d’autre', () => {
+  const scanne = { priseEnCharge: true }; const donneesSeules = { priseEnCharge: false };
+  assert.equal(doitPasserEnRoute({ statut: 'en-attente' }, { etat: 'transit', colis: [scanne] }), true);
+  assert.equal(doitPasserEnRoute({ statut: 'en-attente' }, { etat: 'transit', colis: [scanne, donneesSeules] }), true, 'multi-colis : un colis scanné suffit');
+  assert.equal(doitPasserEnRoute({ statut: 'en-attente' }, { etat: 'partiel', colis: [scanne, scanne] }), true);
+  // jamais d’écrasement d’un statut posé par le livreur ou par Borhen, jamais de retour en arrière
+  for (const st of ['en-route', 'arrivé', 'reporté', 'absent', 'problème', 'livré', 'annulé', 'en-cours', undefined, null]) assert.equal(doitPasserEnRoute({ statut: st }, { etat: 'transit', colis: [scanne] }), false, String(st));
+  // pas de preuve de scan : rien
+  for (const etat of ['non_pris_en_charge', 'retour', 'erreur', 'livre', 'inconnu', undefined]) assert.equal(doitPasserEnRoute({ statut: 'en-attente' }, { etat, colis: [scanne] }), false, String(etat));
+  assert.equal(doitPasserEnRoute({ statut: 'en-attente' }, { etat: 'transit', colis: [donneesSeules] }), false, 'données enregistrées seulement');
+  assert.equal(doitPasserEnRoute({ statut: 'en-attente' }, { etat: 'transit', colis: [] }), false);
+  assert.equal(doitPasserEnRoute({ statut: 'en-attente' }, null), false); assert.equal(doitPasserEnRoute(null, { etat: 'transit', colis: [scanne] }), false);
 });
