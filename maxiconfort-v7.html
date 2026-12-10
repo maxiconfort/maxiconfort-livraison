@@ -11477,6 +11477,8 @@ function cmdfTotal(list, roleCourant) {
 // Encart « Chiffre d'affaires » de la sélection (administrateur seulement) : TTC = somme des montants (annulées exclues, remboursements négatifs), HT = TTC ÷ 1,2 (TVA 20 %).
 function cmdfCA(list, roleCourant) {
   if (roleCourant !== 'admin') return null;
+  // Comme la case « Décembre » (v7.5.44) : un SAV (origine « SAV - … ») n'est pas une vente, rien à encaisser → hors ventes et hors chiffre d'affaires.
+  list = list.filter(function (c) { return String(c.origine || '').toUpperCase().indexOf('SAV') !== 0; });
   var ttc = Math.round(list.reduce(function (a, c) { return a + cmdfMontant(c); }, 0) * 100) / 100;
   return { n: list.filter(function (c) { return c.statut !== 'annulé' && !(c.origine && c.origine.indexOf('Remboursement') >= 0); }).length, annulees: list.filter(function (c) { return c.statut === 'annulé'; }).length, ttc: ttc, ht: Math.round(ttc / 1.2 * 100) / 100 };
 }
