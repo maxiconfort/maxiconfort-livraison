@@ -11275,8 +11275,8 @@ function renderCmds(list) {
     return `
     <tr onclick="ouvrirCmd('${c.id}')" style="${isSAV?(isRemb?'background:rgba(163,45,45,.06)':'background:rgba(255,180,71,.06)'):''}">
       <td>${idCell}</td>
-      <td><div class="td-m">${c.client}</div><div class="td-s">${c.tel}</div></td>
-      <td style="font-size:12px">${c.adresse}</td>
+      <td><div class="td-m">${arrEsc(c.client)}</div><div class="td-s">${arrEsc(c.tel)}</div></td>
+      <td style="font-size:12px">${arrEsc(c.adresse)}</td>
       <td style="font-size:12px">${c.produit}</td>
       <td>${montantCell}</td>
       <td>${paiBadge(c) || pBdg(c.stpaie)}</td>
@@ -11879,7 +11879,7 @@ function suiviAppliquerFiltres() {
       '<td style="text-align:center;padding:4px 8px" onclick="event.stopPropagation()">'+chkHtml+'</td>'+
       '<td style="color:var(--t3);font-size:12px">'+c.id+'</td>'+
       '<td><div class="td-m">'+arrEsc(c.client||'')+'</div>'+
-        ((c.tel||'') ? '<a href="tel:'+String(c.tel).replace(/[^0-9+]/g,'')+'" onclick="event.stopPropagation()" title="Appeler le client" class="td-s" style="color:var(--blue);text-decoration:none">📞 '+c.tel+'</a>' : '<div class="td-s">—</div>')+
+        ((c.tel||'') ? '<a href="tel:'+String(c.tel).replace(/[^0-9+]/g,'')+'" onclick="event.stopPropagation()" title="Appeler le client" class="td-s" style="color:var(--blue);text-decoration:none">📞 '+arrEsc(c.tel)+'</a>' : '<div class="td-s">—</div>')+
       '</td>'+
       '<td style="font-size:12px">'+arrEsc(c.adresse||'')+'</td>'+
       '<td style="font-size:12px;white-space:nowrap">'+dateAffich+'</td>'+
@@ -12014,7 +12014,7 @@ function suiviRenderModalBody(selectedDate) {
   html += '<div style="background:var(--bg2);padding:11px 13px;border-radius:8px;margin-bottom:14px">';
   html += '<div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:4px">📋 Sélection</div>';
   html += '<div style="font-size:14px;font-weight:800;color:var(--text)">' + cmds.length + ' commande(s) — ' + totalMontant.toFixed(0) + ' €</div>';
-  html += '<div style="font-size:11px;color:var(--t3);margin-top:4px">' + cmds.slice(0, 4).map(function(c){ return c.client; }).join(', ') + (cmds.length > 4 ? ' + ' + (cmds.length - 4) + ' autres' : '') + '</div>';
+  html += '<div style="font-size:11px;color:var(--t3);margin-top:4px">' + cmds.slice(0, 4).map(function(c){ return arrEsc(c.client); }).join(', ') + (cmds.length > 4 ? ' + ' + (cmds.length - 4) + ' autres' : '') + '</div>';
   html += '</div>';
 
   html += '<div style="margin-bottom:14px">';
@@ -15016,7 +15016,7 @@ function lvClotureHtml(t) {
       (t._especesNonConfirmees ? '<div style="font-size:13px;font-weight:700;margin-top:6px">⚠️ Montant NON CONFIRMÉ (dépenses non relues, pas de réseau) : le bureau confirmera</div>' : '') + '</div>';
   }
   var c = rtPeutCloturer(t);
-  var liste = c.restants.slice(0, 6).map(function(r){ return '<li>' + (r.idx + 1) + '. ' + String(r.client).replace(/</g, '&lt;') + '</li>'; }).join('');
+  var liste = c.restants.slice(0, 6).map(function(r){ return '<li>' + (r.idx + 1) + '. ' + arrEsc(r.client) + '</li>'; }).join('');
   return '<div class="lv-cloture">' +
     '<div style="font-size:20px;font-weight:700;margin-bottom:6px">Fin de tournée</div>' +
     '<div style="font-size:13px;color:var(--t2);margin-bottom:10px">' + resume + '</div>' +
@@ -15519,7 +15519,7 @@ function renderLivreur() {
 
       // ── Boutons contact ──
       (done
-        ? '<div class="lv-done-banner">✅ Livré à '+(s.heure||'—')+' · Signé par '+(s.signataire||s.client)+
+        ? '<div class="lv-done-banner">✅ Livré à '+(s.heure||'—')+' · Signé par '+arrEsc(s.signataire||s.client)+
             // v7.1 : Bouton annulation livraison (admin uniquement)
             (role === 'admin' ? '<button onclick="annulerLivraison(\''+t.id+'\','+i+')" style="margin-left:auto;padding:5px 10px;border-radius:8px;border:1.5px solid var(--rd);background:transparent;color:var(--rd);font-size:11px;font-weight:700;cursor:pointer;font-family:var(--font)">↩️ Annuler livraison</button>' : '') +
           '</div>'
@@ -18169,7 +18169,7 @@ function ouvrirModifPaiement() {
   sel.innerHTML = '<option value="">— Choisir une commande —</option>' +
     eligibles.map(c => {
       var stLabel = c.statut === 'livré' ? '' : ' [' + c.statut + ']';
-      return `<option value="${c.id}">${c.id} · ${c.client} · ${c.prix} €${stLabel}</option>`;
+      return `<option value="${c.id}">${c.id} · ${arrEsc(c.client)} · ${c.prix} €${stLabel}</option>`;
     }).join('');
   document.getElementById('mp-infos').style.display = 'none';
   openModal('m-modif-paie');
@@ -20477,7 +20477,7 @@ function smsBuildVeilleList() {
             '<div style="font-size:13px;font-weight:600">'+ arrEsc(c.client)+'</div>'+
             '<div style="font-size:11px;color:var(--t3)">'+c.produit+' · '+c.livreur+' · '+c.heure_debut+' – '+c.heure_fin+'</div>'+
           '</div>'+
-          '<span style="font-size:12px;color:'+(hasTel?'var(--t2)':'var(--red)')+'">'+( hasTel?c.tel:'❌ Pas de tel.')+'</span>'+
+          '<span style="font-size:12px;color:'+(hasTel?'var(--t2)':'var(--red)')+'">'+( hasTel?arrEsc(c.tel):'❌ Pas de tel.')+'</span>'+
           '<div style="display:flex;gap:6px">'+
             '<button class="btn btn-sm sms-send-btn '+(hasTel?'btn-p':'')+'" data-idx="'+i+'" data-type="veille" '+(hasTel?'':'disabled style="opacity:.4"')+'>📱 SMS</button>'+
             '<button class="btn btn-sm wa-send-btn" data-idx="'+i+'" data-type="veille" '+(hasTel?'':'disabled style="opacity:.4"')+' style="background:#25D366;color:#fff;border:none">💬 WA</button>'+

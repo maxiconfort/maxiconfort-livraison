@@ -25,5 +25,10 @@ html.split('\n').forEach((l, i) => {
   if (DONNEE.test(sans)) fautes.push((i + 1) + ' : ' + l.trim().slice(0, 110));
 });
 test('aucune donnée client collée telle quelle dans du HTML', fautes.length === 0, fautes.slice(0, 40).join(' | '));
-console.log(ko ? '\n' + ko + ' échec(s)' : '\nTout est vert (' + ok + ')');
+// Autres formes : gabarits ${…}, « return x.client » dans un .map, échappement partiel, signataire (revue indépendante du 11/12).
+const AUTRES = [/\$\{ *(?:c|cmd|s|e|r)\.(?:client|adresse|tel|notes) *\}/, /return +(?:c|cmd|s|e|r)\.(?:client|adresse|tel|notes) *;/, /String\([a-z]+\.client\)\.replace\(\/</, /\+ *\(?(?:s|c)\.signataire *\|\|/, /\( *hasTel *\? *c\.tel/];
+const fautes2 = [];
+html.split('\n').forEach((l, i) => { if (!/textContent|optimStops/.test(l) && AUTRES.some((re) => re.test(l))) fautes2.push((i + 1) + ' : ' + l.trim().slice(0, 110)); });
+test('aucun gabarit, return ou échappement partiel sur une donnée client', fautes2.length === 0, fautes2.slice(0, 20).join(' | '));
+console.log(ko ?'\n' + ko + ' échec(s)' : '\nTout est vert (' + ok + ')');
 process.exit(ko ? 1 : 0);
