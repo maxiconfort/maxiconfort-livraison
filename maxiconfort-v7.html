@@ -9978,8 +9978,8 @@ const ROLES = {
     cachees:['sante','arrivages'],
     kpis:[
       {c:'bl',i:'📦',get:()=>commandes.length,l:'Commandes total'},
-      {c:'gr',i:'💶',get:()=>commandes.filter(x=>x.statut==='livré').reduce((s,x)=>s+x.prix,0)+' €',l:'CA livré'},
-      {c:'or',i:'✅',get:()=>commandes.filter(x=>x.statut==='livré'&&x.stpaie==='Payé').reduce((s,x)=>s+x.prix,0)+' €',l:'Encaissé'},
+      {c:'gr',i:'💶',get:()=>commandes.filter(caCompte).reduce((s,x)=>s+x.prix,0)+' €',l:'CA livré'},
+      {c:'or',i:'✅',get:()=>commandes.filter(x=>caCompte(x)&&x.stpaie==='Payé').reduce((s,x)=>s+x.prix,0)+' €',l:'Encaissé'},
       {c:'re',i:'⏳',get:()=>commandes.filter(x=>x.statut==='en-attente').length,l:'En attente'},
     ],
     topBtn:{l:'+ Nouvelle commande',fn:'openNewCmd()'},
@@ -17128,6 +17128,11 @@ function finGetRange() {
   return { du, au };
 }
 
+// CA — RÈGLE UNIQUE (audit du 11/12/2026) : une vente comptée dans un chiffre d'affaires est une commande LIVRÉE, qui n'est pas un SAV.
+// SAV = origine commençant par « SAV » (casse ignorée) OU identifiant « #SAV… ». Les annulées ne sont jamais « livré ».
+function caEstSAV(c) { return String((c && c.origine) || '').toUpperCase().indexOf('SAV') === 0 || String((c && c.id) || '').toUpperCase().indexOf('#SAV') === 0; }
+function caCompte(c) { return !!c && c.statut === 'livré' && !caEstSAV(c); }
+
 function finFiltrer(du, au) {
   return commandes.filter(c => {
     const d = c.date;
@@ -17178,8 +17183,8 @@ function finRender() {
   var lblEl = document.getElementById('fin-periode-label'); if(lblEl) lblEl.textContent = du === au ? fmtD(du) : fmtD(du) + ' → ' + fmtD(au);
 
   // KPIs
-  const ca     = cmds.filter(c => c.statut === 'livré').reduce((s, c) => s + c.prix, 0);
-  const enc    = cmds.filter(c => c.statut === 'livré' && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
+  const ca     = cmds.filter(caCompte).reduce((s, c) => s + c.prix, 0);
+  const enc    = cmds.filter(c => caCompte(c) && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
   const totalDep    = deps.reduce((s, d) => s + d.montant, 0);
   const depCaisse   = deps.filter(d => (d.livreur||'').toUpperCase() === 'CAISSE').reduce((s, d) => s + d.montant, 0);
   const net    = enc - totalDep;
@@ -17196,11 +17201,12 @@ function finRender() {
   finRendrGraph();
 
   // Répartition par mode
-  const livrees = cmds.filter(c => c.statut === 'livré');
+  const livrees = cmds.filter(c => c.statut === 'livré');   // toutes les livraisons (caisse, journal, à encaisser)
+  const livreesCA = cmds.filter(caCompte);                   // livrées hors SAV : sert au CA et au tableau par livreur
 
   // Répartition encaissements par mode
   document.getElementById('fin-repartition').innerHTML = MODES_PAIE.map(m => {
-    const v = livrees.filter(c => c.paie === m.id && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
+    const v = livreesCA.filter(c => c.paie === m.id && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
     if (v === 0) return ''; // cacher les modes à 0
     const pct = enc ? Math.round(v / enc * 100) : 0;
     return `<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--brd)">
@@ -17311,7 +17317,7 @@ function finRender() {
   document.getElementById('fin-livreurs').innerHTML = `<table>
     <thead><tr><th>Livreur</th><th>Livraisons</th><th>CA</th><th>Encaissé</th><th>Dépenses</th><th>Net livreur</th></tr></thead>
     <tbody>${livs.map(l => {
-      const lc  = livrees.filter(c => c.livreur === l);
+      const lc  = livreesCA.filter(c => c.livreur === l);
       const lca = lc.reduce((s, c) => s + c.prix, 0);
       const lenc= lc.filter(c => c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
       const ldep= deps.filter(d => d.livreur === l && (d.livreur||'').toUpperCase() !== 'CAISSE').reduce((s, d) => s + d.montant, 0);
@@ -18073,14 +18079,14 @@ function finRendrGraph() {
     // Données réelles du mois
     const du = new Date(y,m,1).toISOString().split('T')[0];
     const au = new Date(y,m+1,0).toISOString().split('T')[0];
-    const real = commandes.filter(c => c.statut==='livré' && c.date>=du && c.date<=au).reduce((s,c)=>s+c.prix,0);
+    const real = commandes.filter(c => caCompte(c) && c.date>=du && c.date<=au).reduce((s,c)=>s+c.prix,0);
     return real; // Uniquement données réelles
   });
   const encData = mois.map((_, m) => {
     if (m > nowM) return 0;
     const du = new Date(y,m,1).toISOString().split('T')[0];
     const au = new Date(y,m+1,0).toISOString().split('T')[0];
-    const real = commandes.filter(c=>c.statut==='livré'&&c.stpaie==='Payé'&&c.date>=du&&c.date<=au).reduce((s,c)=>s+(c.montantEnc||c.prix),0);
+    const real = commandes.filter(c=>caCompte(c)&&c.stpaie==='Payé'&&c.date>=du&&c.date<=au).reduce((s,c)=>s+(c.montantEnc||c.prix),0);
     return real; // Uniquement données réelles
   });
   const depData = mois.map((_, m) => {
