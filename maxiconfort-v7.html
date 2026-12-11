@@ -7549,11 +7549,11 @@ function dropPiecesAdminHtml(m, prevu, auto) {
   var _pr = (prevu || []).slice();
   return '<div style="font-size:12px;margin-top:6px">' + (m.pieces || []).map(function(p) {
     var _lib = null;
-    if (!p.provenance && !p.livraison) {
+    if (!p.livraison) {   // une pièce déjà déclarée (non livrée) consomme aussi sa ligne : la liste en contient une pour elle
       var _k = _pr.findIndex(function(l) { return l && l.libelle === p.libelle; });
-      if (_k >= 0) _lib = dropPrevuLib(_pr.splice(_k, 1)[0]);
+      if (_k >= 0) { var _l = _pr.splice(_k, 1)[0]; if (!p.provenance) _lib = dropPrevuLib(_l); }
     }
-    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>'))) +
+    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || '')) ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>'))) +
       (p.source === 'tampon' ? ' · lot du stock tampon' : '') +
       (p.montant_paye_ht != null ? ' · payé <strong>' + dropEur(p.montant_paye_ttc != null ? p.montant_paye_ttc : p.montant_paye_ht) + ' TTC</strong> (caisse, ' + (p.mode === 'cb' ? 'CB' : 'espèces') + ') · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
       (p.paye_at ? ' · ' + new Date(p.paye_at).toLocaleString('fr-FR') : '') +

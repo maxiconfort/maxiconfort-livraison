@@ -282,6 +282,9 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     test('prévu : sans mode automatique et sans prévision, « non déclarée » reste affichée (vrai problème)', /provenance non déclarée/.test(bac.dropPiecesAdminHtml(pcs, null, false)));
     const hd = bac.dropPiecesAdminHtml({ ok: true, pieces: [{ libelle: 'Matelas A', provenance: 'depot' }] }, pr, true);
     test('prévu : une provenance déclarée n’est jamais remplacée par la prévision', /Dépôt — stock BMS/.test(hd) && !/prévu : /.test(hd));
+    const hj = bac.dropPiecesAdminHtml({ ok: true, pieces: [{ libelle: 'Matelas A', provenance: 'depot' }, { libelle: 'Matelas A' }] }, [{ libelle: 'Matelas A', source: 'depot' }, { libelle: 'Matelas A', source: 'acheter', fournisseur: 'Fournisseur fictif' }], true);
+    test('prévu : deux pièces au même libellé, l’une déclarée — la non déclarée reçoit SA ligne (à acheter), pas celle de sa jumelle', /prévu : à acheter chez Fournisseur fictif/.test(hj) && !/prévu : au dépôt/.test(hj));
+    test('prévu : commande annulée/reportée/livrée — pas de phrase « décidée au Livré », « non déclarée » reste en orange', /non déclarée/.test(bac.dropPiecesAdminHtml({ ok: true, statut: 'annulé', pieces: [{ libelle: 'Article C' }] }, [], true)) && /décidée au passage/.test(bac.dropPiecesAdminHtml({ ok: true, statut: 'en-attente', pieces: [{ libelle: 'Article C' }] }, [], true)));
   }
 
   // ════════════════════════════════════════════════════════════════════════════════════
