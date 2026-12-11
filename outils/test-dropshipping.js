@@ -274,6 +274,14 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     test('bilan : détail par commande (marge, provenance)', /395 €/.test(h) && /Dépôt — stock BMS ×1, À prendre chez le fournisseur ×1/.test(h));
     const f = bac.dropPiecesAdminHtml({ ok: true, vente_ht: 600, cout_ht: 205, marge_ht: 395, pieces: [{ libelle: 'Matelas fictif', provenance: 'fournisseur', fournisseur: 'Fournisseur fictif A', montant_paye_ht: 165, montant_paye_ttc: 198, prix_prevu_ht: 160, mode: 'especes', paye_at: '2026-11-27T08:00:00Z', ticket_path: 'livreur-test/D1/t.jpg', livraison: 'livree', cout_ht: 165, fige: true }] });
     test('fiche : provenance, fournisseur, prix payé, mode, heure, lien du ticket, coût, marge', /À prendre chez Fournisseur fictif A/.test(f) && /payé <strong>198 € TTC<\/strong> \(caisse, espèces\) · coût <strong>165 € HT<\/strong> \(prévu 160 € HT\)/.test(f) && /dropVoirTicket\('livreur-test\/D1\/t\.jpg'\)/.test(f) && /marge 395 € HT/.test(f), f);
+    const pcs = { ok: true, vente_ht: 100, cout_ht: 0, marge_ht: 100, pieces: [{ libelle: 'Matelas A' }, { libelle: 'Sommier B' }, { libelle: 'Matelas A' }, { libelle: 'Article C' }] };
+    const pr = [{ libelle: 'Matelas A', source: 'depot' }, { libelle: 'Sommier B', source: 'acheter', fournisseur: 'Fournisseur fictif' }, { libelle: 'Matelas A', source: 'camion' }];
+    const hp = bac.dropPiecesAdminHtml(pcs, pr, true);
+    test('prévu : dépôt / à acheter chez X / déjà dans le camion, chaque ligne de la liste servie une seule fois', /Matelas A<\/strong> — <span style="color:var\(--blue\)">prévu : au dépôt/.test(hp) && /prévu : à acheter chez Fournisseur fictif/.test(hp) && /prévu : déjà dans le camion/.test(hp));
+    test('prévu : pièce sans prévision en mode automatique = « décidée au passage Livré », jamais « non déclarée »', /Article C<\/strong> — <span style="color:var\(--t2\)">provenance décidée au passage/.test(hp) && !/non déclarée/.test(hp));
+    test('prévu : sans mode automatique et sans prévision, « non déclarée » reste affichée (vrai problème)', /provenance non déclarée/.test(bac.dropPiecesAdminHtml(pcs, null, false)));
+    const hd = bac.dropPiecesAdminHtml({ ok: true, pieces: [{ libelle: 'Matelas A', provenance: 'depot' }] }, pr, true);
+    test('prévu : une provenance déclarée n’est jamais remplacée par la prévision', /Dépôt — stock BMS/.test(hd) && !/prévu : /.test(hd));
   }
 
   // ════════════════════════════════════════════════════════════════════════════════════
@@ -1798,7 +1806,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
       generateId: () => 'n1', notifUpdateBadge() {}, toast() {},
       document: { getElementById: () => ({ set innerHTML(v) { bNo._html = v; } }), querySelectorAll: () => [] } };
     vm.createContext(bNo);
-    vm.runInContext(extraireFonction('function notifTypeNorm(t)') + '\n' + extraireFonction('function notifAjout(type, cat, titre, msg, action, page)') + '\n' + extraireFonction('function notifRendreListe()'), bNo);
+    vm.runInContext(extraireFonction('function arrEsc(s)') + '\n' + extraireFonction('function notifTypeNorm(t)') + '\n' + extraireFonction('function notifAjout(type, cat, titre, msg, action, page)') + '\n' + extraireFonction('function notifRendreListe()'), bNo);
     bNo.notifAjout('err', 'commande', '⛔ Refusée par la base — #S1', 'rien n’a été enregistré', 'Voir', 'commandes');
     bNo.notifications.push({ id: 'n0', type: 'err', cat: 'commande', titre: 'ancienne carte', msg: 'x', time: '10:00' });
     bNo.notifRendreListe();

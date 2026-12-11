@@ -7534,10 +7534,26 @@ async function dropTamponRejouer() {
   finally { _dropTamponEnvoi = false; }
 }
 // fiche commande et détail de tournée (admin) : provenance, fournisseur, prix payé, mode, photo du ticket, heure, marge
-function dropPiecesAdminHtml(m) {
+// v7.5.216 : « prévu » (liste du matin) affiché tant qu'une pièce n'a pas de provenance. Pure : prevu = lignes de liv_liste_matin
+// (libelle, source camion/depot/acheter/a_regulariser, fournisseur) de cette commande ; auto = la base décide au « Livré ».
+function dropPrevuLib(l) {
+  if (!l) return null;
+  if (l.source === 'depot') return 'prévu : au dépôt';
+  if (l.source === 'camion') return 'prévu : déjà dans le camion';
+  if (l.source === 'acheter') return 'prévu : à acheter chez ' + (l.fournisseur || 'le fournisseur');
+  if (l.source === 'a_regulariser') return null;
+  return null;
+}
+function dropPiecesAdminHtml(m, prevu, auto) {
   if (!m || !m.ok) return '';
+  var _pr = (prevu || []).slice();
   return '<div style="font-size:12px;margin-top:6px">' + (m.pieces || []).map(function(p) {
-    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : '<span style="color:var(--orange)">provenance non déclarée</span>') +
+    var _lib = null;
+    if (!p.provenance && !p.livraison) {
+      var _k = _pr.findIndex(function(l) { return l && l.libelle === p.libelle; });
+      if (_k >= 0) _lib = dropPrevuLib(_pr.splice(_k, 1)[0]);
+    }
+    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>'))) +
       (p.source === 'tampon' ? ' · lot du stock tampon' : '') +
       (p.montant_paye_ht != null ? ' · payé <strong>' + dropEur(p.montant_paye_ttc != null ? p.montant_paye_ttc : p.montant_paye_ht) + ' TTC</strong> (caisse, ' + (p.mode === 'cb' ? 'CB' : 'espèces') + ') · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
       (p.paye_at ? ' · ' + new Date(p.paye_at).toLocaleString('fr-FR') : '') +
@@ -7559,7 +7575,7 @@ async function dropFicheCommande(cmdId) {
   // commande « livré » : la déduction a pu être refusée « stock_tampon_epuise » (lot épuisé APRÈS la confirmation). Issue :
   // la dérogation motivée de l'administrateur (base : drop_tampon_corriger, refusée « lot_disponible » si le lot couvre la pièce).
   var aTc = livEstLivre(r.corps.statut) ? (r.corps.pieces || []).filter(dropPieceTamponCamionBloquee) : [];
-  div.innerHTML = '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces et marge</div>' + dropPiecesAdminHtml(r.corps) +
+  div.innerHTML = '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces et marge</div>' + dropPiecesAdminHtml(r.corps, null, dropAutoPour(cmdId)) +
     (aConf ? '<div style="margin-top:8px;font-size:12px;color:var(--t2)">Pièces non confirmées : la base refuse « Livré ». ' +
       '<button class="btn btn-sm" onclick="dropDeroger(\'' + dropEchap(cmdId) + '\')">🔓 Autoriser « Livré » sans confirmation (motif)</button></div>' : '') +
     aTc.map(function(p) {
@@ -7605,10 +7621,12 @@ async function dropTourneeDetail(t) {
   div.id = 'td-drop'; div.innerHTML = '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces (dropshipping)</div><div id="td-drop-liste" style="font-size:12px;color:var(--t3)">Chargement…</div></div>';
   if (!div.parentNode) det.appendChild(div);
   var html = '';
+  var _auto = await dropAutoVerifier(false), _lm = null;
+  if (_auto) { var _rl = await dropRpc('liv_liste_matin', { p_tournee_id: t.id }); if (_rl.httpOk && _rl.corps && _rl.corps.ok) _lm = _rl.corps.lignes || []; }
   for (var i = 0; i < (t.stops || []).length; i++) {
     var s = t.stops[i]; if (!s || !s.cmdId) continue;
     var r = await dropRpc('drop_marge_commande', { p_cmd_id: s.cmdId });
-    if (r.httpOk && r.corps && r.corps.ok) html += '<div style="margin-top:8px;color:var(--text)"><strong>' + (i + 1) + '. ' + dropEchap(s.client) + ' (' + dropEchap(s.cmdId) + ')</strong>' + dropPiecesAdminHtml(r.corps) + '</div>';
+    if (r.httpOk && r.corps && r.corps.ok) html += '<div style="margin-top:8px;color:var(--text)"><strong>' + (i + 1) + '. ' + dropEchap(s.client) + ' (' + dropEchap(s.cmdId) + ')</strong>' + dropPiecesAdminHtml(r.corps, _lm ? _lm.filter(function(l) { return l.cmd_id === s.cmdId; }) : null, _auto) + '</div>';
   }
   if (typeof currentTourneeId !== 'undefined' && currentTourneeId !== t.id) return;
   var l = document.getElementById('td-drop-liste'); if (l) l.innerHTML = html || 'Aucune pièce.';
