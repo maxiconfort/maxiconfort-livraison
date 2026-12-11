@@ -31,7 +31,9 @@ async function envoyerTelegram(texte: string): Promise<boolean> {
 async function enregistrerEtEnvoyer(type: string, cle: string, jour: string, texte: string): Promise<boolean | null> {
   const { error } = await sb.from('gls_alertes').insert({ type, cle, jour, message: texte, envoye: false });
   let envoyeAvant: boolean | null = null;
-  if (error) {
+  // une erreur autre qu'un conflit de clé (base indisponible…) ne doit pas étouffer l'alerte : on l'envoie quand même
+  if (error && (error as any).code !== '23505') envoyeAvant = false;
+  else if (error) {
     const { data } = await sb.from('gls_alertes').select('envoye').eq('type', type).eq('cle', cle).eq('jour', jour).maybeSingle();
     envoyeAvant = data ? !!data.envoye : null;
   }
@@ -50,13 +52,13 @@ Deno.serve(async (req: Request) => {
   const { jour, bloc } = creneauParis(maintenant);
 
   const depuis = new Date(maintenant.getTime() - 60 * 60000).toISOString();
-  const { count: envoyes } = await sb.from('sms_historique').select('id', { count: 'exact', head: true }).eq('statut', 'envoyé').gte('created_at', depuis);
+  const { count: envoyes, error: e0 } = await sb.from('sms_historique').select('id', { count: 'exact', head: true }).eq('statut', 'envoyé').gte('created_at', depuis);
   const { count: echecs, error: e1 } = await sb.from('sms_historique').select('id', { count: 'exact', head: true }).eq('statut', 'échec').gte('created_at', depuis);
   const { data: params, error: e2 } = await sb.from('parametres').select('cle, valeur').in('cle', ['last_shopify_sync', 'last_tiktok_sync']);
   const { data: gls, error: e3 } = await sb.from('gls_sync_logs').select('run_at').order('run_at', { ascending: false }).limit(1);
-  if (e1 || e2 || e3) {
+  if (e0 || e1 || e2 || e3) {
     // la lecture elle-même échoue : on le dit (une seule fois par bloc), c'est déjà une alerte
-    const texte = `⚠️ Veilleur de santé : lecture de la base impossible (${String((e1 || e2 || e3)?.message || 'erreur').slice(0, 120)}).`;
+    const texte = `⚠️ Veilleur de santé : lecture de la base impossible (${String((e0 || e1 || e2 || e3)?.message || 'erreur').slice(0, 120)}).`;
     if (dryRun) return json({ ok: false, dryRun: true, texte });
     const envoye = await enregistrerEtEnvoyer('veilleur_lecture', `lecture-b${bloc}`, jour, texte);
     return json({ ok: false, erreur: 'lecture', telegram: envoye });
