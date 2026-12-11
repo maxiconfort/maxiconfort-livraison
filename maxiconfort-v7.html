@@ -10477,7 +10477,7 @@ function renderDashGLSRetard() {
     var tk = c.trackingTransporteur || c.tracking_transporteur || '';
     html += '<div style="background:#fff;border:1px solid rgba(139,0,0,.2);border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
       '<div style="flex:1;min-width:180px">' +
-        '<div style="font-size:13px;font-weight:800;color:#333">#' + c.id + ' · ' + (c.client||'?') + ' · ' + (parseFloat(c.prix)||0).toLocaleString('fr-FR') + ' €</div>' +
+        '<div style="font-size:13px;font-weight:800;color:#333">#' + c.id + ' · ' + arrEsc(c.client||'?') + ' · ' + (parseFloat(c.prix)||0).toLocaleString('fr-FR') + ' €</div>' +
         '<div style="font-size:11px;color:#666;margin-top:2px">📅 Livraison prévue ' + dAff + ' · <span style="color:#8B0000;font-weight:700">J+' + jours + '</span> · 📦 ' + tk + '</div>' +
       '</div>' +
       '<div style="display:flex;gap:6px">' +
@@ -11878,10 +11878,10 @@ function suiviAppliquerFiltres() {
     return '<tr onclick="ouvrirCmd(\''+c.id+'\')" style="cursor:pointer" data-cmdid="'+c.id+'">'+
       '<td style="text-align:center;padding:4px 8px" onclick="event.stopPropagation()">'+chkHtml+'</td>'+
       '<td style="color:var(--t3);font-size:12px">'+c.id+'</td>'+
-      '<td><div class="td-m">'+(c.client||'')+'</div>'+
+      '<td><div class="td-m">'+arrEsc(c.client||'')+'</div>'+
         ((c.tel||'') ? '<a href="tel:'+String(c.tel).replace(/[^0-9+]/g,'')+'" onclick="event.stopPropagation()" title="Appeler le client" class="td-s" style="color:var(--blue);text-decoration:none">📞 '+c.tel+'</a>' : '<div class="td-s">—</div>')+
       '</td>'+
-      '<td style="font-size:12px">'+(c.adresse||'')+'</td>'+
+      '<td style="font-size:12px">'+arrEsc(c.adresse||'')+'</td>'+
       '<td style="font-size:12px;white-space:nowrap">'+dateAffich+'</td>'+
       '<td>'+transpoBdg+'</td>'+
       '<td>'+tracking+'</td>'+
@@ -12529,7 +12529,7 @@ async function santeRender() {
       lignes.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--brd);font-size:13px">' +
         '<div style="display:flex;align-items:center;gap:10px;flex:1">' +
           '<span style="font-size:20px">' + p.icon + '</span>' +
-          '<div><div style="font-weight:700">' + p.nom + '</div>' +
+          '<div><div style="font-weight:700">' + arrEsc(p.nom) + '</div>' +
           '<div style="font-size:11px;color:var(--t3)">J+' + p.delai + ' jours · ' + d.cmds.length + ' cmd' + (d.cmds.length > 1 ? 's' : '') + '</div></div>' +
         '</div>' +
         '<div style="font-weight:800;color:' + (d.total > 0 ? 'var(--green)' : 'var(--t3)') + ';font-size:15px">' + d.total.toLocaleString('fr-FR') + ' €</div>' +
@@ -12555,7 +12555,7 @@ async function santeRender() {
         '<div style="display:flex;align-items:center;gap:10px;flex:1">' +
           '<span style="font-size:18px">' + v.platformIcon + '</span>' +
           '<div><div style="font-weight:700">' + dateAffich + '</div>' +
-          '<div style="font-size:11px;color:var(--t3)">' + v.platformNom + ' · ' + v.id + ' ' + (v.client||'') + '</div></div>' +
+          '<div style="font-size:11px;color:var(--t3)">' + v.platformNom + ' · ' + v.id + ' ' + arrEsc(v.client||'') + '</div></div>' +
         '</div>' +
         '<div style="font-weight:800;color:var(--green);font-size:15px">' + v.montant.toLocaleString('fr-FR') + ' €</div>' +
       '</div>';
@@ -12690,7 +12690,7 @@ async function marketplaceRender() {
   html += santeMarketplaces.map(function(p, idx) {
     return '<div style="display:grid;grid-template-columns:60px 1fr 90px 90px 80px;gap:10px;padding:10px 12px;align-items:center;border-bottom:1px solid var(--brd);background:' + (idx % 2 === 0 ? 'var(--bg)' : 'transparent') + '">' +
       '<div style="font-size:24px;text-align:center">' + p.icon + '</div>' +
-      '<div style="font-weight:700;font-size:14px">' + p.nom + (p.isDefault ? ' <span style="font-size:10px;color:var(--t3);font-weight:500">(défaut)</span>' : '') + '</div>' +
+      '<div style="font-weight:700;font-size:14px">' + arrEsc(p.nom) + (p.isDefault ? ' <span style="font-size:10px;color:var(--t3);font-weight:500">(défaut)</span>' : '') + '</div>' +
       '<input type="number" min="0" max="90" value="' + p.delai + '" data-pid="' + p.id + '" onchange="marketplaceUpdateDelai(this)" style="padding:7px 9px;border:1px solid var(--brd2);border-radius:var(--r);font-size:13px;width:100%;font-family:var(--font)" title="Délai en jours">' +
       '<label style="display:flex;align-items:center;justify-content:center;gap:4px;cursor:pointer;font-size:12px"><input type="checkbox" data-pid="' + p.id + '" onchange="marketplaceToggleOuvres(this)" ' + (p.joursOuvres ? 'checked' : '') + ' style="cursor:pointer">ouvrés</label>' +
       '<div style="text-align:right">' + (!p.isDefault ? '<button onclick="marketplaceSupprimer(\'' + p.id + '\')" style="padding:5px 10px;border-radius:6px;border:1px solid var(--red);background:var(--rl);color:var(--rd);cursor:pointer;font-size:12px;font-family:var(--font)">🗑</button>' : '') + '</div>' +
@@ -12777,7 +12777,7 @@ function buildProduitOptions() {
   const icons = {'Canapé':'🛋','Ensemble':'🛏','Matelas':'🧸','Lit coffre':'🗄','Lit':'🏠','Lit superposé':'🪜','Sommier':'🛏'};
   return Object.entries(cats).map(([cat,ps]) =>
     '<optgroup label="'+(icons[cat]||'📦')+' '+cat+'">'+
-    ps.map(p=>'<option value="'+p.id+'">'+p.nom+' — '+p.prix+' €</option>').join('')+
+    ps.map(p=>'<option value="'+p.id+'">'+ arrEsc(p.nom)+' — '+p.prix+' €</option>').join('')+
     '</optgroup>'
   ).join('');
 }
@@ -13335,7 +13335,7 @@ function ouvrirCmd(id) {
     '</div>'+
     '<div class="psec">Livraison</div>'+
     '<div style="background:var(--bg);border-radius:var(--r);padding:12px;margin-bottom:14px">'+
-      '<div class="prow"><span class="pk">Adresse</span><span class="pv">'+c.adresse+'</span></div>'+
+      '<div class="prow"><span class="pk">Adresse</span><span class="pv">'+ arrEsc(c.adresse)+'</span></div>'+
       '<div class="prow"><span class="pk">Date</span><span class="pv">'+fmtDate(c.date)+'</span></div>'+
       (c.etage?'<div class="prow"><span class="pk">Étage</span><span class="pv">'+c.etage+(c.asc==='Oui'?' · Asc. ✓':'')+'</span></div>':'')+
       (c.code?'<div class="prow"><span class="pk">Code porte</span><span class="pv">'+c.code+'</span></div>':'')+
@@ -13950,8 +13950,8 @@ function savOuvrir(cmdOrigineId) {
   // Recap commande origine
   var recap = document.getElementById('sav-cmd-recap');
   if (recap) {
-    recap.innerHTML = '<div><strong>' + c.client + '</strong> · <span style="color:var(--t3)">' + (c.tel||'') + '</span></div>' +
-                      '<div style="font-size:12px;color:var(--t2);margin-top:4px">' + c.id + ' · ' + (c.adresse||'') + '</div>' +
+    recap.innerHTML = '<div><strong>' + arrEsc(c.client) + '</strong> · <span style="color:var(--t3)">' + arrEsc(c.tel||'') + '</span></div>' +
+                      '<div style="font-size:12px;color:var(--t2);margin-top:4px">' + c.id + ' · ' + arrEsc(c.adresse||'') + '</div>' +
                       '<div style="font-size:12px;color:var(--t3);margin-top:2px">' + (c.produit||'') + ' · ' + (c.prix||0) + ' €</div>';
   }
   // Peupler le select produit a livrer (catalogue)
@@ -14226,7 +14226,7 @@ function populateCmdChecklist() {
         return '<label class="trn-cmd-row" onclick="event.stopPropagation()">' +
           '<input type="checkbox" id="chk-' + c.id + '" value="' + c.id + '" data-prix="' + prix + '" data-date="' + (c.date || '') + '" data-cp="' + (cv.cp || '') + '" onchange="trnUpdateFooter()">' +
           '<div class="trn-cmd-main">' +
-            '<div class="trn-cmd-l1">' + c.id + ' · ' + (c.client || '?') + ' ' + datePill(c.date) + '</div>' +
+            '<div class="trn-cmd-l1">' + c.id + ' · ' + arrEsc(c.client||'?') + ' ' + datePill(c.date) + '</div>' +
             '<div class="trn-cmd-l2">' + (c.produit || '') + (c.date ? ' · ' + fmtDate(c.date) : '') + '</div>' +
             (paiBadge(c) ? '<div style="margin-top:3px">' + paiBadge(c) + '</div>' : '') + // v7.5.113
           '</div>' +
@@ -15454,11 +15454,11 @@ function renderLivreur() {
         '<div style="display:flex;align-items:flex-start;gap:12px;margin-bottom:12px">'+
           '<div class="lv-card-num" style="background:'+cfg.bg+'">'+( done?'✓':i+1)+'</div>'+
           '<div style="flex:1">'+
-            '<div class="lv-card-name">'+s.client+'</div>'+
+            '<div class="lv-card-name">'+ arrEsc(s.client)+'</div>'+
             (s.etaDebut?'<div style="font-size:12px;color:var(--t3);margin-top:2px">Créneau prévu : <strong>'+s.etaDebut+'</strong> – <strong>'+s.etaFin+'</strong></div>':'')+'</div>'+
           '<span class="bdg '+(cfg.bdg)+'">'+stLbl+'</span>'+
         '</div>'+
-        '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-lieu"></i></span><span>'+s.adresse+'</span></div>'+
+        '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-lieu"></i></span><span>'+ arrEsc(s.adresse)+'</span></div>'+
         (s.etage?'<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-immeuble"></i></span><span>'+s.etage+(s.asc==='Oui'?' <strong style="color:var(--green)">· Asc. ✓</strong>':'')+(s.code?' · Code : <strong>'+s.code+'</strong>':'')+'</span></div>':'')+
         '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-colis"></i></span><span><strong>'+s.produit+'</strong></span></div>'+
         // ── v7.1 : CHECKLIST CHARGEMENT ──
@@ -15525,7 +15525,7 @@ function renderLivreur() {
           '</div>'
         : '<div class="lv-contact-grid">'+
             '<button class="lv-cbtn lv-cbtn-call lv-call-btn" data-tel="'+tel+'"><i class="icd icd-tel"></i>Appeler</button>'+
-            '<button class="lv-cbtn lv-cbtn-wa lv-wa-btn" data-wanum="'+waNum+'" data-client="'+s.client+'"><i class="icd icd-msg"></i>WhatsApp</button>'+
+            '<button class="lv-cbtn lv-cbtn-wa lv-wa-btn" data-wanum="'+waNum+'" data-client="'+ arrEsc(s.client)+'"><i class="icd icd-msg"></i>WhatsApp</button>'+
             '<button class="lv-cbtn lv-cbtn-waze lv-waze-btn" data-adresse="'+adresseNav+'" data-cmd-id="'+(s.cmdId||'')+'" style="background:#1FCECA;color:#000;font-weight:900;"><i class="icd icd-nav"></i>Waze</button>'+
             '<button class="lv-cbtn lv-cbtn-nav lv-nav-btn" data-adresse="'+adresseNav+'" style="background:var(--ol);color:var(--od);"><i class="icd icd-carte"></i>Maps</button>'+
             '<button class="lv-cbtn lv-cbtn-note lv-note-btn" data-tid="'+t.id+'" data-idx="'+i+'"><i class="icd icd-note"></i>Note</button>'+
@@ -15835,7 +15835,7 @@ function sasGenererListe(t) {
     html += '<div style="background:'+(allOk?'var(--gl)':'var(--card)')+';border:2px solid '+(allOk?'var(--green)':'var(--brd)')+';border-radius:14px;padding:14px;margin-bottom:12px">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
         '<div style="font-weight:900;font-size:15px;color:'+(allOk?'var(--gd)':'var(--text)')+'">' +
-          (allOk?'✅ ':'📦 ') + (sIdx+1) + '. ' + s.client +
+          (allOk?'✅ ':'📦 ') + (sIdx+1) + '. ' + arrEsc(s.client) +
         '</div>' +
         '<div style="font-size:13px;font-weight:800;color:'+(allOk?'var(--gd)':'var(--orange)')+'">' + chargesC + '/' + totalC + '</div>' +
       '</div>';
@@ -16076,7 +16076,7 @@ function lvModifierPaie(tid, idx) {
 
   var html = '<div style="width:40px;height:4px;background:var(--brd);border-radius:2px;margin:0 auto 16px"></div>';
   html += '<div style="font-size:16px;font-weight:800;margin-bottom:6px">Modifier le paiement</div>';
-  html += '<div style="font-size:13px;color:var(--t2);margin-bottom:4px">' + (s.client||'Client') + '</div>';
+  html += '<div style="font-size:13px;color:var(--t2);margin-bottom:4px">' + arrEsc(s.client||'Client') + '</div>';
   html += '<div style="font-size:12px;color:var(--t3);margin-bottom:16px">Montant total : <strong style="color:var(--green)">' + prixTotal + ' €</strong>' + ((parseFloat(sheet.dataset.acompte) || 0) > 0 ? ' · acompte déjà payé avant la livraison : <strong>' + paiEur(sheet.dataset.acompte) + '</strong>' : '') + '</div>'; // v7.5.133
   html += '<div style="font-size:12px;font-weight:700;color:var(--t3);margin-bottom:8px">MODE DE PAIEMENT</div>';
   html += '<div id="lv-modes-wrap" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">';
@@ -17755,7 +17755,7 @@ function finRender() {
         // v7.5.102 : cliquer le client (ou le produit) ouvre sa fiche commande (comme v7.5.89
         // dans les tournees). Les selects Mode/Statut de la ligne restent independants.
         return '<tr style="background:var(--rl)">' +
-          '<td class="td-m" onclick="ouvrirCmd(\'' + c.id + '\')" style="cursor:pointer;text-decoration:underline;text-underline-offset:3px" title="Ouvrir la fiche commande">' + c.client + '</td>' +
+          '<td class="td-m" onclick="ouvrirCmd(\'' + c.id + '\')" style="cursor:pointer;text-decoration:underline;text-underline-offset:3px" title="Ouvrir la fiche commande">' + arrEsc(c.client) + '</td>' +
           '<td style="font-size:12px;cursor:pointer" onclick="ouvrirCmd(\'' + c.id + '\')" title="Ouvrir la fiche commande">' + c.produit + '</td>' +
           '<td><strong>' + c.prix + ' €</strong></td>' +
           '<td><select onchange="chgPaieMode(\'' + c.id + '\',this.value)" style="padding:4px 8px;border:1px solid var(--brd);border-radius:6px;font-size:12px;font-family:var(--font);background:var(--card);color:var(--text)">' +
@@ -17788,7 +17788,7 @@ function finRender() {
         var stCls = c.stpaie==='Payé' ? 'color:var(--green)' : c.stpaie==='Partiel' ? 'color:var(--orange)' : 'color:var(--red)';
         return '<tr>' +
           '<td style="font-size:12px;color:var(--t2)">' + fmtDate(c.date) + '</td>' +
-          '<td class="td-m">' + c.client + '</td>' +
+          '<td class="td-m">' + arrEsc(c.client) + '</td>' +
           '<td style="font-size:12px">' + c.produit + '</td>' +
           '<td>' + montantAff + '</td>' +
           '<td><select onchange="chgPaieMode(\'' + c.id + '\',this.value)" style="padding:4px 8px;border:1px solid var(--brd);border-radius:6px;font-size:12px;font-family:var(--font);background:var(--card);color:var(--text)">' +
@@ -18759,7 +18759,7 @@ function composRenderList() {
   var optionsHtml = produits
     .filter(function(x){ return x.actif !== false && x.cat !== 'Ensemble' && x.cat !== 'Service'; })
     .sort(function(a,b){ return (a.cat||'').localeCompare(b.cat||'') || (a.nom||'').localeCompare(b.nom||''); })
-    .map(function(x){ return '<option value="'+x.id+'">['+x.cat+'] '+x.nom+' (stk '+x.stock+')'+(venEst(x, produits) ? '' : ' — NON VENDABLE : l’ensemble ne sera pas vendable')+'</option>'; })
+    .map(function(x){ return '<option value="'+x.id+'">['+x.cat+'] '+ arrEsc(x.nom)+' (stk '+x.stock+')'+(venEst(x, produits) ? '' : ' — NON VENDABLE : l’ensemble ne sera pas vendable')+'</option>'; })
     .join('');
 
   el.innerHTML = window._composBuffer.map(function(c, idx){
@@ -19943,7 +19943,7 @@ function optimRendrePage() {
     const startOff  = dh * 60 + dm - 8 * 60;
     const pct       = Math.max(0, Math.min(100, startOff / totalSlots * 100));
     const wPct      = Math.max(1, dureeStop / totalSlots * 100);
-    timelineHTML += '<div class="timeline-seg" style="position:absolute;left:'+pct+'%;width:'+wPct+'%;background:'+(colors[i%colors.length])+';opacity:.85" title="'+s.client+' '+s.etaDebut+'"><span style="font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px">'+(i+1)+'</span></div>';
+    timelineHTML += '<div class="timeline-seg" style="position:absolute;left:'+pct+'%;width:'+wPct+'%;background:'+(colors[i%colors.length])+';opacity:.85" title="'+arrEsc(s.client)+' '+s.etaDebut+'"><span style="font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px">'+(i+1)+'</span></div>';
   });
   document.getElementById('optim-timeline').innerHTML = timelineHTML;
 
@@ -19962,13 +19962,13 @@ function optimRendrePage() {
           (!isLast?'<div style="width:2px;flex:1;min-height:30px;background:var(--brd);margin-top:6px"></div>':'')+'</div>'+
         '<div style="flex:1">'+
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">'+
-            '<div style="font-size:15px;font-weight:800">'+s.client+'</div>'+
+            '<div style="font-size:15px;font-weight:800">'+ arrEsc(s.client)+'</div>'+
             (isImp?'<span class="bdg b-red" style="font-size:10px">⚠️ Impératif '+(s.creneauDebut?s.creneauDebut:'')+(s.creneauFin?'-'+s.creneauFin:'')+'</span>':'<span class="bdg b-blue" style="font-size:10px">Flexible</span>')+
             (s.geocodeApprox?'<span class="bdg b-orange" style="font-size:10px" title="Adresse introuvable sur la carte — position estimée au centre de la commune. Vérifiez l\'orthographe de l\'adresse.">📍 Adresse imprécise</span>':'')+
             (isDone?'<span class="bdg b-green" style="font-size:10px">✅ Livré</span>':'')+
           '</div>'+
           '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--t2);margin-bottom:8px">'+
-            '<span>📍 '+s.adresse+'</span>'+
+            '<span>📍 '+ arrEsc(s.adresse)+'</span>'+
             '<span>📦 '+s.produit+'</span>'+
             '<span style="font-weight:700;color:var(--green)">'+s.montant+' € ('+s.paie+')</span>'+
           '</div>'+
@@ -20334,10 +20334,10 @@ function notifRendreListe() {
           '<div class="notif-icon" style="background:'+(bgIco[notifTypeNorm(n.type)]||'var(--bl)')+'">'+(icons[notifTypeNorm(n.type)]||'🔔')+'</div>'+ // v7.5.211 : jamais « undefined »
           '<div style="flex:1">'+
             '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px">'+
-              '<div style="font-size:13px;font-weight:'+(n.lu?'500':'700')+'">'+n.titre+'</div>'+
+              '<div style="font-size:13px;font-weight:'+(n.lu?'500':'700')+'">'+arrEsc(n.titre)+'</div>'+
               '<div style="font-size:11px;color:var(--t3);white-space:nowrap;margin-left:10px">'+n.time+'</div>'+
             '</div>'+
-            '<div style="font-size:12px;color:var(--t2);margin-bottom:8px">'+n.msg+'</div>'+
+            '<div style="font-size:12px;color:var(--t2);margin-bottom:8px">'+arrEsc(n.msg)+'</div>'+
             '<div style="display:flex;gap:8px;align-items:center">'+
               (n.action ? '<button class="btn btn-sm btn-p notif-action-btn" data-nid="'+n.id+'">'+n.action+'</button>' : '') +
               '<button class="btn btn-sm btn-ghost notif-lu-btn" data-nid="'+n.id+'">'+(n.lu?'Lu':'Marquer lu')+'</button>'+
@@ -20474,7 +20474,7 @@ function smsBuildVeilleList() {
         var hasTel = c.tel && c.tel.length > 5;
         return '<div class="client-sms-row">'+
           '<div style="flex:1">'+
-            '<div style="font-size:13px;font-weight:600">'+c.client+'</div>'+
+            '<div style="font-size:13px;font-weight:600">'+ arrEsc(c.client)+'</div>'+
             '<div style="font-size:11px;color:var(--t3)">'+c.produit+' · '+c.livreur+' · '+c.heure_debut+' – '+c.heure_fin+'</div>'+
           '</div>'+
           '<span style="font-size:12px;color:'+(hasTel?'var(--t2)':'var(--red)')+'">'+( hasTel?c.tel:'❌ Pas de tel.')+'</span>'+
@@ -20627,8 +20627,8 @@ function smsEnvoiGroupe() {
   document.getElementById('sms-jour-list').innerHTML = clients.map(function(s, i){
     var hasTel = s.tel && s.tel.length > 5;
     return '<div class="client-sms-row">'+
-      '<span style="font-size:13px;font-weight:600;flex:1">'+s.client+'</span>'+
-      '<span style="font-size:12px;color:var(--t2)">'+s.tel+'</span>'+
+      '<span style="font-size:13px;font-weight:600;flex:1">'+ arrEsc(s.client)+'</span>'+
+      '<span style="font-size:12px;color:var(--t2)">'+ arrEsc(s.tel)+'</span>'+
       '<span class="bdg b-green" style="font-size:10px;margin-right:6px">✅ SMS</span>'+
       '<button class="btn btn-sm wa-jour-btn" data-idx="'+i+'" '+(hasTel?'':'disabled style="opacity:.4"')+' style="background:#25D366;color:#fff;border:none;padding:5px 10px;font-size:11px">💬 WA</button>'+
     '</div>';
@@ -20677,7 +20677,7 @@ function smsRendrHistorique() {
       return '<tr style="border-bottom:1px solid var(--brd)">'+
         '<td style="padding:8px 12px;color:var(--t3)">'+fmtDate(s.date)+'</td>'+
         '<td style="padding:8px 12px;color:var(--t3)">'+s.heure+'</td>'+
-        '<td style="padding:8px 12px;font-weight:600">'+s.client+'</td>'+
+        '<td style="padding:8px 12px;font-weight:600">'+ arrEsc(s.client)+'</td>'+
         '<td style="padding:8px 12px">'+( typeLabels[s.type]||s.type)+'</td>'+
         '<td style="padding:8px 12px;color:var(--t2);font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+s.msg+'</td>'+
         '<td style="padding:8px 12px"><span class="bdg b-green">'+s.statut+'</span></td>'+
@@ -21419,8 +21419,8 @@ function optimAfficherCarte() {
       iconSize: [30,30], iconAnchor: [15,15], className: ''
     });
     var m = L.marker([s.lat, s.lng], { icon: iconStop, title: s.client }).addTo(optimMap);
-    var popupHtml = '<strong>'+(i+1)+'. '+s.client+'</strong><br>'+
-      '<small>'+(s.adresse||'')+'</small><br>'+
+    var popupHtml = '<strong>'+(i+1)+'. '+ arrEsc(s.client)+'</strong><br>'+
+      '<small>'+arrEsc(s.adresse||'')+'</small><br>'+
       (s.etaDebut?'🕐 ETA : <strong>'+s.etaDebut+'</strong><br>':'')+
       (s.produit?'📦 '+s.produit+'<br>':'')+
       '<button onclick="lancerWazeStop('+i+')" style="margin-top:6px;padding:5px 10px;background:#1FCECA;border:none;border-radius:6px;font-weight:700;cursor:pointer">🚗 Waze</button>';
@@ -21634,7 +21634,7 @@ function renderVehiculesList() {
     return '<div class="card" style="margin-bottom:10px;padding:14px">' +
       '<div style="display:flex;justify-content:space-between;align-items:flex-start">' +
         '<div>' +
-          '<div style="font-weight:800;font-size:15px">🚚 ' + v.nom + '</div>' +
+          '<div style="font-weight:800;font-size:15px">🚚 ' + arrEsc(v.nom) + '</div>' +
           '<div style="font-size:12px;color:var(--t3);margin-top:2px">' + (v.immatriculation||'Sans immatriculation') + ' · ' + (v.type||'Camion') + '</div>' +
         '</div>' +
         '<div style="display:flex;gap:6px">' +
@@ -22031,7 +22031,7 @@ function renderZoneBadge(adresse) {
   var z = getZoneFromAdresse(adresse);
   if (!z) return '';
   return '<span style="background:' + z.couleur + '22;color:' + z.couleur + ';border:1px solid ' + z.couleur + '44;' +
-    'padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">' + z.nom + '</span>';
+    'padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">' + arrEsc(z.nom) + '</span>';
 }
 
 var ZONES_IDF_DEFAUT = [
@@ -22250,7 +22250,7 @@ function renderEntretiensList() {
             (e.date_derniere ? 'Dernier: ' + fmtDate(e.date_derniere) : '') +
             (e.km_derniere ? ' · ' + e.km_derniere.toLocaleString() + ' km' : '') +
           '</div>' +
-          (e.notes ? '<div style="font-size:11px;color:var(--t2);font-style:italic">' + e.notes + '</div>' : '') +
+          (e.notes ? '<div style="font-size:11px;color:var(--t2);font-style:italic">' + arrEsc(e.notes) + '</div>' : '') +
         '</div>' +
         '<div style="text-align:right">' +
           '<div style="background:' + s.bg + ';color:' + s.couleur + ';padding:4px 10px;border-radius:20px;font-size:12px;font-weight:700">' + s.label + '</div>' +
@@ -22265,7 +22265,7 @@ function renderEntretiensList() {
     }).join('');
 
     return '<div class="card" style="margin-bottom:12px;padding:0;overflow:hidden">' +
-      '<div style="background:var(--bg2);padding:10px 14px;font-weight:800;font-size:14px">🚚 ' + g.nom + '</div>' +
+      '<div style="background:var(--bg2);padding:10px 14px;font-weight:800;font-size:14px">🚚 ' + arrEsc(g.nom) + '</div>' +
       itemsHtml +
     '</div>';
   }).join('');
@@ -22627,10 +22627,10 @@ function genererBonLivraison(cmdId, tourneeId) {
     // Infos client
     '<div class="section"><h3>Client</h3>' +
       '<table style="margin:0"><tr>' +
-        '<td style="padding:4px 0;width:120px;color:#666">Nom</td><td style="padding:4px 0;font-weight:700">' + cmd.client + '</td>' +
-        '<td style="padding:4px 0;width:120px;color:#666">Téléphone</td><td style="padding:4px 0">' + (cmd.tel||'—') + '</td>' +
+        '<td style="padding:4px 0;width:120px;color:#666">Nom</td><td style="padding:4px 0;font-weight:700">' + arrEsc(cmd.client) + '</td>' +
+        '<td style="padding:4px 0;width:120px;color:#666">Téléphone</td><td style="padding:4px 0">' + arrEsc(cmd.tel||'—') + '</td>' +
       '</tr><tr>' +
-        '<td style="padding:4px 0;color:#666">Adresse</td><td style="padding:4px 0">' + (cmd.adresse||'—') + (cmd.etage?' — Étage '+cmd.etage:'') + (cmd.code?' ('+cmd.code+')':'') + '</td>' +
+        '<td style="padding:4px 0;color:#666">Adresse</td><td style="padding:4px 0">' + arrEsc(cmd.adresse||'—') + (cmd.etage?' — Étage '+cmd.etage:'') + (cmd.code?' ('+cmd.code+')':'') + '</td>' +
         '<td style="padding:4px 0;color:#666">Date livr.</td><td style="padding:4px 0">' + (cmd.date||'—') + '</td>' +
       '</tr>' +
       (cmd.instr ? '<tr><td style="padding:4px 0;color:#666">Instructions</td><td colspan="3" style="padding:4px 0;font-style:italic">' + cmd.instr + '</td></tr>' : '') +
@@ -22658,7 +22658,7 @@ function genererBonLivraison(cmdId, tourneeId) {
       '<div style="display:flex;align-items:flex-start;gap:30px">' +
         '<div>' + sigHtml + '<div style="font-size:11px;color:#666;margin-top:6px">Signature du client</div></div>' +
         '<div style="flex:1;font-size:12px;color:#555;line-height:1.6">' +
-          '<p>Je soussigné(e) <strong>' + cmd.client + '</strong> confirme avoir reçu ma commande en bon état.</p>' +
+          '<p>Je soussigné(e) <strong>' + arrEsc(cmd.client) + '</strong> confirme avoir reçu ma commande en bon état.</p>' +
           '<p>Date : ' + dateFr + '&nbsp;&nbsp;&nbsp;&nbsp;Heure : ' + heure + '</p>' +
         '</div>' +
       '</div>' +
@@ -22946,8 +22946,8 @@ function genererRapportGLS() {
     return '<tr>' +
       '<td>' + (i+1) + '</td>' +
       '<td><strong>' + (c.id||'') + '</strong></td>' +
-      '<td>' + (c.client||'') + '</td>' +
-      '<td>' + (c.adresse||'') + '</td>' +
+      '<td>' + arrEsc(c.client||'') + '</td>' +
+      '<td>' + arrEsc(c.adresse||'') + '</td>' +
       '<td>' + (c.produit||'') + '</td>' +
       '<td style="text-align:center">' + (tracks.length||1) + '</td>' +
       '<td style="font-family:monospace;font-size:11px">' + (tracks.join('<br>')||'—') + '</td>' +
@@ -23008,7 +23008,7 @@ function genererRecuPaiement(cmdId) {
     '<div class="recu">' +
       '<div class="title">REÇU DE PAIEMENT</div>' +
       '<div class="montant">' + (cmd.montantEnc||cmd.prix||0).toLocaleString('fr-FR') + ' €</div>' +
-      '<div class="row"><span>Client</span><strong>' + cmd.client + '</strong></div>' +
+      '<div class="row"><span>Client</span><strong>' + arrEsc(cmd.client) + '</strong></div>' +
       '<div class="row"><span>Référence</span><strong>' + cmd.id + '</strong></div>' +
       '<div class="row"><span>Produit</span><span>' + (cmd.produit||'—') + '</span></div>' +
       '<div class="row"><span>Mode de paiement</span><strong>' + (cmd.paie||'—') + '</strong></div>' +
@@ -24188,8 +24188,8 @@ async function gpsLoadStopsReels() {
     var marker = L.marker([coords.lat, coords.lng], { icon: icon }).addTo(window.gpsMapInstance);
     marker.bindPopup(
       '<div style="font-size:13px;min-width:200px">'+
-        '<div style="font-weight:700;margin-bottom:4px">'+(s.client||'?')+'</div>'+
-        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+(s.adresse||'')+'</div>'+
+        '<div style="font-weight:700;margin-bottom:4px">'+arrEsc(s.client||'?')+'</div>'+
+        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+arrEsc(s.adresse||'')+'</div>'+
         (s.produit ? '<div style="font-size:12px;margin-bottom:3px">🛏 '+s.produit+'</div>' : '') +
         '<div style="font-size:12px;margin-bottom:3px"><b>Statut :</b> <span style="color:'+color+';font-weight:700">'+(s.statut||'?')+'</span></div>'+
         '<div style="font-size:11px;color:#999;margin-top:5px">🚚 '+(s.livreur||'?')+' · '+(s.tdate||'?')+'</div>'+
@@ -24330,8 +24330,8 @@ function gpsInit() {
     const stLabel = {'livré':'✅ Livré','en-cours':'🔶 En cours','a-venir':'🔵 À venir'}[s.statut]||s.statut;
     marker.bindPopup(
       '<div style="font-size:13px;min-width:160px">'+
-        '<div style="font-weight:700;margin-bottom:4px">'+s.client+'</div>'+
-        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+s.adresse+'</div>'+
+        '<div style="font-weight:700;margin-bottom:4px">'+ arrEsc(s.client)+'</div>'+
+        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+ arrEsc(s.adresse)+'</div>'+
         '<div style="font-size:12px">'+stLabel+'</div>'+
         '<div style="font-size:11px;color:#999;margin-top:3px">Livreur : '+livreurNom+'</div>'+
       '</div>'
@@ -24348,7 +24348,7 @@ function gpsInit() {
     const m = L.marker([l.lat, l.lng], {icon, zIndexOffset:1000}).addTo(gpsMap);
     m.bindPopup(
       '<div style="font-size:13px;min-width:150px">'+
-        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+l.nom+'</div>'+
+        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+ arrEsc(l.nom)+'</div>'+
         '<div style="font-size:12px;color:#666">'+l.statut+'</div>'+
         '<div style="font-size:12px;margin-top:4px">'+l.livrees+'/'+l.total+' livraisons</div>'+
         '<div style="font-size:12px;color:'+l.color+'">'+l.encaisse+' € encaissés</div>'+
@@ -24426,7 +24426,7 @@ function gpsStep() {
     // Mettre à jour popup
     gpsMarkers[i].setPopupContent(
       '<div style="font-size:13px;min-width:150px">'+
-        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+l.nom+'</div>'+
+        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+ arrEsc(l.nom)+'</div>'+
         '<div style="font-size:12px;color:#666">'+l.statut+'</div>'+
         (l.speed > 0 ? '<div style="font-size:12px;color:'+l.color+';font-weight:700">'+l.speed+' km/h</div>' : '<div style="font-size:12px;color:#888">À l\'arrêt</div>')+
         '<div style="font-size:12px;margin-top:4px">'+l.livrees+'/'+l.total+' livraisons</div>'+
@@ -24454,7 +24454,7 @@ function gpsRenderCards() {
       '<div style="display:flex;align-items:center;gap:9px;margin-bottom:8px">'+
         '<div style="width:34px;height:34px;border-radius:50%;background:'+l.color+';color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;flex-shrink:0">'+l.initials+'</div>'+
         '<div style="flex:1">'+
-          '<div style="font-size:13px;font-weight:700">'+l.nom+'</div>'+
+          '<div style="font-size:13px;font-weight:700">'+ arrEsc(l.nom)+'</div>'+
           '<div style="font-size:11px;color:var(--t3)">'+l.statut+'</div>'+
         '</div>'+
         '<div style="text-align:right">'+
@@ -24635,7 +24635,7 @@ function paramTab(tab, el) {
     if (sel) {
       sel.innerHTML = '<option value="">— Choisir —</option>' +
         vehicules.filter(function(v){return v.actif;}).map(function(v){
-          return '<option value="' + v.id + '">' + v.nom + '</option>';
+          return '<option value="' + v.id + '">' + arrEsc(v.nom) + '</option>';
         }).join('');
     }
   }
@@ -24648,8 +24648,8 @@ function renderLivreursList() {
   el.innerHTML = livreurs.map(function(l, i) {
     return '<div style="display:flex;align-items:center;gap:10px;padding:12px;background:var(--bg);border-radius:var(--r);border:1px solid var(--brd)">' +
       '<div style="width:38px;height:38px;border-radius:50%;background:'+l.couleur+';color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;flex-shrink:0">'+l.nom.split(' ').map(function(n){return n[0];}).join('')+'</div>'+
-      '<input class="livreur-nom-input" data-idx="'+i+'" value="'+l.nom+'" placeholder="Prénom Nom" style="flex:1;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:14px;font-weight:700;font-family:var(--font)">'+
-      '<input class="livreur-tel-input" data-idx="'+i+'" value="'+l.tel+'" placeholder="06 XX XX XX XX" style="width:140px;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)">'+
+      '<input class="livreur-nom-input" data-idx="'+i+'" value="'+ arrEsc(l.nom)+'" placeholder="Prénom Nom" style="flex:1;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:14px;font-weight:700;font-family:var(--font)">'+
+      '<input class="livreur-tel-input" data-idx="'+i+'" value="'+ arrEsc(l.tel)+'" placeholder="06 XX XX XX XX" style="width:140px;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)">'+
       '<input type="color" class="livreur-color-input" data-idx="'+i+'" value="'+l.couleur+'" style="width:36px;height:36px;border:1px solid var(--brd2);border-radius:var(--r);cursor:pointer;padding:2px">'+
       '<label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;white-space:nowrap">'+
         '<input type="checkbox" class="livreur-actif-input" data-idx="'+i+'" '+(l.actif?'checked':'')+' style="accent-color:var(--blue);width:16px;height:16px"> Actif'+
@@ -24736,7 +24736,7 @@ function ajouterLivreur() {
 function updateLivreurSelects() {
   var actifs = livreurs.filter(function(l){ return l.actif; });
   var opts = '<option value="">— Non assigné —</option>' +
-    actifs.map(function(l){ return '<option>'+l.nom+'</option>'; }).join('');
+    actifs.map(function(l){ return '<option>'+ arrEsc(l.nom)+'</option>'; }).join('');
   // Selects standard (sans Caisse)
   ['f-livreur','t-livreur','modif-livreur','mp-livreur'].forEach(function(id){
     var el = document.getElementById(id);
@@ -24752,7 +24752,7 @@ function updateLivreurSelects() {
     depLivEl.innerHTML =
       '<option value="">— Général —</option>' +
       '<option value="CAISSE">🏦 Caisse (espèces bureau)</option>' +
-      actifs.map(function(l){ return '<option>'+l.nom+'</option>'; }).join('');
+      actifs.map(function(l){ return '<option>'+ arrEsc(l.nom)+'</option>'; }).join('');
     if (prev) depLivEl.value = prev;
   }
   // GPS filter
@@ -24760,7 +24760,7 @@ function updateLivreurSelects() {
   if (gpsF) {
     gpsF.innerHTML = '<option value="">Tous les livreurs</option>' +
       livreurs.filter(function(l){return l.actif;}).map(function(l,i){
-        return '<option value="'+i+'">'+l.nom+'</option>';
+        return '<option value="'+i+'">'+ arrEsc(l.nom)+'</option>';
       }).join('');
   }
   // SMS selects livreur dans templates
@@ -25032,7 +25032,7 @@ function afficherTournee(id) {
       '<div class="stop-top">' +
         '<div class="stop-row1">' +
           '<div class="stop-num ' + (done?'done':'') + '">' + (done?'✓':s.num) + '</div>' +
-          '<div style="flex:1"><div class="stop-client">' + s.client + '</div><div style="font-size:12px;color:var(--t2)">' + s.adresse + '</div></div>' +
+          '<div style="flex:1"><div class="stop-client">' + arrEsc(s.client) + '</div><div style="font-size:12px;color:var(--t2)">' + arrEsc(s.adresse) + '</div></div>' +
           '<span class="bdg ' + bc + '"><span class="dot ' + dc + '"></span>' + s.statut + (s.heure?' · '+s.heure:'') + '</span>' +
         '</div>' +
         (s.etage ? '<div class="iline">🏢 <span>' + s.etage + (s.asc==='Oui'?' · Asc. ✓':'') + (s.code?' · Code : <strong>'+s.code+'</strong>':'') + '</span></div>' : '') +
@@ -25077,7 +25077,7 @@ function ouvrirModifTournee(tid) {
     return '<div style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--brd);border-radius:var(--r);background:' + (done?'var(--gl)':'var(--bg)') + '">' +
       '<div style="width:22px;height:22px;border-radius:50%;background:' + (done?'var(--green)':'var(--blue)') + ';color:#fff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px">' + (done?'✓':s.num) + '</div>' +
       '<div style="flex:1;min-width:0">' +
-        '<div style="font-weight:700;font-size:13px">' + s.client + '</div>' +
+        '<div style="font-weight:700;font-size:13px">' + arrEsc(s.client) + '</div>' +
         '<div style="font-size:12px;color:var(--vd);font-weight:700;margin-top:2px">📍 ' + _scv.cp + ' · ' + _scv.ville + '</div>' +
         '<div style="font-size:11px;color:var(--t3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + s.produit + ' · ' + s.prix + ' €</div>' +
         (_sdate ? '<div style="font-size:11px;color:var(--bd);font-weight:600;margin-top:2px">🚚 Souhaitée : ' + fmtDate(_sdate) + '</div>' : '') +
@@ -25111,7 +25111,7 @@ function ouvrirModifTournee(tid) {
           return '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-bottom:1px solid var(--brd);cursor:pointer;font-size:13px">' +
             '<input type="checkbox" id="mchk-' + c.id + '" value="' + c.id + '" style="width:18px;height:18px;accent-color:var(--blue);flex-shrink:0;margin-top:2px">' +
             '<div style="flex:1;min-width:0">' +
-              '<div style="font-weight:700;font-size:13px">' + c.id + ' · ' + c.client + '</div>' +
+              '<div style="font-weight:700;font-size:13px">' + c.id + ' · ' + arrEsc(c.client) + '</div>' +
               '<div style="font-size:11px;color:var(--t2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + c.produit + ' · <b>' + c.prix + ' €</b></div>' +
               '<div style="font-size:11px;color:var(--t3);margin-top:2px">🚚 souhaitée : ' + fmtDate(c.date) + (c.livreur?' · ' + c.livreur:'') + '</div>' +
             '</div>' +
