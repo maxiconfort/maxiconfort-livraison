@@ -615,7 +615,7 @@ test('v2.16 actionFactureSms : aperçu = zéro envoi ; refus = zéro envoi ; con
   assert.equal(r.code, 200); assert.equal(r.o.fait, true); assert.equal(r.o.journal_echoue, true); assert.match(r.o.avertissement, /historique SMS/);
   // index.ts délègue bien à ce gestionnaire (même logique, rien d'autre dans la branche)
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
-  assert.match(src, /if \(d\.action === 'envoyer_facture_sms'\) return actionFactureSms\(c!, confirme, base, \{ interne, rep, cle: SECRET_JARVIS, consommer: consommerUsageFacture \}, d\.autorisation\);/);
+  assert.match(src, /if \(d\.action === 'envoyer_facture_sms'\) return actionFactureSms\(c!, confirme, base, \{ interne, rep, cle: SECRET_JARVIS, consommer: consommerUsageFacture, reserverFacture: \(id\) => reserverFactureManuelle\(sb, id\), libererFacture: \(id\) => libererAvis\(sb, \['facture:' \+ id\]\) \}, d\.autorisation\);/);
 });
 
 // Réserve Codex #389 (2e série, 17/11) : l'aperçu et la confirmation sont LIÉS ; 6e série (18/11) : le lien est une AUTORISATION signée
@@ -659,7 +659,7 @@ test('v2.16 autorisation : aperçu ↔ confirmation liés ; téléphone ou jeton
   assert.equal(r.code, 200); assert.equal(r.o.fait, true); assert.equal(d.appels.length, 1); assert.equal(d.appels[0].corps.tel, '06 00 00 00 01'); assert.equal(r.o.autorisation, undefined);
   // index.ts : la clé est JARVIS_ACTION_SECRET et l'autorisation vient de la demande
   const src = fs.readFileSync(new URL('../functions/jarvis-action/index.ts', import.meta.url), 'utf8');
-  assert.match(src, /if \(d\.action === 'envoyer_facture_sms'\) return actionFactureSms\(c!, confirme, base, \{ interne, rep, cle: SECRET_JARVIS, consommer: consommerUsageFacture \}, d\.autorisation\);/);
+  assert.match(src, /if \(d\.action === 'envoyer_facture_sms'\) return actionFactureSms\(c!, confirme, base, \{ interne, rep, cle: SECRET_JARVIS, consommer: consommerUsageFacture, reserverFacture: \(id\) => reserverFactureManuelle\(sb, id\), libererFacture: \(id\) => libererAvis\(sb, \['facture:' \+ id\]\) \}, d\.autorisation\);/);
 });
 
 // 6e série de réserves Codex #389 (18/11) : une confirmation REJOUÉE (même autorisation) ne doit jamais renvoyer de SMS. L'autorisation

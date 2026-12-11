@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   commandesCitees, indexerSav, evaluerAvis, demandeDueAujourdhui, litigeOuvert, noteExclut,
-  gardeHistorique, motifGls, telCle, envoiAutomatiqueAutorise,
+  gardeHistorique, motifGls, telCle, envoiAutomatiqueAutorise, statutApresAppel, statutIndetermine,
 } from '../functions/_shared/avis-garde.ts';
 
 const cmd = (o) => ({ id: '#2000', statut: 'livré', stpaie: 'Payé', date_livraison: '2026-09-20', instr: '', litige_statut: null, litige_clos_at: null, gls_livraison_etat: null, ...o });
@@ -272,4 +272,21 @@ test('verrou complet : la même règle vaut pour la première demande, la relanc
   // G : GLS reste manuel (jamais automatique), et un avis déjà reçu bloque aussi l'envoi manuel
   assert.equal(envoiAutomatiqueAutorise('GLS'), false);
   assert.ok(avisGoogleDejaRecu({ id: '#3100', tel: '0699000004' }, [{ cmd_id: '#3100', tel_cle: '699000004', nom_google: 'Y', note: 5, type_match: 'valide' }]));
+});
+
+test('revue Codex #36 (5e retour) : un envoi INDÉTERMINÉ compte comme envoyé pour l’anti-doublon par numéro, jamais comme un échec', () => {
+  const h = [{ tel: '0612345678', type_sms: 'avis', statut: 'indéterminé (peut-être parti)', date_sms: '2026-12-06' }];
+  assert.match(gardeHistorique('avis', '+33612345678', h, '2026-12-07'), /deja envoye/);
+  const trois = [1, 2, 3].map(() => ({ ...h[0] }));
+  assert.match(gardeHistorique('avis', '0612345678', trois, '2026-12-07'), /deja envoye/, 'pas compté parmi les échecs');
+  assert.equal(statutIndetermine('indéterminé (peut-être parti)'), true);
+  assert.equal(statutIndetermine('échec'), false);
+  assert.equal(statutApresAppel({ sent: true }), 'envoyé');
+  assert.equal(statutApresAppel({ skipped: true, reason: 'x' }), null);
+  assert.equal(statutApresAppel({ error: 'envoi OVH échoué', refus_ovh_certain: true }), 'échec', 'refus OVH explicitement identifié');
+  // 6e retour : toute autre erreur (interne, intermédiaire, sans drapeau) est INDÉTERMINÉE
+  for (const d of [{ error: 'envoi OVH échoué' }, { error: 'commande introuvable' }, { error: 'x', refus_ovh_certain: 'oui' }, { error: 'x', refus_ovh_certain: true, indetermine: true }]) assert.match(statutApresAppel(d), /^indéterminé/, JSON.stringify(d));
+  assert.match(statutApresAppel({ error: 'envoi OVH INDÉTERMINÉ', indetermine: true }), /^indéterminé/);
+  assert.match(statutApresAppel({}), /^indéterminé/, 'réponse illisible');
+  assert.match(statutApresAppel(null, true), /^indéterminé/, 'appel interrompu');
 });
