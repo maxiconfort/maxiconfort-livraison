@@ -35,7 +35,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { VERSION, alerteCorrectionStock, apercuCommande, catalogueJarvis, avantLitige, champsAnnulation, champsLitige, champsModification, champsPlanification, champsPrix, construireCommande, construireSav,
-  controlerCommande, controlerDemande, critereClient, comptageCommandes, triListe, marqueListe, type FiltreComptage, origineCanonique, egal, initiales, rechercheApprochee, entreeStock, estimerStock, ficheCommande, lienFacture, coordonneesDepuis, nomConcorde, resumeSuivi, resumeSms, variantesTel, resumeCredits, lignesCommande, produitPrincipalNonVendable, produitNonVendableDeCommande, remiseGlobaleModifiee, mouvementCamion, niveauDe, prochainNumero, telMasque, STATUTS_TERMINES, type Catalogue, type Demande } from '../_shared/jarvis-action-logique.ts';
+  controlerCommande, controlerDemande, critereClient, comptageCommandes, triListe, marqueListe, type FiltreComptage, origineCanonique, egal, initiales, rechercheApprochee, entreeStock, estimerStock, produitCherche, ficheCommande, lienFacture, coordonneesDepuis, nomConcorde, resumeSuivi, resumeSms, variantesTel, resumeCredits, lignesCommande, produitPrincipalNonVendable, produitNonVendableDeCommande, remiseGlobaleModifiee, mouvementCamion, niveauDe, prochainNumero, telMasque, STATUTS_TERMINES, type Catalogue, type Demande } from '../_shared/jarvis-action-logique.ts';
 import { lireCompteSmsOVH } from '../_shared/ovh-sms.ts';
 import { nomNormalise } from '../_shared/produits-vendables.ts';
 import { envoyerAvecReservation, echecCertain, phraseIndetermine } from '../_shared/sms-prevenir.ts';
@@ -244,15 +244,16 @@ Deno.serve(async (req: Request) => {
         ...comptage, ...(origine || prise ? { montant_hors_annulees, montant_partiel, montant_hors_annulees_etat } : {}) });
     }
     if (d.action === 'lire_stock') {
-      const cat = await catalogue(); if (!cat) return catalogueIllisible(); const voulu = d.produit ? String(d.produit).toLowerCase() : '';
-      const produits = [...cat.values()].filter((p) => p.actif && !p.ancienne_offre && (!voulu || p.id.toLowerCase() === voulu || p.nom.toLowerCase().includes(voulu)));
+      const cat = await catalogue(); if (!cat) return catalogueIllisible(); const voulu = d.produit ? String(d.produit) : '';
+      const produits = [...cat.values()].filter((p) => p.actif && !p.ancienne_offre && produitCherche(p, voulu));
       if (!produits.length) return rep(404, { ok: false, erreur: 'produit inconnu au catalogue' });
       const { data: cpt } = await sb.from('stock_comptage').select('id, fin').eq('statut', 'valide').order('fin', { ascending: false }).limit(1).maybeSingle();
       const lignes = cpt ? (await sb.from('stock_comptage_lignes').select('app_produit_id, quantite').eq('comptage_id', (cpt as any).id)).data || [] : [];
       const { data: cmds } = await sb.from('commandes').select('statut, created_at, lignes').not('statut', 'in', '(' + STATUTS_TERMINES.map((s) => '"' + s + '"').join(',') + ')');
       const { data: entrees } = cpt ? await sb.from('stock_entrees').select('app_produit_id, quantite, date_entree').gte('date_entree', (cpt as any).fin) : { data: [] };
       const stock = produits.slice(0, 60).map((p) => { const l = (lignes as any[]).find((x) => x.app_produit_id === p.id); return { nom: p.nom, ...estimerStock(p.id, l ? Number(l.quantite) : null, cpt ? String((cpt as any).fin) : null, (cmds as any[]) || [], (entrees as any[]) || []) }; });
-      return rep(200, { ...base, estimation: true, dernier_comptage: cpt ? String((cpt as any).fin) : null, stock });
+      // audit 07/12 : au plus 60 lignes ; une liste coupée le DIT (jamais « voilà tout le stock »)
+      return rep(200, { ...base, estimation: true, dernier_comptage: cpt ? String((cpt as any).fin) : null, produits_total: produits.length, liste_coupee: produits.length > 60, stock });
     }
 
     // ── N2 / N3 : aperçu puis exécution ───────────────────────────────────────────────────────────────────────────
