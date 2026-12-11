@@ -19,10 +19,12 @@ for (const [nom, motif] of [
   ['KPI « CA livré » de l\'accueil', "commandes.filter(caCompte).reduce((s,x)=>s+x.prix,0)+' €',l:'CA livré'"],
   ['page Finance : CA', 'const ca     = cmds.filter(caCompte)'],
   ['page Finance : encaissé', 'cmds.filter(c => caCompte(c) && c.stpaie === \'Payé\')'],
-  ['page Finance : livreurs', 'const livrees = cmds.filter(caCompte)'],
+  ['page Finance : livreesCA (CA, répartition, tableau livreurs)', 'const livreesCA = cmds.filter(caCompte)'],
+  ['page Finance : tableau livreurs sur livreesCA', 'const lc  = livreesCA.filter(c => c.livreur === l)'],
+  ['page Finance : la caisse, le journal et « à encaisser » gardent TOUTES les livraisons', "const livrees = cmds.filter(c => c.statut === 'livré');"],
+  ['zones : numérateur et total restent sur les mêmes commandes (pas de filtre sur le seul total)', 'var totalCA = commandes.reduce(function(s,c){ return s+c.prix; },0);'],
   ['graphique mensuel : CA', 'commandes.filter(c => caCompte(c) && c.date>=du'],
   ['graphique mensuel : encaissé', 'commandes.filter(c=>caCompte(c)&&c.stpaie===\'Payé\'&&c.date>=du'],
-  ['total des zones', "c.statut !== 'annulé' && !caEstSAV(c)"],
 ]) test(nom, html.includes(motif));
 console.log(ko ? '\n' + ko + ' échec(s)' : '\nTout est vert (' + ok + ')');
 process.exit(ko ? 1 : 0);

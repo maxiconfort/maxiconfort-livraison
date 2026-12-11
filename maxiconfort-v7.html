@@ -17201,11 +17201,12 @@ function finRender() {
   finRendrGraph();
 
   // Répartition par mode
-  const livrees = cmds.filter(caCompte);
+  const livrees = cmds.filter(c => c.statut === 'livré');   // toutes les livraisons (caisse, journal, à encaisser)
+  const livreesCA = cmds.filter(caCompte);                   // livrées hors SAV : sert au CA et au tableau par livreur
 
   // Répartition encaissements par mode
   document.getElementById('fin-repartition').innerHTML = MODES_PAIE.map(m => {
-    const v = livrees.filter(c => c.paie === m.id && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
+    const v = livreesCA.filter(c => c.paie === m.id && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
     if (v === 0) return ''; // cacher les modes à 0
     const pct = enc ? Math.round(v / enc * 100) : 0;
     return `<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--brd)">
@@ -17316,7 +17317,7 @@ function finRender() {
   document.getElementById('fin-livreurs').innerHTML = `<table>
     <thead><tr><th>Livreur</th><th>Livraisons</th><th>CA</th><th>Encaissé</th><th>Dépenses</th><th>Net livreur</th></tr></thead>
     <tbody>${livs.map(l => {
-      const lc  = livrees.filter(c => c.livreur === l);
+      const lc  = livreesCA.filter(c => c.livreur === l);
       const lca = lc.reduce((s, c) => s + c.prix, 0);
       const lenc= lc.filter(c => c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
       const ldep= deps.filter(d => d.livreur === l && (d.livreur||'').toUpperCase() !== 'CAISSE').reduce((s, d) => s + d.montant, 0);
@@ -22077,7 +22078,7 @@ function renderZoneStats() {
   });
 
   var total = commandes.length;
-  var totalCA = commandes.filter(function(c){ return c.statut !== 'annulé' && !caEstSAV(c); }).reduce(function(s,c){ return s+c.prix; },0);
+  var totalCA = commandes.reduce(function(s,c){ return s+c.prix; },0);
 
   // Séparer IDF et Province
   var statsIDF = Object.values(stats).filter(function(s){ return s.count>0 && s.zone.id !== 'zprovince' && s.zone.id !== 'autres'; });
