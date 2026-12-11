@@ -929,3 +929,147 @@ test('v2.22 (revue Codex PR 26 sur fd751b8) : composant introuvable signalé et 
   assert.equal(catN.get('p').non_vendable, true);
   assert.match(lignesCommande([{ produitId: 'p', produit: 'Matelas Fictif P', qte: 1 }], catN).erreur || '', /pas encore vendable/);
 });
+
+test('v2.25 aperçu : code postal et ville lus avec ou sans virgule (format de l’appli), sans rien montrer de plus', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 75012 Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('1 rue Fictive, 75012, Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('1 rue Fictive, 93160, Noisy-le-Grand, 93160, France'), ['93160', 'Noisy-le-Grand']);
+  assert.deepEqual(lu('1 rue Fictive, 94140 Alfortville CEDEX 2'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 75012 Paris France'), ['75012', 'Paris']);
+  assert.deepEqual(lu('12000 route Fictive, 75012, Paris'), ['75012', 'Paris'], 'le dernier code postal lisible');
+  assert.deepEqual(lu('1 rue Fictive, 75012'), ['75012', null], 'code seul : pas « sans code postal »');
+  assert.deepEqual(lu('1 rue Fictive, 75012\ncode porte A12'), ['75012', null], 'jamais la ligne suivante');
+  assert.deepEqual(lu('1 rue Fictive, 75012, Paris, digicode 45678 porte gauche'), ['75012', 'Paris'], 'code d’entrée jamais pris pour un code postal');
+  assert.deepEqual(lu('rue sans code'), [null, null]);
+  assert.deepEqual(lu('1 rue Fictive 123456 Ville'), [null, null]);
+});
+
+test('v2.25 aperçu : la ville n’emporte jamais le reste de l’adresse ; une voie « Porte » ou « Code » ne cache pas le code postal', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('75012, Paris 12 rue Fictive'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris rue Fictive'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012, Paris code 45B12'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012, Paris - 3e étage porte gauche'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012, Paris (chez M. Fictif)'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012, rue Fictive'), ['75012', null], 'une voie n’est pas une ville');
+  assert.deepEqual(lu('1 rue de la Porte, 75012 Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('1 rue de la Porte 75012 Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('1 rue Fictive, 75012, Paris 12e arrondissement'), ['75012', 'Paris 12e']);
+  assert.deepEqual(lu('1 rue Fictive, 94140, Alfortville, code porte 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive, digicode : 45678'), [null, null], 'jamais un code d’entrée à la place du code postal');
+  assert.deepEqual(lu('1 rue Fictive, 93160, Noisy-le-Grand'), ['93160', 'Noisy-le-Grand']);
+  assert.deepEqual(lu('1 rue Fictive, 06200, L’Haÿ-les-Roses'), ['06200', 'L’Haÿ-les-Roses']);
+});
+
+test('v2.25 aperçu : « porte 45678 » n’est pas un code postal ; compléments collés par un tiret écartés ; communes « Rue », « Apt » lues', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive, porte 45678'), [null, null]);
+  assert.deepEqual(lu('1 rue Fictive, 94140, Alfortville, porte : 45678 gauche'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive, 94140 Alfortville portail 45678 vert'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue de la Porte 75012 Paris'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris bâtiment A'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris chez-M. Fictif'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris-chez M. Fictif'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 chez-M. Fictif'), ['75012', null]);
+  assert.deepEqual(lu('1 rue Fictive 80120 Rue'), ['80120', 'Rue']);
+  assert.deepEqual(lu('1 rue Fictive, 84400, Apt'), ['84400', 'Apt']);
+  assert.deepEqual(lu('1 rue Fictive 73800 Porte-de-Savoie'), ['73800', 'Porte-de-Savoie']);
+  assert.deepEqual(lu('1 rue Fictive 17880 Les Portes-en-Ré'), ['17880', 'Les Portes-en-Ré']);
+});
+
+test('v2.25 aperçu : « code d’accès » n’est pas un code postal ; lieu-dit et compléments de ce genre jamais dans la ville', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, code d’accès : 45678 porte gauche'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, code de la porte 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, code acces 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, porte d’accès 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('75012 Paris lieu-dit Les Lilas'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris lieudit Les Lilas'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012 Paris hameau Fictif'), ['75012', 'Paris']);
+  assert.deepEqual(lu('75012, lieu-dit Les Lilas'), ['75012', null]);
+  assert.deepEqual(lu('75012, 12 rue Fictive'), ['75012', null]);
+});
+
+test('v2.25 aperçu : doute = code postal seul ; un nom de personne collé à la ville n’est jamais transmis', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  for (const a of ['75012 Paris M. Dupont', '75012 Paris Dupont', '75012 Paris Mme Fictive', '75012, Paris Monsieur Fictif Jean', '75012 Paris de M. Dupont', '75012 Paris de Dupont']) assert.deepEqual(lu(a), ['75012', 'Paris'], a);
+  for (const v of ['Noisy le Grand', 'Villeneuve Saint Georges', 'Saint Maur des Fossés', 'Aulnay sous Bois', 'Le Perreux sur Marne', 'Ivry sur Seine', 'Saint Cyr au Mont d’Or', 'La Courneuve', 'Fontenay aux Roses']) assert.deepEqual(lu('1 rue Fictive 94000 ' + v), ['94000', v], v);
+});
+
+test('v2.25 revue #39 : commune composée sans particule lue sans son complément ; « de Dupont » jamais transmis', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 92100 Boulogne Billancourt'), ['92100', 'Boulogne Billancourt']);
+  assert.deepEqual(lu('1 rue Fictive 92100 Boulogne Billancourt Dupont'), ['92100', 'Boulogne Billancourt']);
+  assert.deepEqual(lu('92100, BOULOGNE-BILLANCOURT'), ['92100', 'BOULOGNE-BILLANCOURT']);
+  assert.deepEqual(lu('92290 Châtenay Malabry de M. Fictif'), ['92290', 'Châtenay Malabry']);
+  assert.deepEqual(lu('94270 Le Kremlin Bicêtre'), ['94270', 'Le Kremlin Bicêtre']);
+  assert.deepEqual(lu('94100 Saint Maur des Fossés'), ['94100', 'Saint Maur des Fossés']);
+  assert.deepEqual(lu('78580 Saint Germain de la Grange'), ['78580', 'Saint Germain de la Grange']);
+  for (const a of ['93100 Montreuil de Dupont', '93100 Montreuil du Pont', '93100 Montreuil Dupont']) assert.deepEqual(lu(a), ['93100', null], a);
+  assert.deepEqual(lu('69003 Lyon Dupont'), ['69003', 'Lyon']);
+});
+
+test('v2.25 revue #39 : « digicode » seul n’est pas un code postal ; commune officielle à traits d’union gardée entière', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  for (const a of ['94140 Alfortville, digicode 45678 gauche', '94140 Alfortville digicode 45678 gauche', '94140 Alfortville, Digicode: 45678 gauche']) assert.deepEqual(lu(a), ['94140', 'Alfortville'], a);
+  assert.deepEqual(lu('38380 Saint-Pierre-de-Chartreuse'), ['38380', 'Saint-Pierre-de-Chartreuse']);
+});
+
+test('v2.25 revue #39 : un code d’accès n’apparaît jamais dans l’aperçu, quel que soit le libellé ; « rue du Code » et « code postal » restent lus', () => {
+  const lu = (adresse) => apercuCommande(cmd({ adresse }));
+  const libelles = ['code d\'entrée : ', 'code d’entree ', 'code entrée: ', 'code d\'entrée principale : ', 'code cage B ', 'digicode de la résidence : ', 'le code est ', 'Code de la porte d’entrée : '];
+  for (const l of libelles) for (const suite of ['', ' gauche', ' puis 2e étage']) {
+    const avec = lu('94140 Alfortville, ' + l + '45678' + suite);
+    assert.deepEqual([avec.cp, avec.ville], ['94140', 'Alfortville'], l + suite);
+    const sans = lu('1 rue Fictive, ' + l + '45678' + suite);
+    assert.deepEqual([sans.cp, sans.ville], [null, null], 'sans code postal : ' + l + suite);
+    assert.ok(!JSON.stringify([avec, sans]).includes('45678'), l + suite);
+  }
+  assert.deepEqual([lu('1 rue du Code 75012 Paris').cp, lu('1 rue du Code 75012 Paris').ville], ['75012', 'Paris']);
+  assert.deepEqual([lu('Code postal : 94140 Alfortville').cp, lu('Code postal : 94140 Alfortville').ville], ['94140', 'Alfortville']);
+  assert.equal(lu('1 rue Fictive code A12, 94140 Alfortville').cp, null, 'règle stricte du 07/12 : rien n’est lu après un code');
+});
+
+test('v2.25 revue #39 : « France » est gardé quand il fait partie du nom de la commune, retiré quand c’est le pays', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive 95700 Roissy en France'), ['95700', 'Roissy en France']);
+  assert.deepEqual(lu('93290 Tremblay en France'), ['93290', 'Tremblay en France']);
+  assert.deepEqual(lu('95700 Roissy en France France'), ['95700', 'Roissy en France']);
+  assert.deepEqual(lu('95700 Roissy-en-France'), ['95700', 'Roissy-en-France']);
+  assert.deepEqual(lu('94140 Alfortville France'), ['94140', 'Alfortville']);
+});
+
+test('v2.25 revue #39 : code d’accès à la ligne suivante jamais rendu ; un nom derrière une particule n’est jamais une ville', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  assert.deepEqual(lu('1 rue Fictive, digicode :\n45678'), [null, null]);
+  assert.deepEqual(lu('1 rue Fictive, code\r\n45678 gauche'), [null, null]);
+  assert.deepEqual(lu('94140 Alfortville, digicode :\r\n45678 gauche'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue Fictive code A12\n94140 Alfortville'), [null, null]);
+  for (const a of ['93100 Montreuil le Dupont', '93100 Montreuil de la Fontaine', '93100 Montreuil sur Dupont', '94000 Saint Maur Dupont']) assert.deepEqual(lu(a), ['93100' === a.slice(0, 5) ? '93100' : '94000', null], a);
+  assert.deepEqual(lu('93160 Noisy le Grand Dupont'), ['93160', 'Noisy le Grand']);
+  assert.deepEqual(lu('94240 L’Haÿ les Roses'), ['94240', 'L’Haÿ les Roses']);
+  assert.deepEqual(lu('93200 Saint Denis'), ['93200', 'Saint Denis']);
+});
+
+test('v2.25 revue #39 (10e retour) : quel que soit le libellé d’accès, le code n’est jamais rendu ; les voies « Porte » et « Code » restent lues', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  const libelles = ['code pour entrer dans le bâtiment : ', 'interphone bâtiment A : ', 'porte A : ', 'interphone M. Fictif, porte B ', 'code bât 2 : ', 'portail de derrière puis cour ', 'le digicode du hall est le ', 'code :\n', 'interphone\r\n'];
+  for (const l of libelles) {
+    assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, ' + l + '45678 gauche'), ['94140', 'Alfortville'], l);
+    assert.ok(!JSON.stringify(lu('1 rue Fictive, ' + l + '45678 gauche')).includes('45678'), l);
+  }
+  assert.deepEqual(lu('1 avenue de la Porte de Choisy 75013 Paris'), ['75013', 'Paris']);
+  assert.deepEqual(lu('1 rue du Code 75012 Paris'), ['75012', 'Paris']);
+  // sans virgule ni retour à la ligne, rien ne distingue le code postal d'un code : caché
+  assert.deepEqual(lu('1 rue Fictive code A12 94140 Alfortville'), [null, null]);
+  for (const a of ['interphone bâtiment B12 45678 gauche', 'porte 12A 45678 gauche', 'code B12 puis 45678']) assert.deepEqual(lu('1 rue Fictive 94140 Alfortville, ' + a), ['94140', 'Alfortville'], a);
+  assert.deepEqual(lu('Code postal : 94140 Alfortville'), ['94140', 'Alfortville']);
+});
+
+test('v2.25 revue #39 (décision Borhen 07/12) : après un mot d’accès, aucun nombre n’est lu, même après une virgule ou à la ligne', () => {
+  const lu = (adresse) => { const a = apercuCommande(cmd({ adresse })); return [a.cp, a.ville]; };
+  for (const a of ['1 rue Fictive, digicode bâtiment A, 45678', '1 rue Fictive, interphone Dupont; 45678 gauche', '1 rue Fictive, porte A\n\n45678', 'digicode 1234, code postal 94140 Alfortville']) assert.deepEqual(lu(a), [null, null], a);
+  assert.deepEqual(lu('94140 Alfortville, digicode bâtiment A, 45678'), ['94140', 'Alfortville']);
+  assert.deepEqual(lu('1 rue de la Porte, 94140 Alfortville'), ['94140', 'Alfortville']);
+});
