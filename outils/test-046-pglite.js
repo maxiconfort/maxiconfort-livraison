@@ -372,6 +372,19 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   t = await etatCmd('#T3');
   test('« livré » à la main dont l\'alerte ET le journal échouent : mise à jour REFUSÉE', errT !== null && t.statut === 'en-route', { errT, t });
   await contexte(P); await db.exec('drop trigger test_panne_tout_a on public.drop_alertes; drop trigger test_panne_tout_j on public.drop_journal'); await db.exec('reset role');
+  // 1 bis (avis Codex sur 8b15ad3) : litige DÉJÀ ouvert, calcul de la livraison en échec, alerte ET journal en échec : le secours
+  // seul ne couvre pas le RETRAIT dû au litige → mise à jour REFUSÉE
+  await cmd('#T9', [{ produitId: 'pa', qte: 1 }], 120); await maj('#T9', "litige_statut = 'ouvert'");
+  await contexte(P); await db.exec(`create function public.test_panne_t9() returns trigger language plpgsql as $$ begin
+    if new.cmd_id = '#T9' then raise exception 'base en panne'; end if; return new; end $$;
+    create trigger test_panne_t9_a before insert or update on public.drop_alertes for each row execute function public.test_panne_t9();
+    create trigger test_panne_t9_j before insert on public.drop_journal for each row execute function public.test_panne_t9();`);
+  await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'#T9\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
+  errT = null; try { await livreGls('#T9'); } catch (e) { errT = e.message; }
+  await contexte(P); await db.exec(srcIns); await db.exec('drop trigger test_panne_t9_a on public.drop_alertes; drop trigger test_panne_t9_j on public.drop_journal'); await db.exec('reset role');
+  t = await etatCmd('#T9');
+  test('litige ouvert + calcul en échec + alerte ET journal en échec : mise à jour REFUSÉE (le secours ne couvre pas le retrait)',
+    errT !== null && t.statut === 'en-route' && t.gls_livraison_etat === null && (await ev('#T9')).length === 0, { errT, t, e: await ev('#T9') });
   // 2. RETOUR perdu un AUTRE jour que la livraison, panne journalisée sans alerte : le jour de LIVRAISON devient partiel aussi
   await cmd('#T4', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#T4');
   await q(P, "update public.gls_benefice_evenements set jour = '2003-01-01' where cmd_id = '#T4'");

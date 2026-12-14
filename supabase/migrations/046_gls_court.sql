@@ -19,7 +19,8 @@
 --       journalisée rend PARTIEL le bénéfice de son jour ET de chaque jour où la commande a un événement GLS (jour de livraison
 --       d'un retour perdu, par exemple) : gls_pannes_sans_alerte.
 --       TRIPLE PANNE (aucun signal écrit : ni alerte, ni journal, ni livraison de secours) : la mise à jour de la commande est
---       REFUSÉE (erreur), jamais validée en silence ; elle est à refaire (gls-sync la retente à son passage suivant).
+--       REFUSÉE (erreur), jamais validée en silence ; elle est à refaire (gls-sync la retente à son passage suivant). La livraison
+--       de secours ne suffit pas quand un retrait est dû en même temps (litige ouvert, annulation) : sans alerte ni journal, refusée.
 --    d. commande GLS marquée « livré » à la main, sans confirmation du suivi : alerte (vente non comptée) ; si ni l'alerte ni le
 --       journal ne s'écrivent, la mise à jour est REFUSÉE.
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
@@ -207,7 +208,10 @@ begin
         insert into public.gls_benefice_evenements (cmd_id, nature, jour, etat, lignes_figees, secours) values (new.id, 'livre', v_jour, 'incomplet',
           (select case when jsonb_typeof(new.lignes) = 'array' and jsonb_array_length(new.lignes) > 0 then new.lignes
                        else jsonb_build_array(jsonb_build_object('produit', new.produit, 'qte', new.qte)) end), true);
-        v_signale := true;   -- livraison « incomplète » : son jour est PARTIEL
+        -- livraison « incomplète » : son jour est PARTIEL ; mais elle ne signale PAS un retrait dû (litige ouvert, annulation) :
+        -- dans ce cas seuls l'alerte ou le journal valent signal (avis Codex sur 8b15ad3)
+        v_signale := v_signale or not ((coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes))
+                                       or coalesce(new.statut, '') in ('annulé', 'annule'));
       end if;
     exception when others then
       raise warning '045 : suivi GLS de % non enregistré (%)', new.id, v_err;
