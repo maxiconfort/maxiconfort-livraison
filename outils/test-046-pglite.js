@@ -625,6 +625,36 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T21')).length === 0 && (await alerteOuverte('#T21')), { rp, e: await ev('#T21') });
   await voir('#T20'); await voir('#T21');
 
+  console.log('\nB nonies. 046 — avis Codex sur 509a01f : retrait en échec non corrigé ; marque de régularisation par ÉVÉNEMENT');
+  // 1. livraison inscrite, RETOUR en échec (journal + alerte), alerte VUE avant toute correction : le bénéfice ne redevient jamais complet
+  await cmd('#T25', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#T25');
+  await panne('#T25', 'retour'); errT = null; try { await maj('#T25', "gls_livraison_etat = 'retour'"); } catch (e) { errT = e.message; } await finPanne('#T25');
+  await q(P, "update public.gls_benefice_evenements set jour = '2013-02-01' where cmd_id = '#T25'");
+  await voir('#T25');
+  const J25 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2013-02-01']);
+  test('retour en échec après une livraison inscrite, alerte VUE sans correction : jour de la livraison toujours PARTIEL (cycle incertain)',
+    errT === null && (await ev('#T25')).length === 1 && J25.gls_alertes_ouvertes === 0 && J25.benefice_partiel === true && J25.gls_cycles_incertains === 1,
+    { errT, p: J25.benefice_partiel, n: J25.gls_cycles_incertains });
+  await maj('#T25', "gls_livraison_etat = 'en_transit'"); await maj('#T25', "gls_livraison_etat = 'retour'");   // retour corrigé (refait par gls-sync)
+  const J25b = await rpc('admin', 'public.liv_benefice_jour($1)', ['2013-02-01']);
+  test('… retour corrigé ensuite (retrait inscrit) : comportement normal, jour de la livraison plus marqué incertain',
+    (await ev('#T25')).map((x) => x.nature).join(',') === 'livre,retour' && J25b.benefice_partiel === false && J25b.gls_cycles_incertains === 0,
+    { p: J25b.benefice_partiel, n: J25b.gls_cycles_incertains });
+  // 2. secours régularisé, retourné, puis relivré NORMALEMENT le même jour : seuls le secours et SON retrait sont marqués
+  await cmd('#T24', [{ produitId: 'pa', qte: 1 }], 120);
+  await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'#T24\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
+  await livreGls('#T24');
+  await contexte(P); await db.exec(srcIns); await db.exec('reset role');
+  await q(P, "update public.gls_benefice_evenements set jour = '2013-01-01' where cmd_id = '#T24'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', ['2013-01-01']);
+  await maj('#T24', "gls_livraison_etat = 'retour', statut = 'en-route'"); await maj('#T24', "gls_livraison_etat = 'en_transit'"); await livreGls('#T24');
+  await q(P, "update public.gls_benefice_evenements set jour = '2013-01-01' where cmd_id = '#T24'");
+  await voir('#T24');
+  const J24 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2013-01-01']);
+  const l24 = (J24.gls || []).filter((x) => x.cmd_id === '#T24').map((x) => x.gls + ':' + (x.valeurs_regularisation === true));
+  test('secours régularisé, retour, relivraison NORMALE le même jour : secours et son retrait marqués, nouvelle livraison NON marquée',
+    l24.join(',') === 'livre:true,retour:true,livre:false' && J24.gls_valeurs_regularisation === 1 && J24.benefice_partiel === true, { l24, n: J24.gls_valeurs_regularisation });
+
   // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
   await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");
   await cmd('#R2', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R2', "statut = 'livré'");

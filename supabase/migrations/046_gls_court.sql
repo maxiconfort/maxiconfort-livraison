@@ -282,7 +282,7 @@ end $$;
 revoke all on function interne.l045_benefice_jour(text) from public, anon, authenticated;
 create or replace function public.liv_benefice_jour(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[];
+declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[]; v_regid bigint[]; v_ids bigint[];
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
   select count(*) into n from public.drop_alertes
@@ -301,11 +301,14 @@ begin
                                  and a.cree_at >= j.cree_at) end;
   -- livraison de SECOURS ou reprise (et ses retraits) : valeurs de régularisation, pas celles de la livraison → jour PARTIEL, ligne
   -- marquée ; AUCUNE exception par préfixe d'identifiant
-  select array_agg(distinct e.cmd_id) into v_reg from public.gls_benefice_evenements e
+  -- (revue Codex sur 509a01f) marque portée par l'ÉVÉNEMENT (le secours et SES retraits), jamais par une livraison ordinaire
+  -- ultérieure de la même commande ; v_ids = événements du jour dans l'ordre des lignes de la 045 (même filtre, même tri)
+  select array_agg(distinct e.cmd_id), array_agg(e.id) into v_reg, v_regid from public.gls_benefice_evenements e
    where e.jour = p_date::date
      and (e.secours or (e.nature = 'retour' and (select l.secours from public.gls_benefice_evenements l
                           where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id < e.id order by l.id desc limit 1)));
-  v_reg := coalesce(v_reg, '{}');
+  v_reg := coalesce(v_reg, '{}'); v_regid := coalesce(v_regid, '{}');
+  select coalesce(array_agg(e.id order by e.id), '{}') into v_ids from public.gls_benefice_evenements e where e.jour = p_date::date and e.cmd_id not like '#TEST%';
   -- CYCLE INCERTAIN (avis Codex sur da9317e), durable, alerte vue ou non : commande ayant une livraison de secours ou reprise, ou un
   -- retrait sans livraison inscrite, à N'IMPORTE QUEL moment de son cycle : chacun de ses jours (événement, panne journalisée,
   -- retrait incertain) reste PARTIEL ; une relivraison de secours ne masque donc pas une livraison et un retour perdus avant elle
@@ -314,11 +317,15 @@ begin
       union select j.cmd_id from public.drop_journal j where j.action in ('gls_suivi_erreur', 'gls_suivi_retrait_incertain', 'gls_suivi_repris')
                                                          and to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date) x
    where exists (select 1 from public.gls_benefice_evenements s where s.cmd_id = x.cmd_id and s.secours)
-      or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_retrait_incertain');
+      or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_retrait_incertain')
+      -- (avis Codex sur 509a01f) retrait (retour, annulation, litige) en échec, PAS ENCORE CORRIGÉ (aucun retrait inscrit depuis) :
+      -- incertain que l'alerte soit vue ou non ; redevient normal dès que le retrait est inscrit
+      or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and k.details ->> 'transition' in ('retour', 'annule', 'litige')
+                   and not exists (select 1 from public.gls_benefice_evenements t where t.cmd_id = k.cmd_id and t.nature = 'retour' and t.cree_at >= k.cree_at));
   v_cyc := coalesce(v_cyc, '{}');
   if cardinality(v_reg) + cardinality(v_cyc) > 0 then
     r := r || jsonb_build_object('gls', (select coalesce(jsonb_agg(x
-             || case when x ->> 'cmd_id' = any (v_reg) then jsonb_build_object('valeurs_regularisation', true) else '{}'::jsonb end
+             || case when v_ids[i::int] = any (v_regid) then jsonb_build_object('valeurs_regularisation', true) else '{}'::jsonb end
              || case when x ->> 'cmd_id' = any (v_cyc) then jsonb_build_object('cycle_incertain', true) else '{}'::jsonb end order by i), '[]'::jsonb)
              from jsonb_array_elements(r -> 'gls') with ordinality g(x, i)));
   end if;
