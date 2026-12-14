@@ -705,6 +705,57 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await contexte(P); await db.exec(lireMigration('046_gls_court.sql')); await db.exec('reset role');
   test('réapplication : une alerte déjà vue n\'est pas rouverte', !(await alerteOuverte('#R1')));
 
+  console.log('\nB undecies. 046 — avis Codex sur 82ea965 : coût figé vide relu au prix actuel marqué ; commandes « #TEST… » dites sur leur ligne');
+  const jourDe = (d) => rpc('admin', 'public.liv_benefice_jour($1)', [d]);
+  const ligneDe = (B, id, nature) => (B.gls || []).find((x) => x.cmd_id === id && (!nature || x.gls === nature)) || {};
+  const relu = async (id) => (await nb("public.gls_benefice_evenements where cmd_id = $1 and nature = 'livre' and cout_relu", [id]).catch((e) => e.message));
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pz4', 'Article fictif sans coût 4', 'Accessoire', 100, 20), ('pz5', 'Article fictif sans coût 5', 'Accessoire', 100, 20)");
+  // 1. coût figé VIDE à la confirmation « Dépôt », revient saisi AVANT le suivi : relu au prix actuel dès la livraison → montant complet
+  await cmd('#N12', [{ produitId: 'pz4', qte: 1 }], 120); await confirmerDepot('#N12');
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz4', 6, 'CUMP')"); await livreGls('#N12');
+  await q(P, "update public.gls_benefice_evenements set jour = '2020-01-01' where cmd_id = '#N12'");
+  let J = await jourDe('2020-01-01');
+  test('coût figé vide relu au prix actuel à la livraison (100 × 0,95 − 6 − 12 = 77) : jour PARTIEL, ligne marquée « valeurs de régularisation », marque durable',
+    Number((await ev('#N12'))[0].benefice) === 77 && J.benefice_partiel === true && J.gls_valeurs_regularisation === 1 && ligneDe(J, '#N12').valeurs_regularisation === true && (await relu('#N12')) === 1,
+    { p: J.benefice_partiel, n: J.gls_valeurs_regularisation, l: ligneDe(J, '#N12'), m: await relu('#N12') });
+  // relecture ultérieure (revient changé, « Régulariser » rejoué) puis retour : marque gardée, jour du retrait PARTIEL et marqué aussi
+  await q(P, "update public.produits_revient set prix_revient_ht = 50 where produit_id = 'pz4'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', ['2020-01-01']); J = await jourDe('2020-01-01');
+  await maj('#N12', "gls_livraison_etat = 'retour'"); await q(P, "update public.gls_benefice_evenements set jour = '2020-01-02' where cmd_id = '#N12' and nature = 'retour'");
+  const Jr = await jourDe('2020-01-02');
+  test('coût relu : après une relecture ultérieure, toujours PARTIEL et marqué ; retrait de cette livraison PARTIEL et marqué',
+    Number((await ev('#N12'))[0].benefice) === 77 && J.benefice_partiel === true && ligneDe(J, '#N12').valeurs_regularisation === true && (await relu('#N12')) === 1
+    && Jr.benefice_partiel === true && Jr.gls_valeurs_regularisation === 1 && ligneDe(Jr, '#N12', 'retour').valeurs_regularisation === true,
+    { p: J.benefice_partiel, l: ligneDe(J, '#N12'), pr: Jr.benefice_partiel, lr: ligneDe(Jr, '#N12', 'retour') });
+  // 2. coût figé vide, livraison inscrite « incomplète », revient saisi ENSUITE puis « Régulariser » : complétée au prix actuel → marquée
+  await cmd('#N13', [{ produitId: 'pz5', qte: 1 }], 120); await confirmerDepot('#N13'); await livreGls('#N13');
+  await q(P, "update public.gls_benefice_evenements set jour = '2020-02-01' where cmd_id = '#N13'");
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pz5', 5, 'CUMP')");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', ['2020-02-01']); await rpc('admin', 'public.liv_gls_regulariser($1)', ['2020-02-01']);
+  J = await jourDe('2020-02-01');
+  test('coût figé vide complété par « Régulariser » au prix actuel (100 × 0,95 − 5 − 12 = 78) : jour PARTIEL, ligne marquée, marque durable',
+    Number((await ev('#N13'))[0].benefice) === 78 && J.benefice_partiel === true && J.gls_valeurs_regularisation === 1 && ligneDe(J, '#N13').valeurs_regularisation === true && (await relu('#N13')) === 1,
+    { p: J.benefice_partiel, l: ligneDe(J, '#N13'), m: await relu('#N13') });
+  test('livraison inscrite sous la 045 (N1) puis complétée au prix actuel sous la 046 : ligne marquée aussi',
+    ligneDe(await jour(), '#N1').valeurs_regularisation === true && (await relu('#N1')) === 1, ligneDe(await jour(), '#N1'));
+  test('coût figé CONNU (#N10) ou coût connu sans figé (#P13) : jamais marqués « relu »', (await relu('#N10')) === 0 && (await relu('#P13')) === 0);
+  // 3. (avis Codex sur 82ea965, 2) commande « #TEST… » marquée : comptée ET dite sur SA ligne (hors bilan : montant non compté)
+  await cmd('#TEST-T30', [{ produitId: 'pa', qte: 1 }], 120);
+  await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'#TEST-T30\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
+  await livreGls('#TEST-T30');
+  await contexte(P); await db.exec(srcIns); await db.exec('reset role');
+  await voir('#TEST-T30');
+  await q(P, "update public.gls_benefice_evenements set jour = '2020-03-01' where cmd_id = '#TEST-T30'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', ['2020-03-01']);
+  J = await jourDe('2020-03-01');
+  const lT = ligneDe(J, '#TEST-T30');
+  test('secours régularisé d\'une commande « #TEST… » : compté ET mention sur SA ligne (valeurs de régularisation, cycle incertain), montant hors bilan',
+    J.benefice_partiel === true && J.gls_valeurs_regularisation === 1 && J.gls_cycles_incertains === 1 && lT.valeurs_regularisation === true && lT.cycle_incertain === true
+    && lT.benefice == null && Number(J.benefice) === 0 && J.commandes_comptees === 0,
+    { p: J.benefice_partiel, n: J.gls_valeurs_regularisation, lT, b: J.benefice });
+  B = await jourDe('2005-01-01');
+  test('« #TEST… » du jour déjà marqué (#TEST-T7) : sa ligne porte la mention', ligneDe(B, '#TEST-T7').valeurs_regularisation === true, ligneDe(B, '#TEST-T7'));
+
   console.log('\nC. RETOUR ARRIÈRE : fichier supabase/retours/046_gls_court_retour.sql exécuté TEL QUEL, puis réapplication');
   const lf = (t) => t.split('\r').join('');
   const m45 = lf(lireMigration('045_encaissements_gls.sql'));

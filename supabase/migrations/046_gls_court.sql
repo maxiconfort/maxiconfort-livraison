@@ -8,7 +8,9 @@
 --    fige un coût VIDE (pieces_couts, source « inconnu »). La 045 relisait ce vide pour toujours : « Régulariser » ne complétait
 --    jamais cette livraison, exclue du bénéfice sans fin. Désormais un coût figé SIMPLEMENT INCONNU est relu à sa source actuelle
 --    (interne.l041_cout_piece : achat payé, tampon, camion, prix de revient) ; un coût connu, un achat corrigé ou annulé ne
---    changent pas. Le bénéfice de nos livreurs (interne.l041_marge) n'est pas touché.
+--    changent pas. Le bénéfice de nos livreurs (interne.l041_marge) n'est pas touché. Ce prix actuel n'est pas celui connu à la
+--    livraison : la livraison qui le compte porte une marque DURABLE (colonne cout_relu, posée par la base, jamais levée) et ses
+--    jours restent PARTIELS, ligne marquée valeurs_regularisation, comme une livraison de secours (2 e).
 -- 2. PANNES DU SUIVI GLS (aucun mécanisme de reprise nouveau) : jamais une alerte fermée ni un chiffre faux présenté comme sûr.
 --    a. « Reprendre » (public.liv_gls_reprendre) : livraison DÉJÀ inscrite (secours, ou panne d'un retour, d'une relivraison) :
 --       rien n'est écrit, l'alerte reste ouverte, réponse « cycle_a_verifier » (l'administrateur vérifie, corrige, puis marque
@@ -40,7 +42,8 @@
 --       avec les valeurs ACTUELLES, qui ne sont pas celles de la livraison : ses jours (livraison et retrait) restent PARTIELS
 --       et la ligne porte valeurs_regularisation = vrai (gls_valeurs_regularisation = nombre de commandes concernées). Même
 --       marquage pour une livraison inscrite par « Reprendre » (valeurs du jour de la reprise), alerte vue ou non. Aucune
---       exception par préfixe d'identifiant (« #TEST… » compris).
+--       exception par préfixe d'identifiant (« #TEST… » compris) : une commande « #TEST… » marquée (régularisation ou cycle
+--       incertain) est comptée ET a sa ligne, ajoutée hors bilan (hors_bilan = vrai, montant non compté) avec sa mention.
 --    f. CYCLE INCERTAIN (durable, alerte vue ou non) : une commande qui a, à n'importe quel moment, une livraison de secours ou
 --       reprise, ou un retrait sans livraison inscrite après une panne (journal gls_suivi_retrait_incertain), garde PARTIELS tous
 --       ses jours : événements, pannes journalisées, retraits incertains (gls_cycles_incertains, ligne cycle_incertain = vrai).
@@ -51,13 +54,10 @@
 
 begin;
 
-do $$
-begin
+do $$ begin
   if to_regprocedure('interne.l045_cout_piece(bigint)') is null or to_regprocedure('public.liv_gls_reprendre(text)') is null
      or (to_regprocedure('public.liv_benefice_jour(text)') is null and to_regprocedure('interne.l045_benefice_jour(text)') is null) then
-    raise exception 'Contrôle 046 : migration 045 absente — l''appliquer d''abord. Migration annulée.';
-  end if;
-end $$;
+    raise exception 'Contrôle 046 : migration 045 absente — l''appliquer d''abord. Migration annulée.'; end if; end $$;
 
 -- 0. NOMBRE DE COLIS : la règle 045 (1 par article, 2 par ensemble) ; un lit coffre (fiche de catégorie « Lit coffre », seule
 --    ou composant d'un ensemble) compte UN colis de plus : coffre seul = 2, coffre + matelas = 3.
@@ -109,7 +109,7 @@ revoke all on function interne.l045_cout_piece(bigint) from public, anon, authen
 
 -- 2 e. livraison notée en SECOURS ou inscrite par « Reprendre » (valeurs du jour de la reprise, pas de la livraison) : marquage
 --      durable ; celles écrites avant la 046 sont repérées (vente vide, complément ou reprise retrouvés au journal)
-alter table public.gls_benefice_evenements add column if not exists secours boolean not null default false;
+alter table public.gls_benefice_evenements add column if not exists secours boolean not null default false, add column if not exists cout_relu boolean not null default false;
 update public.gls_benefice_evenements e set secours = true
  where e.nature = 'livre' and not e.secours
    and (e.vente_ttc is null or exists (select 1 from public.drop_journal j where j.details ->> 'evenement' = e.id::text
@@ -118,11 +118,16 @@ update public.gls_benefice_evenements e set secours = true
 -- 046) est marquée « secours ». Ce déclencheur RESTE après le retour arrière : un secours créé sous la 045 puis régularisé avant
 -- la réapplication garde sa marque, même si le journal de la régularisation est introuvable. Une vente inconnue au calcul est
 -- marquée aussi (incertaine : jour PARTIEL, jamais un faux « complet »).
+-- (avis Codex sur 82ea965, 1) même déclencheur, à l'écriture ET à la régularisation : une pièce au coût figé VIDE (041, source
+-- « inconnu ») comptée au prix ACTUEL (1.) n'a pas le coût connu à la livraison → marque DURABLE cout_relu (jamais levée) : ses
+-- jours restent PARTIELS et la ligne porte valeurs_regularisation, comme un secours (2 e), même après une relecture ultérieure
 create or replace function interne.l046_secours_marque() returns trigger language plpgsql as $$
-begin if new.nature = 'livre' and new.vente_ttc is null then new.secours := true; end if; return new; end $$;
+begin if tg_op = 'INSERT' and new.nature = 'livre' and new.vente_ttc is null then new.secours := true; end if;
+  new.cout_relu := new.cout_relu or exists (select 1 from jsonb_array_elements(coalesce(new.couts_pieces, '[]')) x join public.commande_pieces q on q.id = (x ->> 'piece_id')::bigint
+    join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle where x ->> 'cout' is not null and pc.cout_ht is null and pc.source = 'inconnu'); return new; end $$;
 revoke all on function interne.l046_secours_marque() from public, anon, authenticated;
 drop trigger if exists gls_secours_marque on public.gls_benefice_evenements;
-create trigger gls_secours_marque before insert on public.gls_benefice_evenements for each row execute function interne.l046_secours_marque();
+create trigger gls_secours_marque before insert or update on public.gls_benefice_evenements for each row execute function interne.l046_secours_marque();
 
 -- 2 a. REPRISE : n'écrit que ce que la 045 savait écrire, et ne ferme l'alerte que sur une certitude ; la livraison inscrite est
 --      marquée « secours » (valeurs actuelles) : ses jours restent PARTIELS même une fois l'alerte vue
@@ -280,17 +285,12 @@ end $$;
 revoke all on function interne.l045_gls_suivi() from public, anon, authenticated;
 
 -- 2 c. bénéfice du jour : celui de la 045 (déplacé, inchangé), signalé PARTIEL tant qu'une alerte du suivi GLS est ouverte
-do $$
-begin
-  if to_regprocedure('interne.l045_benefice_jour(text)') is null then
-    alter function public.liv_benefice_jour(text) rename to l045_benefice_jour;
-    alter function public.l045_benefice_jour(text) set schema interne;
-  end if;
-end $$;
+do $$ begin if to_regprocedure('interne.l045_benefice_jour(text)') is null then
+    alter function public.liv_benefice_jour(text) rename to l045_benefice_jour; alter function public.l045_benefice_jour(text) set schema interne; end if; end $$;
 revoke all on function interne.l045_benefice_jour(text) from public, anon, authenticated;
 create or replace function public.liv_benefice_jour(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[]; v_regid bigint[]; v_ids bigint[];
+declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[]; v_regid bigint[]; v_ids bigint[]; v_test jsonb;
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
   select count(*) into n from public.drop_alertes where type = 'a_regulariser' and cle like 'gls_suivi:%' and vue_at is null;
@@ -309,13 +309,11 @@ begin
   -- livraison de SECOURS ou reprise (et ses retraits) : valeurs de régularisation, pas celles de la livraison → jour PARTIEL, ligne
   -- marquée ; AUCUNE exception par préfixe d'identifiant
   -- (revue Codex sur 509a01f) marque portée par l'ÉVÉNEMENT (le secours et SES retraits), jamais par une livraison ordinaire
-  -- ultérieure de la même commande ; v_ids = événements du jour dans l'ordre des lignes de la 045 (même filtre, même tri)
+  -- ultérieure de la même commande ; (avis Codex sur 82ea965, 1) même marque pour un coût figé vide relu au prix actuel (cout_relu)
   select array_agg(distinct e.cmd_id), array_agg(e.id) into v_reg, v_regid from public.gls_benefice_evenements e
-   where e.jour = p_date::date
-     and (e.secours or (e.nature = 'retour' and (select l.secours from public.gls_benefice_evenements l
-                          where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id < e.id order by l.id desc limit 1)));
+   where e.jour = p_date::date and (select l.secours or l.cout_relu from public.gls_benefice_evenements l   -- la livraison elle-même, ou celle que le retrait retire
+                                     where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id <= e.id order by l.id desc limit 1);
   v_reg := coalesce(v_reg, '{}'); v_regid := coalesce(v_regid, '{}');
-  select coalesce(array_agg(e.id order by e.id), '{}') into v_ids from public.gls_benefice_evenements e where e.jour = p_date::date and e.cmd_id not like '#TEST%';
   -- CYCLE INCERTAIN (avis Codex sur da9317e), durable, alerte vue ou non : commande ayant une livraison de secours ou reprise, ou un
   -- retrait sans livraison inscrite, à N'IMPORTE QUEL moment de son cycle : chacun de ses jours (événement, panne journalisée,
   -- retrait incertain) reste PARTIEL ; une relivraison de secours ne masque donc pas une livraison et un retour perdus avant elle
@@ -330,11 +328,17 @@ begin
       or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and k.details ->> 'transition' in ('retour', 'annule', 'litige')
                    and not exists (select 1 from public.gls_benefice_evenements t where t.cmd_id = k.cmd_id and t.nature = 'retour' and t.cree_at >= k.cree_at));
   v_cyc := coalesce(v_cyc, '{}');
+  -- (avis Codex sur 82ea965, 2) MÊME périmètre pour les marques et leur comptage : une commande « #TEST… » marquée (comptée, sans
+  -- exception de préfixe) est absente des lignes de la 045 → sa ligne est AJOUTÉE, hors bilan (montant « — », jamais compté) ;
+  -- v_ids = événements de ces lignes, dans le même ordre (lignes de la 045, même filtre et même tri, puis celles-ci)
+  select coalesce(array_agg(e.id order by e.cmd_id like '#TEST%', e.id), '{}'), coalesce(jsonb_agg(jsonb_build_object('cmd_id', e.cmd_id, 'gls', e.nature, 'vente_ht', e.vente_ht,
+           'cout_ht', e.cout_ht, 'cout_inconnu', e.cout_inconnu, 'benefice', null, 'etat', coalesce(e.etat, 'incomplet'), 'transporteur', 'GLS', 'hors_bilan', true) order by e.id) filter (where e.cmd_id like '#TEST%'), '[]')
+    into v_ids, v_test from public.gls_benefice_evenements e where e.jour = p_date::date and (e.cmd_id not like '#TEST%' or e.id = any (v_regid) or e.cmd_id = any (v_cyc));
   if cardinality(v_reg) + cardinality(v_cyc) > 0 then
     r := r || jsonb_build_object('gls', (select coalesce(jsonb_agg(x
              || case when v_ids[i::int] = any (v_regid) then jsonb_build_object('valeurs_regularisation', true) else '{}'::jsonb end
              || case when x ->> 'cmd_id' = any (v_cyc) then jsonb_build_object('cycle_incertain', true) else '{}'::jsonb end order by i), '[]'::jsonb)
-             from jsonb_array_elements(r -> 'gls') with ordinality g(x, i)));
+             from jsonb_array_elements((r -> 'gls') || v_test) with ordinality g(x, i)));
   end if;
   return (r || jsonb_build_object('gls_alertes_ouvertes', n, 'gls_pannes_sans_alerte', p, 'gls_valeurs_regularisation', cardinality(v_reg),
                                   'gls_cycles_incertains', cardinality(v_cyc),
@@ -356,8 +360,7 @@ select 'a_regulariser', 'gls_suivi:' || c.id, c.id, 'À vérifier : ' || c.id ||
    and (select e.nature from public.gls_benefice_evenements e where e.cmd_id = c.id order by e.id desc limit 1) is distinct from 'livre' on conflict (type, cle) do nothing;
 
 -- Auto-contrôle (rien n'est écrit)
-do $$
-begin
+do $$ begin
   if position('046' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_cout_piece')) = 0 then
     raise exception 'Auto-contrôle 046 : coût figé vide non relu. Migration annulée.'; end if;
@@ -373,7 +376,6 @@ begin
        where n.nspname = 'public' and p.proname = 'liv_benefice_jour')) = 0
      or position('gls_suivi_retrait_incertain' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0 then
-    raise exception 'Auto-contrôle 046 : triple panne ou valeurs de régularisation non branchées. Migration annulée.'; end if;
-end $$;
+    raise exception 'Auto-contrôle 046 : triple panne ou valeurs de régularisation non branchées. Migration annulée.'; end if; end $$;
 
 commit;
