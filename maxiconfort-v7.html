@@ -14464,6 +14464,9 @@ function autoPlanifierTournee(cmd, ancienneDate) {
     // avis chatgpt-review PR 50 sur 0fff9f0 puis 21336a3 : on ne déplace le SAV QUE si sa date a RÉELLEMENT changé (ancienne date reçue de l'appelant
     // comparée à la nouvelle) ; un SAV placé à la main dans une tournée d'une autre date n'est donc pas déplacé par une modification sans rapport.
     // Un arrêt déjà livré (gardé par la synchro) ne compte pas.
+    // avis chatgpt-review PR 50 sur 03b8428 : UNE seule version de la commande (l'objet COURANT de la liste, que le temps réel a pu remplacer)
+    // pour comparer les dates ET pour la synchro
+    if (cmd && typeof commandes !== 'undefined' && Array.isArray(commandes)) cmd = commandes.find(function(c){ return c && c.id === cmd.id; }) || cmd;
     var dateAvant = null;
     if (cmd && String(cmd.id || '').indexOf('#SAV') === 0 && typeof tournees !== 'undefined') {
       tournees.some(function(t){ return t && Array.isArray(t.stops) && t.stops.some(function(s){ if (s && s.cmdId === cmd.id && s.statut !== 'livré') { dateAvant = t.date; return true; } return false; }); });

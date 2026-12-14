@@ -117,11 +117,28 @@ console.log("Avis Codex PR 50 sur 21336a3 : SAV place A LA MAIN dans une tournee
 { const t16 = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [{ num: 1, cmdId: '#SAV1234567', statut: 'en-attente' }], statut: 'préparée' }, t18 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
   const c = sav({ date: '2026-12-18' }); const b = bac([t16, t18], [c]); // date du SAV = 18 mais place a la main dans la tournee du 16
   c.instr = 'autre consigne'; vm.runInContext('autoPlanifierTournee', b)(c, '2026-12-18'); // date INCHANGEE (18 -> 18)
-  test("date inchangee : le SAV place a la main n est pas deplace", t18.stops.length === 0, { t16: t16.stops.length, t18: t18.stops.length, toutes: b.tournees.map((x) => x.id) });
+  test("date inchangee, tournee d une autre date (retire par la synchro existante, comme avant) : jamais replace dans la tournee du 18", t18.stops.length === 0, { t16: t16.stops.length, t18: t18.stops.length, toutes: b.tournees.map((x) => x.id) });
   const t16b = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t18b = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
   const c2 = sav({ date: '2026-12-16' }); const b2 = bac([t16b, t18b], [c2]); vm.runInContext('savRangerTournee', b2)(c2);
   c2.date = '2026-12-18'; vm.runInContext('autoPlanifierTournee', b2)(c2, '2026-12-16');
   test("date VRAIMENT changee (16 -> 18) : le SAV suit", t16b.stops.length === 0 && t18b.stops.length === 1); }
+
+console.log("Avis Codex PR 50 sur 03b8428 : arret conserve, et remplacement de la commande pendant une modification");
+{ const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
+  const c = sav({ date: '2026-12-16' }); const b = bac([t, t2], [c]); vm.runInContext('savRangerTournee', b)(c);
+  c.instr = 'autre consigne'; vm.runInContext('autoPlanifierTournee', b)(c, '2026-12-16');
+  test("date inchangee, meme tournee : l arret RESTE dans la tournee initiale (1 seul, pas de doublon)", t.stops.length === 1 && t2.stops.length === 0 && b.tournees.length === 2, { t: t.stops.length, t2: t2.stops.length });
+  // objet remplace par le temps reel : l objet passe est perime (date 18) mais l objet courant n a PAS change de date (16)
+  const tA = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, tB = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
+  const courant = sav({ date: '2026-12-16' }); const bA = bac([tA, tB], [courant]); vm.runInContext('savRangerTournee', bA)(courant);
+  const perime = sav({ date: '2026-12-18' }); vm.runInContext('autoPlanifierTournee', bA)(perime, '2026-12-16');
+  test("objet passe perime (18) mais courant inchange (16) : pas de deplacement", tA.stops.length === 1 && tB.stops.length === 0, { tA: tA.stops.length, tB: tB.stops.length });
+  // l inverse : objet passe a l ancienne date, mais l objet courant a deja la NOUVELLE date
+  const tC = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, tD = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
+  const c0 = sav({ date: '2026-12-16' }); const bB = bac([tC, tD], [c0]); vm.runInContext('savRangerTournee', bB)(c0);
+  bB.commandes[0] = Object.assign({}, c0, { date: '2026-12-18' }); // le temps reel remplace l objet, date 18
+  vm.runInContext('autoPlanifierTournee', bB)(c0, '2026-12-16'); // l appelant tient encore l ancien objet (date 16)
+  test("objet passe ancien (16) mais courant a la nouvelle date (18) : le SAV suit sa date courante", tC.stops.length === 0 && tD.stops.length === 1, { tC: tC.stops.length, tD: tD.stops.length }); }
 
 console.log("savCreer EXECUTE avec reponses simulees de la base");
 function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
