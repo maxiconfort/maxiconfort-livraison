@@ -14491,16 +14491,17 @@ function cmdEligibleTournee(cmd) {
 function savRangerTournee(cmd) {
   try {
     if (!cmd || String(cmd.id || '').indexOf('#SAV') !== 0) return null;
+    // avis chatgpt-review PR 50 sur 93b9720 (point 1) : UNE seule version de la commande pour tout (date, statut, drapeau, synchro) :
+    // l'objet COURANT de la liste (le temps réel a pu remplacer celui qu'on nous a passé, avec une autre date)
+    cmd = (typeof commandes !== 'undefined' && Array.isArray(commandes) && commandes.find(function(c){ return c && c.id === cmd.id; })) || cmd;
     if (!cmd.date || cmd.date.length < 10) return null;
     if (cmd.statut === 'livré' || cmd.statut === 'annulé') return null;
     if (typeof tournees === 'undefined' || !Array.isArray(tournees)) return null;
     // avis chatgpt-review PR 50 sur 7edc9c1 (point 2) : on ne déclare « rangé » que si la tournée porte bien la date du SAV
     var chercher = function(){ var t = tournees.find(function(x){ return x && x.date === cmd.date && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id; }); }); return t ? t.id : null; };
     if (chercher()) return chercher();
-    // revue native Codex PR 50 (P2) : la synchro en temps réel peut avoir remplacé l'objet de la liste ; le drapeau se pose sur l'objet COURANT (cherché par identifiant)
-    var courant = (typeof commandes !== 'undefined' && Array.isArray(commandes) && commandes.find(function(c){ return c && c.id === cmd.id; })) || cmd;
-    courant._tourneeAuto = true;
-    try { reconcilierTournees(); } finally { delete courant._tourneeAuto; delete cmd._tourneeAuto; }
+    cmd._tourneeAuto = true;
+    try { reconcilierTournees(); } finally { delete cmd._tourneeAuto; }
     return chercher();
   } catch(e) { console.warn('savRangerTournee:', e.message); return null; }
 }
