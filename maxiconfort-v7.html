@@ -884,6 +884,8 @@ html .nav-plus .ni{font-size:14.5px}
 
   <!-- ─── PAGE TABLEAU DE BORD (v7.5.137 : CA par période, comparaison, ventes, encaissé, livraisons, stock, marge, top zones) ─── -->
   <div class="page on" id="p-dashboard">
+    <!-- 14/12/2026 : alertes du suivi des reports (sans date, relance 24 h, date passée) — admin et collaboratrices (bloc RPT) -->
+    <div id="dash-reports" style="display:none;margin-bottom:18px"></div>
     <!-- v7.5.8 : Alerte colis GLS en attente de validation -->
     <div id="dash-gls-retard" style="display:none;margin-bottom:18px"></div>
     <div class="tdb-tete">
@@ -8534,6 +8536,8 @@ async function sbLoadAll() {
         };
       });
       try { commandes = cmdFusionnerChargees(commandes, _cmdsAvant); } catch(e) {}
+      // 14/12/2026 : traces des reports (requête légère à part, au plus toutes les 5 min ; colonne absente = rien ne casse)
+      if (typeof rptCharger === 'function') { try { rptCharger(false); } catch(e) {} }
     }
 
     // v7.5.157 (revue Codex PR 27 sur 25550c3) : événements reçus pendant le chargement REJOUÉS sur l'instantané (par identifiant et
@@ -8811,6 +8815,7 @@ function cmdDepuisTempsReel(r) {
   };
 }
 function cmdAppliquerTempsReel(r) {
+  if (typeof rptDepuisLigne === 'function') { try { rptDepuisLigne(r); } catch(e) {} } // 14/12/2026 : trace des reports (colonne 048) reçue en direct
   var idx = commandes.findIndex(function(c){ return c.id === r.id; });
   var mapped = cmdDepuisTempsReel(r);
   if (idx > -1) {
@@ -10446,7 +10451,7 @@ function renderCanauxVente() {
   }).join('') : '<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--t3)">Aucune donnée sur cette période</td></tr>';
 }
 
-function renderDash() { try { tdbRendre(); renderDashGLSRetard(); } catch(e) { console.warn('renderDash:',e.message); } try { tdbRecentes(); tdbCanaux(); } catch(e) { console.warn('tdbRecentes:', e.message); } }
+function renderDash() { try { tdbRendre(); renderDashGLSRetard(); } catch(e) { console.warn('renderDash:',e.message); } try { if (typeof renderDashReports === 'function') renderDashReports(); } catch(e) { console.warn('renderDashReports:', e.message); } try { tdbRecentes(); tdbCanaux(); } catch(e) { console.warn('tdbRecentes:', e.message); } }
 // v7.5.8 : Detection des colis GLS expediés mais pas marqués livré (date_livraison passée +3j)
 function getGLSEnRetard() {
   if (!Array.isArray(commandes)) return [];
@@ -10521,6 +10526,332 @@ async function marquerLivreGLS(cmdId) {
   renderDash(); renderCmds(); renderTournees();
   if (document.getElementById('p-finance')?.classList.contains('on')) finRender();
 }
+
+// ── RPT-DEBUT — SUIVI DES REPORTS (demande de Borhen du 14/12/2026) ──
+// « Une livraison prévue le 12 reportée au 14 apparaît sur la tournée du 12 comme reportée au 14, et le 14 on sait que c'est un
+// client venant du 12. Soit le livreur met la date ; s'il ne la met pas, l'admin ou un collaborateur la met. Le report ne doit
+// pas se perdre : toujours des alertes. »
+//  - TRACE durable sur la commande : colonne commandes.reports (migration 048, NON appliquée à ce jour), en AJOUT SEUL par la
+//    fonction public.ajouter_report (une entrée déjà présente — même identifiant — n'est jamais doublée : file hors ligne rejouable).
+//    Entrée : { id, type: 'report' | 'absent' | 'date', de: date d'origine / ancienne date, vers: nouvelle date ou null (= à fixer),
+//    par: { role, nom }, quand: heure ISO, tournee: identifiant de la tournée d'origine ou null }.
+//    La trace n'est JAMAIS envoyée par l'enregistrement ordinaire de la commande (sbSaveCommande inchangé) ni lue par le
+//    chargement principal (CMD_SELECT_COLS inchangé) : sans la migration, rien ne casse.
+//  - Sans la migration (fonction absente) ou hors ligne : les entrées restent sur l'appareil (mx_reports_attente), affichées, et
+//    repartent au chargement suivant ; les alertes se calculent aussi SANS trace (commande « reporté » / « absent » dont la date
+//    n'est pas dans le futur).
+//  - Écrans : arrêt de la tournée d'origine (« Reporté au 14/12 » / « date à fixer » en rouge), arrêt de la tournée de la nouvelle
+//    date (« Reporté du 12/12 », « 2e report »), clients partis d'une tournée (ligne « reporté au … »), fiche commande (« Suivi des
+//    reports »), tableau de bord (alertes, admin ET collaboratrices). ÉCRAN SEULEMENT : aucun SMS, mail ni Telegram.
+//  - La date réellement retenue est celle de la commande (date_livraison). La date donnée par le livreur reste une PROPOSITION du
+//    client (comportement v7.5.129 inchangé : la date de livraison n'est pas changée par le livreur) : le bureau la fixe (« Fixer la
+//    date » ouvre la modification de la commande : SMS de tournée réinitialisés et tournée de la nouvelle date, comme avant).
+// Fonctions pures (sans accès à la page) testées par outils/test-reports.js ; fonctions de page = rpt… sans suffixe, protégées.
+var RPT_TYPES = ['report', 'absent', 'date'];
+var RPT_ATTENTE_CLE = 'mx_reports_attente';
+var RPT_RELANCE_MS = 24 * 3600 * 1000;      // (b) relance plus forte après 24 h sans date
+var RPT_CHARGE_MIN_MS = 5 * 60 * 1000;      // lecture des traces au plus toutes les 5 min (hors demande explicite)
+var RPT_LISTE_MAX = 20;                     // lignes affichées par section d'alerte
+var RPT_TRACES = {};                        // identifiant de commande -> entrées lues dans la base
+var RPT_COLONNE = null;                     // null = inconnu ; true = migration 048 en place ; false = absente
+var _rptEnvoi = null, _rptChargeA = 0;
+
+function rptDateOk(d) { return typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d); }
+function rptJour(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function rptCourt(d) { return rptDateOk(d) ? d.slice(8, 10) + '/' + d.slice(5, 7) : '?'; }
+function rptEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function(ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]; }); }
+function rptJs(s) { return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[<>"&]/g, ''); } // identifiant dans onclick='…'
+function rptHeure(iso) { var d = new Date(iso || ''); if (isNaN(d.getTime())) return ''; return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear() + ' ' + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0'); }
+// Entrée de forme valide, sinon null (une ancienne donnée ou une valeur inattendue n'est jamais une erreur)
+function rptEntreeValide(e) {
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+  if (typeof e.id !== 'string' || !e.id || e.id.length > 160) return null;
+  if (RPT_TYPES.indexOf(e.type) < 0) return null;
+  return e;
+}
+// Liste propre : une entrée par identifiant (la première gardée), triée par heure
+function rptNettoyer(liste) {
+  var vus = {}, r = [];
+  (Array.isArray(liste) ? liste : []).forEach(function(e) { if (rptEntreeValide(e) && !vus[e.id]) { vus[e.id] = true; r.push(e); } });
+  r.sort(function(a, b) { return String(a.quand || '').localeCompare(String(b.quand || '')); });
+  return r;
+}
+// Base d'abord (ses entrées portent le rôle vérifié par la base), puis celles de l'appareil pas encore envoyées
+function rptFusion(base, appareil) { return rptNettoyer([].concat(Array.isArray(base) ? base : [], Array.isArray(appareil) ? appareil : [])); }
+function rptCreer(type, de, vers, par, quand, tournee, id) {
+  var q = quand || new Date().toISOString();
+  var d = rptDateOk(de) ? de : null, v = rptDateOk(vers) ? vers : null;
+  return { id: id || [type, tournee || '', d || '', v || '', q].join('|'), type: type, de: d, vers: v,
+    par: { role: (par && par.role) || '', nom: (par && par.nom) || '' }, quand: q, tournee: tournee || null };
+}
+// Report du livreur : même arrêt, même résultat, même date = même identifiant (double clic, revalidation : rien en double)
+function rptIdLivreur(cmdId, tid, type, de, vers) { return ['lv', cmdId || '', tid || '', type || '', de || '', vers || ''].join('|'); }
+function rptEstReport(e) { return !!e && (e.type === 'report' || e.type === 'absent'); }
+// Nombre de reports : un par tournée (ou date) d'origine ; une date corrigée sur le même arrêt ne compte pas deux fois
+function rptNbReports(traces) { var k = {}; rptNettoyer(traces).forEach(function(e) { if (rptEstReport(e)) k[(e.tournee || '') + '|' + (e.de || '')] = true; }); return Object.keys(k).length; }
+function rptDernierReport(traces) { var r = null; rptNettoyer(traces).forEach(function(e) { if (rptEstReport(e)) r = e; }); return r; }
+// État de suivi d'une commande. niveau : null | 'a_fixer' (a) | 'a_fixer_24h' (b) | 'date_passee' (c).
+// Date FIXÉE = date de livraison de la commande postérieure à la date d'origine du dernier report, ou posée par un changement de
+// date consigné après ce report. Livrée ou annulée : plus aucune alerte.
+function rptEtat(c, traces, aujourdhui, maintenantMs) {
+  if (!c) return null;
+  var tr = rptNettoyer(traces), R = rptDernierReport(tr);
+  var e = { nb: rptNbReports(tr), dernier: R, origine: R ? R.de : null, proposee: null, dateRetenue: null, niveau: null, depuis: R ? (R.quand || null) : null, sansTrace: !R };
+  var fini = c.statut === 'livré' || c.statut === 'annulé';
+  var dateOk = rptDateOk(c.date);
+  if (R) {
+    var fixee = dateOk && ((!R.de || c.date > R.de) || tr.some(function(x) { return x.type === 'date' && String(x.quand || '') > String(R.quand || '') && x.vers === c.date; }));
+    if (fixee) e.dateRetenue = c.date; else e.proposee = R.vers || null;
+    if (fini) return e;
+    if (!fixee) { var ms = Date.parse(R.quand || ''); e.niveau = (!isNaN(ms) && maintenantMs - ms >= RPT_RELANCE_MS) ? 'a_fixer_24h' : 'a_fixer'; }
+    else if (c.date < aujourdhui) e.niveau = 'date_passee';
+    return e;
+  }
+  // ANCIENNE commande ou report fait ailleurs sans trace (JARVIS, ancienne version, migration absente) : d'après le statut
+  if (fini || !(c.statut === 'reporté' || c.statut === 'absent')) return e;
+  e.origine = dateOk ? c.date : null;
+  if (dateOk && c.date > aujourdhui) { e.dateRetenue = c.date; return e; }
+  var ms2 = Date.parse(c.updatedAt || '');
+  e.depuis = isNaN(ms2) ? null : c.updatedAt;
+  e.niveau = (!isNaN(ms2) && maintenantMs - ms2 >= RPT_RELANCE_MS) ? 'a_fixer_24h' : 'a_fixer';
+  return e;
+}
+// Alertes du tableau de bord : { relance (b), aFixer (a), datePassee (c) } — lignes #TEST exclues, plus anciennes d'abord
+function rptAlertes(cmds, tracesDe, aujourdhui, maintenantMs) {
+  var r = { relance: [], aFixer: [], datePassee: [] };
+  (Array.isArray(cmds) ? cmds : []).forEach(function(c) {
+    if (!c || !c.id || /^#TEST/i.test(String(c.id))) return;
+    var e = rptEtat(c, tracesDe(c.id), aujourdhui, maintenantMs);
+    if (!e || !e.niveau) return;
+    var x = { c: c, e: e };
+    if (e.niveau === 'a_fixer_24h') r.relance.push(x); else if (e.niveau === 'a_fixer') r.aFixer.push(x); else r.datePassee.push(x);
+  });
+  var cle = function(x) { return String(x.e.depuis || x.e.origine || x.c.date || ''); };
+  [r.relance, r.aFixer].forEach(function(l) { l.sort(function(a, b) { return cle(a).localeCompare(cle(b)); }); });
+  r.datePassee.sort(function(a, b) { return String(a.c.date || '').localeCompare(String(b.c.date || '')); });
+  return r;
+}
+function rptLigneAlerteHtml(x, bouton) {
+  var c = x.c, e = x.e;
+  var detail = e.niveau === 'date_passee'
+    ? 'reportée au ' + rptCourt(c.date) + ' (date passée), toujours ' + rptEsc(c.statut || 'non livrée')
+    : (e.origine ? 'prévue le ' + rptCourt(e.origine) : 'sans date de livraison') + (e.proposee ? ' · le client propose le ' + rptCourt(e.proposee) : '') + (e.nb > 1 ? ' · ' + e.nb + 'e report' : '')
+      + (e.depuis ? ' · signalée le ' + rptEsc(rptHeure(e.depuis)) : '') + (e.sansTrace ? ' · (statut « ' + rptEsc(c.statut) + ' », sans trace)' : '');
+  return '<div class="rpt-ligne" style="background:#fff;border:1px solid rgba(139,0,0,.2);border-radius:10px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+    '<div style="flex:1;min-width:180px;cursor:pointer" onclick="ouvrirCmd(\'' + rptJs(c.id) + '\')">' +
+      '<div style="font-size:13px;font-weight:800;color:#333">' + rptEsc(c.id) + ' · ' + rptEsc(c.client || '?') + '</div>' +
+      '<div style="font-size:11px;color:#666;margin-top:2px">' + detail + '</div>' +
+    '</div>' +
+    '<button onclick="rptFixerDate(\'' + rptJs(c.id) + '\')" style="background:#8B0000;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:800;cursor:pointer;font-family:var(--font);white-space:nowrap">' + bouton + '</button>' +
+  '</div>';
+}
+// Bandeau du tableau de bord (même présentation que l'alerte GLS) : (b) en tête, puis (a), puis (c). Aucun montant (collaboratrices).
+function rptAlertesHtml(al, qui) {
+  if (!al || !(al.relance.length || al.aFixer.length || al.datePassee.length)) return '';
+  var section = function(liste, titre, texte, fond, bord, couleur, bouton) {
+    if (!liste.length) return '';
+    var h = '<div style="background:' + fond + ';border:2px solid ' + bord + ';border-radius:14px;padding:14px;margin-bottom:10px">' +
+      '<div style="font-size:14px;font-weight:900;color:' + couleur + ';text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px">' + titre + '</div>' +
+      '<div style="font-size:12px;color:' + couleur + ';line-height:1.4;margin-bottom:10px">' + texte + '</div><div style="display:flex;flex-direction:column;gap:7px">';
+    liste.slice(0, RPT_LISTE_MAX).forEach(function(x) { h += rptLigneAlerteHtml(x, bouton); });
+    if (liste.length > RPT_LISTE_MAX) h += '<div style="font-size:12px;color:' + couleur + ';font-weight:700">… et ' + (liste.length - RPT_LISTE_MAX) + ' autre(s) : page Commandes, statut « reporté ».</div>';
+    return h + '</div></div>';
+  };
+  return section(al.relance, '⏰ Relance — ' + al.relance.length + ' report(s) sans date depuis plus de 24 h', 'Ces clients attendent une nouvelle date depuis plus d\'un jour : fixez-la maintenant.', '#FFD4D4', '#8B0000', '#8B0000', '📅 Fixer la date') +
+    section(al.aFixer, '🔴 ' + al.aFixer.length + ' commande(s) reportée(s) sans date', 'Reportées par le livreur ou le bureau, aucune nouvelle date n\'est encore fixée.', 'linear-gradient(135deg,#FFE4E1 0%,#FFD4D4 100%)', '#DC143C', '#8B0000', '📅 Fixer la date') +
+    section(al.datePassee, '📅 ' + al.datePassee.length + ' date de report passée sans livraison', 'La nouvelle date est passée et la commande n\'est ni livrée ni annulée.', '#FFF4E5', '#DD6B20', '#9C4221', '📅 Replanifier');
+}
+// Pastille d'un arrêt. t = tournée, s = arrêt, c = commande (ou null), traces de la commande.
+//  - arrêt reporté / absent (tournée d'origine) : « Reporté au 14/12 » (date retenue), date proposée « à fixer par le bureau »,
+//    ou « date à fixer » en rouge ;
+//  - autre arrêt dont la commande vient d'un report antérieur (tournée de la nouvelle date) : « Reporté du 12/12 » (+ « 2e report »).
+function rptPastilleArret(t, s, c, traces) {
+  if (!t || !s) return null;
+  var tr = rptNettoyer(traces);
+  if (s.statut === 'reporté' || s.statut === 'absent') {
+    var lib = s.statut === 'absent' ? '🔔 Client absent' : '📅 Reporté';
+    if (c && rptDateOk(c.date) && rptDateOk(t.date) && c.date > t.date) return { type: 'origine', classe: 'violet', texte: (s.statut === 'absent' ? lib + ' — reporté au ' : '📅 Reporté au ') + rptCourt(c.date) };
+    var R = rptDernierReport(tr), prop = s.reportAu || (R && R.de === t.date ? R.vers : null);
+    if (prop) return { type: 'origine', classe: 'orange', texte: lib + ' — le client propose le ' + rptCourt(prop) + ' : date à fixer par le bureau' };
+    return { type: 'origine', classe: 'rouge', texte: '⚠️ ' + (s.statut === 'absent' ? 'Client absent' : 'Reporté') + ' — date à fixer' };
+  }
+  if (!rptDateOk(t.date)) return null;
+  var D = null;
+  tr.forEach(function(e) { if (rptEstReport(e) && rptDateOk(e.de) && e.de < t.date && e.tournee !== t.id) D = e; });
+  if (!D) return null;
+  var nb = rptNbReports(tr);
+  return { type: 'destination', classe: 'violet', texte: '↪ Reporté du ' + rptCourt(D.de) + (nb >= 2 ? ' · ' + nb + 'e report' : '') };
+}
+function rptPastilleHtml(p) {
+  if (!p) return '';
+  var st = { rouge: 'background:#FED7D7;color:#9B2C2C;border:1.5px solid #E53E3E', orange: 'background:#FFF4E5;color:#9C4221;border:1.5px solid #DD6B20', violet: 'background:#EEEDFE;color:#3C3489;border:1.5px solid #7F77DD' }[p.classe] || '';
+  return '<div class="rpt-pastille rpt-' + rptEsc(p.classe) + '" style="' + st + ';border-radius:8px;padding:5px 9px;margin:6px 0;font-size:12px;font-weight:800;display:inline-block">' + rptEsc(p.texte) + '</div>';
+}
+// Clients PARTIS d'une tournée (date changée après le report : l'arrêt a quitté la tournée, réajouté à la nouvelle date) :
+// la tournée d'origine garde une ligne « reporté au … ». cmds = commandes qui ont une trace ; tracesDe(id) = leurs entrées.
+function rptFantomes(t, cmds, tracesDe) {
+  if (!t || !rptDateOk(t.date)) return [];
+  var dans = {}; (t.stops || []).forEach(function(s) { if (s && s.cmdId) dans[s.cmdId] = true; });
+  var r = [];
+  (Array.isArray(cmds) ? cmds : []).forEach(function(c) {
+    if (!c || !c.id || dans[c.id]) return;
+    var R = null;
+    rptNettoyer(tracesDe(c.id)).forEach(function(e) { if (rptEstReport(e) && (e.tournee ? e.tournee === t.id : e.de === t.date)) R = e; });
+    if (!R) return;
+    var vers = (rptDateOk(c.date) && c.date > t.date) ? c.date : null;
+    r.push({ cmdId: c.id, client: c.client || '', type: R.type, vers: vers, proposee: vers ? null : (R.vers || null), statut: c.statut || '' });
+  });
+  return r;
+}
+function rptFantomesHtml(liste) {
+  if (!liste || !liste.length) return '';
+  return '<div class="rpt-fantomes" style="margin-top:12px;border-top:2px dashed var(--brd2);padding-top:10px">' +
+    '<div style="font-size:12px;font-weight:800;color:var(--t2);margin-bottom:6px">↪ Clients reportés depuis cette tournée (' + liste.length + ')</div>' +
+    liste.map(function(f) {
+      var txt = f.statut === 'livré' ? 'reporté au ' + (f.vers ? rptCourt(f.vers) : '?') + ' — livré' : f.statut === 'annulé' ? 'reporté puis annulé'
+        : f.vers ? 'Reporté au ' + rptCourt(f.vers) : (f.proposee ? 'le client propose le ' + rptCourt(f.proposee) + ' — date à fixer' : 'date à fixer');
+      return '<div onclick="ouvrirCmd(\'' + rptJs(f.cmdId) + '\')" style="cursor:pointer;opacity:.85;background:var(--bg);border-radius:8px;padding:7px 10px;margin-bottom:5px;font-size:12px">' +
+        '<strong>' + rptEsc(f.client) + '</strong> · ' + rptEsc(f.cmdId) + ' — <span style="font-weight:800;color:' + (f.vers || f.statut === 'livré' ? 'var(--vd)' : 'var(--rd)') + '">' + (f.type === 'absent' ? '🔔 Absent, ' : '📅 ') + txt + '</span></div>';
+    }).join('') + '</div>';
+}
+function rptQui(par) { var p = par || {}; var r = { admin: 'admin', collab: 'collaboratrice', livreur: 'livreur' }[p.role] || (p.role || '?'); return r + (p.nom ? ' ' + p.nom : ''); }
+// Section « Suivi des reports » de la fiche commande (lecture : admin, collaboratrices). opts = { attente: {id: true}, colonneAbsente }
+function rptFicheHtml(c, traces, aujourdhui, maintenantMs, opts) {
+  if (!c) return '';
+  var o = opts || {}, tr = rptNettoyer(traces), e = rptEtat(c, tr, aujourdhui, maintenantMs);
+  if (!tr.length && !(e && e.niveau)) return '';
+  var etat = '';
+  if (e && (e.niveau === 'a_fixer' || e.niveau === 'a_fixer_24h')) etat = '<div style="color:#9B2C2C;font-weight:800;margin-bottom:6px">⚠️ Date à fixer' + (e.proposee ? ' (le client propose le ' + rptCourt(e.proposee) + ')' : '') + (e.niveau === 'a_fixer_24h' ? ' — depuis plus de 24 h' : '') +
+    ' <button onclick="rptFixerDate(\'' + rptJs(c.id) + '\')" class="btn btn-sm" style="margin-left:6px;background:#8B0000;color:#fff;border:none">📅 Fixer la date</button></div>';
+  else if (e && e.niveau === 'date_passee') etat = '<div style="color:#9C4221;font-weight:800;margin-bottom:6px">📅 Date de report (' + rptCourt(c.date) + ') passée sans livraison <button onclick="rptFixerDate(\'' + rptJs(c.id) + '\')" class="btn btn-sm" style="margin-left:6px">Replanifier</button></div>';
+  else if (e && e.dateRetenue) etat = '<div style="color:var(--vd);font-weight:800;margin-bottom:6px">📅 Reportée au ' + rptCourt(e.dateRetenue) + '</div>';
+  var lignes = tr.map(function(x) {
+    var quoi = x.type === 'date' ? '🗓️ Date de livraison changée : ' + (x.de ? rptCourt(x.de) : 'aucune') + ' → ' + (x.vers ? rptCourt(x.vers) : 'aucune')
+      : (x.type === 'absent' ? '🔔 Client absent' : '📅 Reporté') + (x.de ? ' (livraison du ' + rptCourt(x.de) + (x.tournee ? ', tournée ' + rptEsc(x.tournee) : '') + ')' : '') + ' → ' + (x.vers ? 'le client propose le ' + rptCourt(x.vers) : 'date à fixer');
+    return '<div style="padding:4px 0;border-bottom:1px solid var(--brd)">' + quoi + '<br><span style="color:var(--t3);font-size:11px">' + rptEsc(rptHeure(x.quand)) + ' · par ' + rptEsc(rptQui(x.par)) +
+      (o.attente && o.attente[x.id] ? ' · ⏳ en attente d\'envoi' : '') + '</span></div>';
+  }).join('');
+  var nb = e ? e.nb : 0;
+  return '<div class="psec">Suivi des reports' + (nb ? ' (' + nb + ' report' + (nb > 1 ? 's' : '') + ')' : '') + '</div>' +
+    '<div class="rpt-fiche" style="background:var(--bg);border-radius:var(--r);padding:10px 12px;margin-bottom:14px;font-size:12px;line-height:1.45">' + etat +
+    (lignes || '<div style="color:var(--t3)">Aucune trace enregistrée (report antérieur au suivi ou fait hors de l\'appli).</div>') +
+    (o.colonneAbsente ? '<div style="color:var(--t3);font-size:11px;margin-top:6px">Trace gardée sur cet appareil : la base n\'a pas encore la mise à jour du suivi des reports (migration 048).</div>' : '') +
+  '</div>';
+}
+
+// ─── Fonctions de page (accès à la mémoire de l'appareil, à la base, à l'écran) ───
+function rptAttente() { try { var v = JSON.parse(mxLire(RPT_ATTENTE_CLE) || '[]'); return Array.isArray(v) ? v.filter(function(x) { return x && x.cmd && rptEntreeValide(x.e); }) : []; } catch (e) { return []; } }
+function rptAttenteEcrire(l) { try { mxEcrire(RPT_ATTENTE_CLE, JSON.stringify(l)); } catch (e) {} }
+function rptTraces(cmdId) { return rptFusion(RPT_TRACES[cmdId], rptAttente().filter(function(x) { return x.cmd === cmdId; }).map(function(x) { return x.e; })); }
+function rptIdsAvecTraces() { var k = {}; Object.keys(RPT_TRACES).forEach(function(id) { if ((RPT_TRACES[id] || []).length) k[id] = true; }); rptAttente().forEach(function(x) { k[x.cmd] = true; }); return Object.keys(k); }
+function rptPar() { var r = (typeof role !== 'undefined' && role) ? role : ''; var n = (typeof livNom !== 'undefined' && livNom) ? livNom : ''; return { role: r, nom: n }; }
+// Ajoute une entrée (file de l'appareil, jamais en double) puis tente l'envoi
+function rptNoter(cmdId, e) {
+  if (!cmdId || !rptEntreeValide(e)) return;
+  var l = rptAttente();
+  var deja = l.some(function(x) { return x.cmd === cmdId && x.e.id === e.id; }) || (RPT_TRACES[cmdId] || []).some(function(x) { return x && x.id === e.id; });
+  if (!deja) { l.push({ cmd: cmdId, e: e }); rptAttenteEcrire(l); }
+  try { rptEnvoyer(); } catch (er) {}
+  try { if (typeof renderDash === 'function') renderDash(); } catch (er) {}
+}
+// Envoi de la file (un seul envoi à la fois). Fonction absente → gardée (pas de renvoi en boucle avant la prochaine lecture) ;
+// coupure → gardée ; refus définitif de la base → retirée ; réussite → trace de la base gardée en mémoire.
+function rptEnvoyer() {
+  if (_rptEnvoi) return _rptEnvoi;
+  if (RPT_COLONNE === false || !rptAttente().length) return Promise.resolve();
+  _rptEnvoi = (async function() {
+    try {
+      var l = rptAttente();
+      for (var i = 0; i < l.length; i++) {
+        var x = l[i], r, txt = '', j = null;
+        try {
+          r = await fetch(SUPABASE_URL + '/rest/v1/rpc/ajouter_report', { method: 'POST',
+            headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ p_cmd: x.cmd, p_entree: x.e }) });
+          try { txt = await r.text(); j = txt ? JSON.parse(txt) : null; } catch (e) { j = null; }
+        } catch (e) { return; } // coupure : tout reste dans la file
+        if (r.status === 404) { RPT_COLONNE = false; return; } // migration 048 non appliquée
+        if (!r.ok || !j) continue; // erreur passagère : gardée
+        var reste = rptAttente().filter(function(y) { return !(y.cmd === x.cmd && y.e.id === x.e.id); });
+        if (j.ok) { RPT_COLONNE = true; if (Array.isArray(j.reports)) RPT_TRACES[x.cmd] = rptNettoyer(j.reports); rptAttenteEcrire(reste); }
+        else { rptAttenteEcrire(reste); console.warn('[reports] refusé par la base :', x.cmd, j.erreur); }
+      }
+    } finally { _rptEnvoi = null; }
+  })();
+  return _rptEnvoi;
+}
+// Lecture des traces (requête légère : seulement les commandes qui en ont), puis envoi de la file
+async function rptCharger(force) {
+  var maint = Date.now();
+  if (!force && maint - _rptChargeA < RPT_CHARGE_MIN_MS) { if (RPT_COLONNE !== false && rptAttente().length) return rptEnvoyer(); return; }
+  _rptChargeA = maint;
+  try {
+    var r = await fetch(SUPABASE_URL + '/rest/v1/commandes?select=id,reports&reports=neq.%5B%5D', { headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } });
+    if (r.status === 400) { RPT_COLONNE = false; return; } // colonne absente : migration 048 non appliquée
+    if (!r.ok) return;
+    var rows = await r.json();
+    if (!Array.isArray(rows)) return;
+    var m = {};
+    rows.forEach(function(x) { if (x && x.id) m[x.id] = rptNettoyer(x.reports); });
+    RPT_TRACES = m; RPT_COLONNE = true;
+  } catch (e) { return; }
+  await rptEnvoyer();
+  try { if (typeof renderDash === 'function') renderDash(); } catch (e) {}
+}
+// Temps réel : une ligne qui porte la colonne met à jour la trace ; sans la colonne, rien n'est effacé
+function rptDepuisLigne(r) {
+  if (!r || !r.id || !Object.prototype.hasOwnProperty.call(r, 'reports')) return;
+  if (!Array.isArray(r.reports)) return;
+  RPT_TRACES[r.id] = rptNettoyer(r.reports); RPT_COLONNE = true;
+}
+// Raccordements : report du livreur (fenêtre « Livraison reportée » / « Client absent »)
+function rptApresReportLivreur(t, s, c, statut, date) {
+  if (!t || !s || !s.cmdId) return;
+  var type = statut === 'absent' ? 'absent' : 'report';
+  var de = rptDateOk(t.date) ? t.date : (c && rptDateOk(c.date) ? c.date : null), vers = rptDateOk(date) ? date : null;
+  rptNoter(s.cmdId, rptCreer(type, de, vers, rptPar(), null, t.id, rptIdLivreur(s.cmdId, t.id, type, de, vers)));
+}
+// Statut « reporté » posé au bureau (fiche commande), après l'enregistrement accepté
+function rptApresStatutBureau(c, ancien, st) {
+  if (!c || !c.id || st !== 'reporté' || ancien === 'reporté') return;
+  var tid = null;
+  try { (typeof tournees !== 'undefined' && Array.isArray(tournees) ? tournees : []).some(function(t) { if (t && t.date === c.date && Array.isArray(t.stops) && t.stops.some(function(s) { return s && s.cmdId === c.id; })) { tid = t.id; return true; } return false; }); } catch (e) {}
+  rptNoter(c.id, rptCreer('report', c.date, null, rptPar(), null, tid));
+}
+// Changement de la date de livraison (fiche, ajout à une tournée du Suivi) ; une première date posée n'est pas un changement
+function rptApresChangementDate(cmdId, ancienne, nouvelle) {
+  if (!cmdId || !rptDateOk(ancienne) || String(ancienne) === String(nouvelle || '')) return;
+  rptNoter(cmdId, rptCreer('date', ancienne, nouvelle, rptPar(), null, null));
+}
+// « Fixer la date » : la modification habituelle de la commande (même chemin : SMS de tournée, tournée de la nouvelle date, trace)
+function rptFixerDate(cmdId) {
+  if (typeof ouvrirEditionCommande !== 'function') return;
+  ouvrirEditionCommande(cmdId);
+  try { setTimeout(function() { var d = document.getElementById('f-date'); if (d && d.focus) d.focus(); }, 200); } catch (e) {}
+}
+// Écrans
+function rptArretHtml(t, s) {
+  try { var c = (s && s.cmdId && typeof commandes !== 'undefined') ? (commandes.find(function(x) { return x && x.id === s.cmdId; }) || null) : null;
+    return rptPastilleHtml(rptPastilleArret(t, s, c, s && s.cmdId ? rptTraces(s.cmdId) : [])); } catch (e) { return ''; }
+}
+function rptFantomesTourneeHtml(t) {
+  try { var ids = rptIdsAvecTraces(); var cmds = (typeof commandes !== 'undefined' ? commandes : []).filter(function(c) { return c && ids.indexOf(c.id) > -1; });
+    return rptFantomesHtml(rptFantomes(t, cmds, rptTraces)); } catch (e) { return ''; }
+}
+function rptFichePage(c) {
+  try { var att = {}; rptAttente().forEach(function(x) { if (c && x.cmd === c.id) att[x.e.id] = true; });
+    return rptFicheHtml(c, rptTraces(c.id), rptJour(), Date.now(), { attente: att, colonneAbsente: RPT_COLONNE === false && Object.keys(att).length > 0 }); } catch (e) { return ''; }
+}
+function renderDashReports() {
+  var box = document.getElementById('dash-reports');
+  if (!box) return;
+  if (typeof role === 'undefined' || (role !== 'admin' && role !== 'collab')) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  var h = '';
+  try { h = rptAlertesHtml(rptAlertes(typeof commandes !== 'undefined' ? commandes : [], rptTraces, rptJour(), Date.now()), role); } catch (e) { console.warn('renderDashReports:', e && e.message); }
+  box.innerHTML = h;
+  box.style.display = h ? 'block' : 'none';
+}
+// RPT-FIN
 
 // TDB-DEBUT — v7.5.137 (+ v7.5.138 : bloc Paiements retiré, carte Encaissé → page Encaissements ; + v7.5.139 : comparaisons à date égale jusqu’à aujourd’hui, lectures concurrentes, pagination complète, classements par nombre pour la collaboratrice) : TABLEAU DE BORD (lot « tableau de bord + menus allégés », 25/11/2026)
 // Chiffre d'affaires de la période (Jour / Semaine / Mois / Année) comparé à la période précédente « à date égale »,
@@ -12122,7 +12453,9 @@ async function suiviValiderAjoutTournee() {
     // commandes des AUTRES tournées (report : elles trainaient non livrées dans
     // la tournée du jour/passée). On préserve les stops déjà livrés (historique).
     var tourneesAMaj = [];
+    var _rptDates = []; // 14/12/2026 (suivi des reports) : anciennes dates, consignées après l'enregistrement
     cmds.forEach(function(c){
+      _rptDates.push([c.id, c.date || '']);
       c.date = date;
       tournees.forEach(function(autre){
         if (autre.id === t.id || !Array.isArray(autre.stops)) return;
@@ -12137,7 +12470,9 @@ async function suiviValiderAjoutTournee() {
       try { await sbSaveTournee(tourneesAMaj[mj]); } catch(_e) {}
     }
     for (var k = 0; k < cmds.length; k++) {
-      try { await sbSaveCommande(cmds[k]); } catch (_e) {}
+      var _rptRes = null;
+      try { _rptRes = await sbSaveCommande(cmds[k]); } catch (_e) {}
+      if (!(_rptRes && _rptRes.definitif) && typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(_rptDates[k][0], _rptDates[k][1], date); } catch (_e) {} }
     }
     try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(_e) {}
     // Reset selection + UI
@@ -13211,7 +13546,8 @@ function saveCmd() {
     lockBtn(_btnSaveCmd, 3000);
     showSync('⏳ Sauvegarde commande...', 'pending');
     closeModal('m-cmd');
-    sbSaveCommande(cmdData).then(function(r){ if (r && r.definitif) return; if (!r || r.ok !== false) showSync('✅ Commande sauvegardée', 'ok'); return paiAvanceAppliquer(cmdData.id, _paiAvance); }) /* v7.5.135 : refus définitif = rien de plus */.catch(function(){ showSync('⚠️ Erreur sync commande', 'err'); }); // Sync Supabase — AVANT renderDash
+    // 14/12/2026 (suivi des reports) : un changement de la date de livraison est consigné (ancienne → nouvelle, qui, quand) après un enregistrement accepté
+    sbSaveCommande(cmdData).then(function(r){ if (r && r.definitif) return; if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, cmdData.date); } catch(e) {} } if (!r || r.ok !== false) showSync('✅ Commande sauvegardée', 'ok'); return paiAvanceAppliquer(cmdData.id, _paiAvance); }) /* v7.5.135 : refus définitif = rien de plus */.catch(function(){ showSync('⚠️ Erreur sync commande', 'err'); }); // Sync Supabase — AVANT renderDash
     // v7.5.90 : la date de livraison a changé (= report) -> réinitialiser les drapeaux SMS
     // de tournée pour que le client reçoive bien veille + départ pour sa NOUVELLE date.
     if (cmdData.date && _ancienneDateLiv && cmdData.date !== _ancienneDateLiv) {
@@ -13377,6 +13713,7 @@ function ouvrirCmd(id) {
     '<div class="psec">Changer le statut</div>'+
     '<div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px">'+statutBtns+'</div>'+
     (c.statut === 'annulé' ? '<div style="margin:-6px 0 14px;padding:8px 10px;border-left:3px solid var(--red);background:var(--bg);font-size:12px;line-height:1.45"><strong>Motif d\'annulation :</strong> ' + litigeEsc(c.annMotif || 'non renseigné (annulation antérieure au 07/10/2026 ou sans motif)') + (c.annCom ? ' — ' + litigeEsc(c.annCom) : '') + (c.annPar ? '<br><span style="color:var(--t3)">par ' + litigeEsc(c.annPar) + (c.annAt ? ' le ' + new Date(c.annAt).toLocaleDateString('fr-FR') + ' à ' + new Date(c.annAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '') + '</span>' : '') + '</div>' : '')+
+    (typeof rptFichePage === 'function' ? rptFichePage(c) : '')+ // 14/12/2026 : « Suivi des reports » (ancienne → nouvelle date, qui, quand)
     '<div class="psec">Assigner un livreur</div>'+
     '<div style="display:flex;gap:8px;margin-bottom:14px">'+
       '<select id="pa-liv" style="flex:1;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)">'+
@@ -13542,6 +13879,8 @@ function chgStatut(id, st, _annOk) {
     // essai refusé : sa ligne d'historique ne reste jamais (cmdRemettreStatut retire celle de l'essai remis ; ici celle d'un
     // essai refusé sans remise, dépassé par un plus récent)
     if (_refus) { try { var _k = c.historique ? c.historique.indexOf(_hist) : -1; if (_k > -1) c.historique.splice(_k, 1); } catch(e) {} }
+    // 14/12/2026 (suivi des reports) : « reporté » posé au bureau → trace « date à fixer » (jamais pour un statut refusé par la base)
+    if (!_refus && typeof rptApresStatutBureau === 'function') { try { rptApresStatutBureau(c, ancienStatut, st); } catch(e) {} }
     return res;
   }); // Sync Supabase
   if (st === 'livré') stkDemanderDeduction(c, _pSc); // v7.5.197 : après l'enregistrement du « livré »
@@ -15165,6 +15504,8 @@ function lvValiderReport() {
   if (c && v.date) c.instr = (String(c.instr || '') + (statutRt === 'absent' ? ' 🔔 Client absent — à reporter au ' : ' 📅 Report demandé par le client au ') + fmtDate(v.date) + ' (' + (livNom || role || '') + ', ' + new Date().toLocaleDateString('fr-FR') + ').').trim();
   lvFermerReport();
   setLvSt(cible.tid, cible.idx, statutRt);
+  // 14/12/2026 (suivi des reports) : trace durable sur la commande (date facultative : vide = « à fixer » par le bureau)
+  if (typeof rptApresReportLivreur === 'function') { try { rptApresReportLivreur(t, s, c, statutRt, v.date); } catch(e) { console.warn('[reports] livreur :', e && e.message); } }
 }
 // v7.5.130 : « Client absent » ouvre la même fenêtre (date facultative) ; valider = confirmation.
 function lvAbsent(tid, idx) { lvReporter(tid, idx, 'absent'); }
@@ -15561,6 +15902,7 @@ function renderLivreur() {
           html += '</div>';
           return html;
         })()+
+        (typeof rptArretHtml === 'function' ? rptArretHtml(t, s) : '')+ // 14/12/2026 : « Reporté du 12/12 » (client venu d'un report) / date à fixer
         (s.instr?'<div style="background:var(--ol);border-radius:14px;padding:12px 14px;margin-top:10px;font-size:15px;color:var(--od);font-weight:500;display:flex;gap:10px;align-items:flex-start"><i class="icd icd-info"></i><span>'+s.instr+'</span></div>':'')+
 
         // ── Montant + mode paiement ──
@@ -25111,13 +25453,14 @@ function afficherTournee(id) {
           '<div style="flex:1"><div class="stop-client">' + arrEsc(s.client) + '</div><div style="font-size:12px;color:var(--t2)">' + arrEsc(s.adresse) + '</div></div>' +
           '<span class="bdg ' + bc + '"><span class="dot ' + dc + '"></span>' + s.statut + (s.heure?' · '+s.heure:'') + '</span>' +
         '</div>' +
+        (typeof rptArretHtml === 'function' ? rptArretHtml(t, s) : '') + // 14/12/2026 : « Reporté au 14/12 » / « date à fixer » / « Reporté du 12/12 »
         (s.etage ? '<div class="iline">🏢 <span>' + s.etage + (s.asc==='Oui'?' · Asc. ✓':'') + (s.code?' · Code : <strong>'+s.code+'</strong>':'') + '</span></div>' : '') +
         (s.instr ? '<div class="iline" style="color:var(--od);font-weight:600">ℹ️ ' + s.instr + '</div>' : '') +
         (function(){ var _pc = findCmdForStop(s); return _pc ? paiBandeau(_pc, false) : ''; })() + // v7.5.113 : récapitulatif de tournée
         '<div class="arow"><div style="font-size:13px;color:var(--t2)">' + s.produit + '</div>' + (role === 'admin' ? '<div style="font-size:16px;font-weight:800;color:var(--green)">' + s.prix + ' € <span style="font-size:11px;color:var(--t3);font-weight:400">' + s.paie + '</span></div>' : '') + '</div>' +
       '</div>' +
     '</div>';
-  }).join('');
+  }).join('') + (typeof rptFantomesTourneeHtml === 'function' ? rptFantomesTourneeHtml(t) : ''); // 14/12/2026 : clients reportés partis à une autre date
   if (role === 'admin' && typeof dropTourneeDetail === 'function') { try { dropTourneeDetail(t); } catch(e) {} } // v7.5.199
   det.scrollIntoView({behavior:'smooth', block:'start'});
 }

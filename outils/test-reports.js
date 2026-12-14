@@ -1,0 +1,336 @@
+// Banc de test « Suivi des reports » (demande de Borhen du 14/12/2026).
+// Usage : node outils/test-reports.js
+// Il EXTRAIT le vrai code de maxiconfort-v7.html (bloc RPT-DEBUT … RPT-FIN, fenêtre de report du livreur, bloc RT pour la date
+// de report) et l'exécute dans un bac à sable : aucune connexion, aucune donnée réelle (valeurs fictives), fausse base en mémoire.
+// Couvre : trace au report (livreur avec / sans date, client absent, bureau), changement de date, compteur, « date à fixer »,
+// alertes (a) sans date, (b) plus de 24 h, (c) date passée sans livraison, affichage tournée d'origine / de destination, fiche,
+// anciennes commandes sans trace, rejeu sans doublon (file hors ligne), migration 048 absente, et ce qui ne doit PAS changer.
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const racine = path.join(__dirname, '..');
+const html = fs.readFileSync(process.env.MX_HTML || path.join(racine, 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+
+function extraireBloc(debut, fin) { const i = html.indexOf(debut), j = html.indexOf(fin, i); if (i < 0 || j < 0) throw new Error('bloc introuvable : ' + debut); return html.slice(i, j); }
+function extraireFonction(signature) {
+  const i = html.indexOf(signature); if (i < 0) throw new Error('fonction introuvable : ' + signature);
+  let k = html.indexOf('{', i), n = 0, dansChaine = null, ech = false;
+  for (let p = k; p < html.length; p++) { const ch = html[p];
+    if (dansChaine) { if (ech) ech = false; else if (ch === '\\') ech = true; else if (ch === dansChaine) dansChaine = null; continue; }
+    if (ch === '/' && html[p + 1] === '/') { p = html.indexOf('\n', p); continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { dansChaine = ch; continue; }
+    if (ch === '{') n++; else if (ch === '}') { n--; if (n === 0) return html.slice(i, p + 1); } }
+  throw new Error('accolade non refermée : ' + signature);
+}
+let ok = 0, ko = 0;
+function test(nom, cond, detail) { if (cond) { ok++; console.log('  OK    ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (detail !== undefined ? ' — ' + JSON.stringify(detail).slice(0, 400) : '')); } }
+const attendre = async (n) => { for (let i = 0; i < (n || 6); i++) await new Promise((r) => setImmediate(r)); };
+
+// ---------- fausse base : commandes.reports + fonction ajouter_report (même règles que la migration 048) ----------
+function fausseBase() {
+  return { etat: 'absente', reports: {}, appels: 0, refus: null,
+    repondre(url, opt) {
+      this.appels++;
+      if (this.etat === 'panne') throw new Error('réseau coupé');
+      const rep = (status, json) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(json), json: async () => json });
+      if (/\/rest\/v1\/rpc\/ajouter_report$/.test(url)) {
+        if (this.etat === 'absente') return rep(404, { code: 'PGRST202', message: 'Could not find the function public.ajouter_report' });
+        const b = JSON.parse(opt.body);
+        if (this.refus) return rep(200, { ok: false, erreur: this.refus });
+        const liste = this.reports[b.p_cmd] = this.reports[b.p_cmd] || [];
+        if (liste.some((e) => e.id === b.p_entree.id)) return rep(200, { ok: true, ajoute: false, reports: liste });
+        liste.push(Object.assign({}, b.p_entree, { recu: '2026-12-12T18:00:00Z' }));
+        return rep(200, { ok: true, ajoute: true, reports: liste });
+      }
+      if (/\/rest\/v1\/commandes\?select=id,reports/.test(url)) {
+        if (this.etat === 'absente') return rep(400, { code: '42703', message: 'column commandes.reports does not exist' });
+        return rep(200, Object.keys(this.reports).filter((k) => this.reports[k].length).map((k) => ({ id: k, reports: this.reports[k] })));
+      }
+      return rep(200, {});
+    } };
+}
+function fauxElement(id) { return { id, value: '', min: '', style: {}, dataset: {}, innerHTML: '', textContent: '', classList: { add() {}, remove() {}, contains() { return false; } }, focus() { this._focus = true; } }; }
+function nouveauBac(opts) {
+  opts = opts || {};
+  const els = {}, mem = {}, envois = [], base = opts.base || fausseBase();
+  const bac = {
+    console, Math, Date, JSON, String, Array, Object, Number, isNaN, parseInt, parseFloat, Promise, encodeURIComponent, setTimeout: (f) => { if (typeof f === 'function') f(); return 0; },
+    SUPABASE_URL: 'https://exemple.invalid', SUPABASE_KEY: 'cle-de-test',
+    document: { getElementById: (id) => (els[id] = els[id] || fauxElement(id)), querySelectorAll: () => [], querySelector: () => null },
+    mxLire: (k) => (Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null), mxEcrire: (k, v) => { mem[k] = String(v); },
+    fetch: async (url, opt) => { envois.push({ url, opt }); return base.repondre(url, opt); },
+    role: opts.role || 'admin', livNom: opts.livNom || '', commandes: [], tournees: [],
+    toast(m, t) { bac._toasts.push([m, t]); }, _toasts: [], renderDash() { bac._rendus++; }, renderTournees() {}, renderLivreur() {}, _rendus: 0,
+    fmtDate: (d) => d, ouvrirEditionCommande(id) { bac._edition = id; }, ouvrirCmd(id) { bac._ouvert = id; },
+  };
+  vm.createContext(bac);
+  vm.runInContext(extraireBloc('// ── RPT-DEBUT', '// RPT-FIN'), bac);
+  return { bac, els, mem, envois, base };
+}
+// bac du livreur : fenêtre de report réelle (lvReporter / lvValiderReport), setLvSt simulé (le banc retour-tournee couvre setLvSt)
+function bacLivreur(base) {
+  const r = nouveauBac({ role: 'livreur', livNom: 'RANOU', base });
+  vm.runInContext(extraireBloc('// ── RT-DEBUT', '// RT-FIN'), r.bac);
+  for (const f of ['function lvReporter(tid, idx, statut)', 'function lvFermerReport()', 'function lvValiderReport()', 'function lvAbsent(tid, idx)']) vm.runInContext(extraireFonction(f), r.bac);
+  vm.runInContext('var lvReportCible = null;', r.bac);
+  r.bac._setLvSt = [];
+  r.bac.setLvSt = (tid, idx, st) => { const t = r.bac.tournees.find((x) => x.id === tid); const s = t.stops[idx]; s.statut = st; const c = r.bac.commandes.find((x) => x.id === s.cmdId); if (c) c.statut = st; r.bac._setLvSt.push([tid, idx, st]); };
+  return r;
+}
+const CMD = (plus) => Object.assign({ id: '#9001', client: 'Client fictif', statut: 'en-route', date: '2026-12-12', instr: '', transporteur: 'RANOU', livreur: 'RANOU', updatedAt: '' }, plus || {});
+const TOURNEE = (id, date, stops) => ({ id, date, livreur: 'RANOU', statut: 'en cours', stops: stops || [] });
+const ARRET = (cmdId, plus) => Object.assign({ num: 1, cmdId, client: 'Client fictif', produit: 'Matelas fictif', prix: 100, statut: 'en-route' }, plus || {});
+const H = (iso) => Date.parse(iso);
+
+(async () => {
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n1. FONCTIONS PURES : entrées, nettoyage, fusion, identifiants');
+  {
+    const { bac: p } = nouveauBac();
+    test('types de trace : report, absent, date', JSON.stringify(p.RPT_TYPES) === JSON.stringify(['report', 'absent', 'date']));
+    test('nettoyer : rien, null, texte, objets invalides → liste vide, sans erreur', p.rptNettoyer(null).length === 0 && p.rptNettoyer('x').length === 0 && p.rptNettoyer([null, 3, {}, { id: 'a' }, { id: 'b', type: 'autre' }]).length === 0);
+    const e1 = { id: 'x1', type: 'report', de: '2026-12-12', vers: null, quand: '2026-12-12T10:00:00.000Z' };
+    const e2 = { id: 'x2', type: 'date', de: '2026-12-12', vers: '2026-12-14', quand: '2026-12-12T09:00:00.000Z' };
+    const n = p.rptNettoyer([e1, e2, Object.assign({}, e1, { vers: '2026-12-20' })]);
+    test('nettoyer : un id = une entrée (la première gardée), triées par heure', n.length === 2 && n[0].id === 'x2' && n[1].id === 'x1' && n[1].vers === null, n);
+    test('fusion base + appareil : entrée de la base prioritaire, aucune en double', (() => { const f = p.rptFusion([Object.assign({}, e1, { recu: 'base' })], [e1, e2]); return f.length === 2 && f.find((x) => x.id === 'x1').recu === 'base'; })());
+    const c = p.rptCreer('report', '2026-12-12', '', { role: 'admin', nom: 'Bureau' }, '2026-12-12T10:00:00.000Z', 'T12');
+    test('créer : date vide = null (à fixer), date invalide = null, rôle et nom gardés', c.type === 'report' && c.de === '2026-12-12' && c.vers === null && c.par.role === 'admin' && c.par.nom === 'Bureau' && c.tournee === 'T12'
+      && p.rptCreer('date', '12/12/2026', 'n\'importe', {}, 'q').de === null);
+    test('identifiant du livreur : même arrêt, même résultat, même date = même identifiant', p.rptIdLivreur('#1', 'T12', 'report', '2026-12-12', '2026-12-14') === p.rptIdLivreur('#1', 'T12', 'report', '2026-12-12', '2026-12-14')
+      && p.rptIdLivreur('#1', 'T12', 'report', '2026-12-12', '') !== p.rptIdLivreur('#1', 'T12', 'report', '2026-12-12', '2026-12-14'));
+    test('dates courtes : 14/12, valeur absente = « ? »', p.rptCourt('2026-12-14') === '14/12' && p.rptCourt('') === '?' && p.rptCourt(null) === '?');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n2. TRACE AU REPORT DU LIVREUR (fenêtre « Livraison reportée », vraie fonction de la page)');
+  {
+    const base = fausseBase(); base.etat = 'ok';
+    const { bac, els } = bacLivreur(base);
+    bac.commandes = [CMD(), CMD({ id: '#9002' })];
+    bac.tournees = [TOURNEE('T12', '2026-12-12', [ARRET('#9001'), ARRET('#9002', { num: 2 })])];
+    bac.lvReporter('T12', 0, 'reporté'); els['report-date'].value = '2026-12-14'; bac.lvValiderReport();
+    await attendre(); await bac.rptEnvoyer(); await attendre();
+    const tr = bac.rptTraces('#9001');
+    test('report AVEC date : une entrée « report » du 12/12 vers le 14/12, tournée T12, par le livreur RANOU', tr.length === 1 && tr[0].type === 'report' && tr[0].de === '2026-12-12'
+      && tr[0].vers === '2026-12-14' && tr[0].tournee === 'T12' && tr[0].par.role === 'livreur' && tr[0].par.nom === 'RANOU', tr);
+    test('comportement existant gardé : arrêt reportAu, instructions de la commande, statut « reporté » (setLvSt), date de livraison INCHANGÉE',
+      bac.tournees[0].stops[0].reportAu === '2026-12-14' && /Report demandé par le client au 2026-12-14/.test(bac.commandes[0].instr) && bac._setLvSt.length === 1 && bac._setLvSt[0][2] === 'reporté' && bac.commandes[0].date === '2026-12-12');
+    test('enregistrée dans la base (fonction ajouter_report), plus rien en attente sur l\'appareil', (base.reports['#9001'] || []).length === 1 && bac.rptAttente().length === 0 && bac.RPT_COLONNE === true);
+    // double validation (double clic, ou le livreur revalide la même chose) : aucune entrée en double
+    bac.lvReporter('T12', 0, 'reporté'); els['report-date'].value = '2026-12-14'; bac.lvValiderReport(); await bac.rptEnvoyer(); await attendre();
+    test('même report validé deux fois : toujours UNE entrée (même identifiant, la base ne double rien)', base.reports['#9001'].length === 1 && bac.rptTraces('#9001').length === 1);
+    // report SANS date
+    bac.lvReporter('T12', 1, 'reporté'); els['report-date'].value = ''; bac.lvValiderReport(); await bac.rptEnvoyer(); await attendre();
+    const t2 = bac.rptTraces('#9002');
+    test('report SANS date (facultative, comme avant) : entrée « report » avec nouvelle date = null (à fixer)', t2.length === 1 && t2[0].vers === null && t2[0].de === '2026-12-12', t2);
+    test('sans date : instructions de la commande NON modifiées (comme avant)', bac.commandes[1].instr === '');
+    // client absent
+    bac.commandes.push(CMD({ id: '#9003' })); bac.tournees[0].stops.push(ARRET('#9003', { num: 3 }));
+    bac.lvAbsent('T12', 2); els['report-date'].value = ''; bac.lvValiderReport(); await bac.rptEnvoyer(); await attendre();
+    const t3 = bac.rptTraces('#9003');
+    test('client absent : entrée « absent » (à replanifier comme un report)', t3.length === 1 && t3[0].type === 'absent' && t3[0].vers === null, t3);
+    // date invalide : rien
+    bac.lvReporter('T12', 1, 'reporté'); els['report-date'].value = '2026-12-10'; bac.lvValiderReport(); await bac.rptEnvoyer();
+    test('date AVANT la tournée refusée (règle existante) : aucune trace ajoutée', bac.rptTraces('#9002').length === 1 && bac._toasts.some((x) => x[1] === 'err'));
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n3. TRACE DU BUREAU : statut « reporté » (admin / collaboratrice) et changement de la date de livraison');
+  {
+    const base = fausseBase(); base.etat = 'ok';
+    const { bac } = nouveauBac({ role: 'collab', livNom: '', base });
+    const c = CMD({ statut: 'en-attente' });
+    bac.commandes = [c]; bac.tournees = [TOURNEE('T12', '2026-12-12', [ARRET('#9001', { statut: 'en-attente' })])];
+    bac.rptApresStatutBureau(c, 'en-attente', 'reporté'); await bac.rptEnvoyer();
+    let tr = bac.rptTraces('#9001');
+    test('statut « reporté » posé au bureau : entrée « report », date à fixer, par la collaboratrice, tournée retrouvée', tr.length === 1 && tr[0].type === 'report' && tr[0].vers === null
+      && tr[0].par.role === 'collab' && tr[0].tournee === 'T12' && tr[0].de === '2026-12-12', tr);
+    bac.rptApresStatutBureau(c, 'reporté', 'reporté'); bac.rptApresStatutBureau(c, 'en-attente', 'en-route'); await bac.rptEnvoyer();
+    test('déjà « reporté », ou autre statut : aucune trace de plus', bac.rptTraces('#9001').length === 1);
+    bac.rptApresChangementDate('#9001', '2026-12-12', '2026-12-14'); await bac.rptEnvoyer();
+    tr = bac.rptTraces('#9001');
+    const d = tr.find((x) => x.type === 'date');
+    test('date changée dans la fiche : entrée « date » 12/12 → 14/12, qui, quand', !!d && d.de === '2026-12-12' && d.vers === '2026-12-14' && d.par.role === 'collab' && !!d.quand, tr);
+    bac.rptApresChangementDate('#9001', '2026-12-14', '2026-12-14'); bac.rptApresChangementDate('#9001', '', '2026-12-14'); await bac.rptEnvoyer();
+    test('date identique, ou première date posée (pas un changement) : rien', bac.rptTraces('#9001').length === 2);
+    bac.rptApresChangementDate('#9001', '2026-12-14', ''); await bac.rptEnvoyer();
+    test('date effacée : consignée (14/12 → aucune)', bac.rptTraces('#9001').some((x) => x.type === 'date' && x.de === '2026-12-14' && x.vers === null));
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n4. COMPTEUR DE REPORTS');
+  {
+    const { bac: p } = nouveauBac();
+    const R = (id, tournee, de, quand, type) => ({ id, type: type || 'report', de, vers: null, tournee, quand });
+    test('aucun report : 0 ; une ancienne commande sans trace : 0', p.rptNbReports([]) === 0 && p.rptNbReports(undefined) === 0);
+    test('même tournée, date corrigée par le livreur : 1 seul report', p.rptNbReports([R('a', 'T12', '2026-12-12', '1'), Object.assign(R('b', 'T12', '2026-12-12', '2'), { vers: '2026-12-14' })]) === 1);
+    test('reporté le 12 puis le 14 : 2 reports (absent compté aussi) ; changements de date non comptés', p.rptNbReports([R('a', 'T12', '2026-12-12', '1'), R('b', 'T14', '2026-12-14', '2', 'absent'), { id: 'c', type: 'date', de: '2026-12-12', vers: '2026-12-14', quand: '3' }]) === 2);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n5. ÉTAT ET ALERTES (dates simulées) : (a) sans date, (b) plus de 24 h, (c) date passée sans livraison');
+  {
+    const { bac: p } = nouveauBac();
+    const rep = (quand, vers, de) => [{ id: 'r', type: 'report', de: de || '2026-12-12', vers: vers || null, tournee: 'T12', quand }];
+    const AUJ = '2026-12-12', MAINT = H('2026-12-12T20:00:00Z');
+    let e = p.rptEtat(CMD({ statut: 'reporté' }), rep('2026-12-12T18:00:00Z'), AUJ, MAINT);
+    test('(a) reportée il y a 2 h sans date : « à fixer »', e.niveau === 'a_fixer' && e.origine === '2026-12-12' && e.nb === 1, e);
+    e = p.rptEtat(CMD({ statut: 'reporté' }), rep('2026-12-12T18:00:00Z'), '2026-12-13', H('2026-12-13T19:00:00Z'));
+    test('(b) toujours sans date 25 h après : relance « plus de 24 h »', e.niveau === 'a_fixer_24h', e);
+    e = p.rptEtat(CMD({ statut: 'reporté' }), rep('2026-12-12T18:00:00Z', '2026-12-14'), AUJ, MAINT);
+    test('date PROPOSÉE par le client (livreur) mais commande encore au 12 : reste « à fixer », date proposée affichée', e.niveau === 'a_fixer' && e.proposee === '2026-12-14' && !e.dateRetenue, e);
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-14' }), rep('2026-12-12T18:00:00Z'), '2026-12-13', H('2026-12-13T20:00:00Z'));
+    test('date FIXÉE au 14 (futur) : plus d\'alerte, date retenue 14', e.niveau === null && e.dateRetenue === '2026-12-14', e);
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-14' }), rep('2026-12-12T18:00:00Z'), '2026-12-14', H('2026-12-14T08:00:00Z'));
+    test('jour J (14) : pas encore d\'alerte « date passée »', e.niveau === null);
+    e = p.rptEtat(CMD({ statut: 'en-attente', date: '2026-12-14' }), rep('2026-12-12T18:00:00Z'), '2026-12-15', H('2026-12-15T08:00:00Z'));
+    test('(c) date fixée au 14, le 15 toujours pas livrée : « date passée »', e.niveau === 'date_passee', e);
+    for (const st of ['livré', 'annulé']) {
+      e = p.rptEtat(CMD({ statut: st, date: '2026-12-14' }), rep('2026-12-12T18:00:00Z'), '2026-12-20', H('2026-12-20T08:00:00Z'));
+      const e2 = p.rptEtat(CMD({ statut: st }), rep('2026-12-12T18:00:00Z'), '2026-12-20', H('2026-12-20T08:00:00Z'));
+      test('commande ' + st + ' : l\'alerte disparaît (avec ou sans date fixée)', e.niveau === null && e2.niveau === null);
+    }
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-18' }), rep('2026-12-12T18:00:00Z', null, '2026-12-20').concat([{ id: 'd', type: 'date', de: '2026-12-20', vers: '2026-12-18', quand: '2026-12-12T19:00:00Z' }]), '2026-12-13', H('2026-12-13T08:00:00Z'));
+    test('date fixée PLUS TÔT que l\'origine par le bureau (trace « date » après le report) : tenue pour fixée', e.niveau === null && e.dateRetenue === '2026-12-18', e);
+    e = p.rptEtat(CMD({ statut: 'reporté', updatedAt: '2026-12-01T10:00:00Z' }), [], AUJ, MAINT);
+    test('ANCIENNE commande « reporté » SANS trace, date passée : signalée à fixer (relance), marquée sans trace', e.niveau === 'a_fixer_24h' && e.sansTrace === true, e);
+    e = p.rptEtat(CMD({ statut: 'absent', date: '', updatedAt: '' }), undefined, AUJ, MAINT);
+    test('commande « absent » sans date ni trace ni heure : « à fixer », sans erreur', e.niveau === 'a_fixer');
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-20' }), [], AUJ, MAINT);
+    test('« reporté » sans trace mais date future : rien à signaler', e.niveau === null);
+    e = p.rptEtat(CMD({ statut: 'en-attente' }), null, AUJ, MAINT);
+    test('commande ordinaire sans trace : rien, sans erreur', e.niveau === null && e.nb === 0);
+    test('état d\'une commande absente : null', p.rptEtat(null, [], AUJ, MAINT) === null);
+    const cmds = [CMD({ id: '#A', statut: 'reporté' }), CMD({ id: '#B', statut: 'reporté' }), CMD({ id: '#C', statut: 'en-attente', date: '2026-12-10' }), CMD({ id: '#D', statut: 'livré' }), CMD({ id: '#TEST-R', statut: 'reporté' })];
+    const traces = { '#A': rep('2026-12-12T18:00:00Z'), '#B': rep('2026-12-10T08:00:00Z'), '#C': rep('2026-12-08T08:00:00Z', null, '2026-12-08'), '#D': rep('2026-12-10T08:00:00Z') };
+    const al = p.rptAlertes(cmds, (id) => traces[id] || [], AUJ, MAINT);
+    test('alertes : (b) relance #B, (a) #A, (c) #C ; livrée et #TEST exclues', al.relance.map((x) => x.c.id).join() === '#B' && al.aFixer.map((x) => x.c.id).join() === '#A' && al.datePassee.map((x) => x.c.id).join() === '#C', { r: al.relance.length, a: al.aFixer.length, c: al.datePassee.length });
+    const h = p.rptAlertesHtml(al, 'admin');
+    test('bandeau : relance EN TÊTE, puis sans date, puis date passée ; nombre et libellés', h.indexOf('plus de 24 h') > -1 && h.indexOf('plus de 24 h') < h.indexOf('reportée(s) sans date') && h.indexOf('reportée(s) sans date') < h.indexOf('date de report passée')
+      && /1 commande\(s\) reportée\(s\) sans date/.test(h), h.slice(0, 300));
+    test('chaque ligne : bouton « Fixer la date » (ou « Replanifier ») et ouverture de la fiche', (h.match(/rptFixerDate\(/g) || []).length === 3 && /Replanifier/.test(h) && /ouvrirCmd\(/.test(h));
+    test('aucune alerte : bandeau vide', p.rptAlertesHtml({ relance: [], aFixer: [], datePassee: [] }, 'admin') === '');
+    const hc = p.rptAlertesHtml(p.rptAlertes([CMD({ id: '#E', statut: 'reporté', client: '<b>X</b>', prix: 999 })], () => rep('2026-12-12T18:00:00Z'), AUJ, MAINT), 'collab');
+    test('collaboratrice : même bandeau, aucun montant ; nom du client échappé', hc.indexOf('999') < 0 && hc.indexOf('€') < 0 && hc.indexOf('<b>X</b>') < 0 && hc.indexOf('&lt;b&gt;') > -1);
+    // page : bandeau du tableau de bord visible admin ET collaboratrice, jamais livreur
+    for (const r of ['admin', 'collab', 'livreur']) {
+      const { bac, els } = nouveauBac({ role: r });
+      bac.commandes = [CMD({ id: '#A', statut: 'reporté', updatedAt: new Date().toISOString() })];
+      bac.renderDashReports();
+      test('tableau de bord, rôle ' + r + ' : ' + (r === 'livreur' ? 'masqué' : 'affiché (commande reportée sans trace = à fixer)'),
+        r === 'livreur' ? els['dash-reports'].style.display === 'none' : (els['dash-reports'].style.display === 'block' && /sans date/.test(els['dash-reports'].innerHTML)));
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n6. AFFICHAGE : tournée d\'origine (12), tournée de la nouvelle date (14), fiche commande');
+  {
+    const { bac: p } = nouveauBac();
+    const T12 = TOURNEE('T12', '2026-12-12'), T14 = TOURNEE('T14', '2026-12-14');
+    const rep1 = [{ id: 'r1', type: 'report', de: '2026-12-12', vers: null, tournee: 'T12', quand: '2026-12-12T18:00:00Z', par: { role: 'livreur', nom: 'RANOU' } }];
+    let x = p.rptPastilleArret(T12, ARRET('#1', { statut: 'reporté' }), CMD({ statut: 'reporté', date: '2026-12-12' }), rep1);
+    test('tournée du 12, date pas encore fixée : « Reporté — date à fixer » en ROUGE', x && x.classe === 'rouge' && /date à fixer/.test(x.texte), x);
+    x = p.rptPastilleArret(T12, ARRET('#1', { statut: 'reporté', reportAu: '2026-12-14' }), CMD({ statut: 'reporté', date: '2026-12-12' }), rep1);
+    test('date proposée par le client : affichée, « à confirmer par le bureau »', x && /14\/12/.test(x.texte) && /bureau/.test(x.texte) && x.classe !== 'rouge', x);
+    x = p.rptPastilleArret(T12, ARRET('#1', { statut: 'reporté' }), CMD({ statut: 'reporté', date: '2026-12-14' }), rep1);
+    test('date retenue sur la commande (14) : « Reporté au 14/12 »', x && /Reporté au 14\/12/.test(x.texte) && x.classe !== 'rouge', x);
+    x = p.rptPastilleArret(T12, ARRET('#1', { statut: 'absent' }), CMD({ statut: 'absent' }), []);
+    test('client absent sans trace : « Client absent — date à fixer »', x && /absent/i.test(x.texte) && /date à fixer/.test(x.texte));
+    x = p.rptPastilleArret(T14, ARRET('#1', { statut: 'en-attente' }), CMD({ statut: 'reporté', date: '2026-12-14' }), rep1);
+    test('tournée du 14 : pastille « Reporté du 12/12 »', x && /Reporté du 12\/12/.test(x.texte) && !/report ·|2e/.test(x.texte), x);
+    const rep2 = rep1.concat([{ id: 'r0', type: 'report', de: '2026-12-10', vers: null, tournee: 'T10', quand: '2026-12-10T18:00:00Z' }]);
+    x = p.rptPastilleArret(T14, ARRET('#1', { statut: 'en-attente' }), CMD({ statut: 'reporté', date: '2026-12-14' }), rep2);
+    test('reportée deux fois : « Reporté du 12/12 · 2e report »', x && /Reporté du 12\/12/.test(x.texte) && /2e report/.test(x.texte), x);
+    test('arrêt ordinaire sans trace : aucune pastille', p.rptPastilleArret(T14, ARRET('#2', { statut: 'en-attente' }), CMD({ id: '#2' }), []) === null);
+    test('pastille HTML échappée', p.rptPastilleHtml({ classe: 'rouge', texte: '<i>' }).indexOf('<i>') < 0);
+    // fantômes : l'arrêt a quitté la tournée du 12 (date changée) → ligne « reporté au 14 »
+    const cmds = [CMD({ id: '#1', statut: 'reporté', date: '2026-12-14', client: 'Client <b>fictif</b>' }), CMD({ id: '#2', statut: 'reporté', date: '2026-12-12' })];
+    const trD = { '#1': rep1, '#2': [{ id: 'r2', type: 'report', de: '2026-12-12', vers: null, tournee: 'T12', quand: '2026-12-12T18:00:00Z' }] };
+    T12.stops = [ARRET('#2', { statut: 'reporté' })];
+    const f = p.rptFantomes(T12, cmds, (id) => trD[id] || []);
+    test('tournée du 12 : le client parti au 14 reste visible « reporté au 14/12 » (celui encore dans la tournée n\'est pas doublé)', f.length === 1 && f[0].cmdId === '#1' && f[0].vers === '2026-12-14', f);
+    const fh = p.rptFantomesHtml(f);
+    test('ligne HTML : « Reporté au 14/12 », nom échappé, ouvre la fiche', /Reporté au 14\/12/.test(fh) && fh.indexOf('<b>fictif') < 0 && /ouvrirCmd\(/.test(fh));
+    test('tournée sans report : aucune ligne', p.rptFantomes(T14, cmds, () => []).length === 0 && p.rptFantomesHtml([]) === '');
+    // fiche
+    const fiche = p.rptFicheHtml(CMD({ statut: 'reporté', date: '2026-12-14' }), rep1.concat([{ id: 'd1', type: 'date', de: '2026-12-12', vers: '2026-12-14', quand: '2026-12-12T19:00:00Z', par: { role: 'admin', nom: '' } }]), '2026-12-13', H('2026-12-13T08:00:00Z'), { attente: {}, colonneAbsente: false });
+    test('fiche : section « Suivi des reports », report du livreur RANOU et changement 12/12 → 14/12 par l\'admin, 1 report', /Suivi des reports/.test(fiche) && /RANOU/.test(fiche) && /12\/12/.test(fiche) && /14\/12/.test(fiche) && /admin/i.test(fiche) && /1 report/.test(fiche), fiche.slice(0, 500));
+    const ficheAF = p.rptFicheHtml(CMD({ statut: 'reporté' }), rep1, '2026-12-12', H('2026-12-12T20:00:00Z'), { attente: { r1: true }, colonneAbsente: true });
+    test('fiche : « date à fixer » + bouton, entrée en attente d\'envoi signalée, migration absente dite', /date à fixer/i.test(ficheAF) && /rptFixerDate\(/.test(ficheAF) && /attente/i.test(ficheAF) && /cet appareil/.test(ficheAF));
+    test('fiche d\'une ANCIENNE commande sans trace ni report : section absente (rien d\'affiché, aucune erreur)', p.rptFicheHtml(CMD({ statut: 'livré' }), undefined, '2026-12-12', 0, {}) === '');
+    test('fiche d\'une commande « reporté » sans trace : section avec « date à fixer »', /date à fixer/i.test(p.rptFicheHtml(CMD({ statut: 'reporté' }), [], '2026-12-12', H('2026-12-12T20:00:00Z'), {})));
+    // « Fixer la date » ouvre la fiche en modification (le changement de date passe par l'enregistrement habituel : SMS, tournée, trace)
+    const { bac } = nouveauBac(); bac.rptFixerDate('#1');
+    test('« Fixer la date » : ouvre la modification de la commande (même chemin que la fiche)', bac._edition === '#1');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n7. PERSISTANCE : migration 048 absente, hors ligne, rejeu sans doublon, temps réel');
+  {
+    const base = fausseBase(); // absente
+    const { bac, mem, envois } = nouveauBac({ role: 'admin', base });
+    bac.commandes = [CMD()];
+    bac.rptApresChangementDate('#9001', '2026-12-12', '2026-12-14'); await bac.rptEnvoyer(); await attendre();
+    test('fonction absente (migration non appliquée) : entrée GARDÉE sur l\'appareil, affichée, état « colonne absente »', bac.RPT_COLONNE === false && bac.rptAttente().length === 1 && bac.rptTraces('#9001').length === 1 && /mx_reports_attente/.test(Object.keys(mem).join()));
+    const avant = envois.length; await bac.rptEnvoyer();
+    test('migration absente : pas de renvoi en boucle à chaque appel', envois.length === avant);
+    await bac.rptCharger(true);
+    test('lecture des traces : colonne absente → aucune erreur, rien de cassé', bac.RPT_COLONNE === false && bac.rptTraces('#9001').length === 1);
+    base.etat = 'panne'; await bac.rptCharger(true); await attendre();
+    test('réseau coupé : entrée toujours gardée', bac.rptAttente().length === 1);
+    base.etat = 'ok'; await bac.rptCharger(true); await attendre(); await bac.rptEnvoyer();
+    test('migration appliquée ensuite : l\'entrée part, une seule fois, et la file est vidée', bac.RPT_COLONNE === true && (base.reports['#9001'] || []).length === 1 && bac.rptAttente().length === 0, base.reports);
+    // rejeu : la même entrée remise en file (réponse perdue) n'est jamais doublée
+    const e = base.reports['#9001'][0];
+    bac.rptNoter('#9001', JSON.parse(JSON.stringify(e))); await bac.rptEnvoyer();
+    test('rejeu de la même entrée : la base ne la double pas, l\'appareil non plus', base.reports['#9001'].length === 1 && bac.rptTraces('#9001').length === 1);
+    bac.rptNoter('#9001', JSON.parse(JSON.stringify(e))); bac.rptNoter('#9001', JSON.parse(JSON.stringify(e)));
+    test('même entrée notée deux fois hors ligne : une seule ligne dans la file', bac.rptAttente().length <= 1);
+    await bac.rptEnvoyer();
+    base.refus = 'commande_introuvable'; bac.rptNoter('#9999', bac.rptCreer('date', '2026-12-01', '2026-12-02', { role: 'admin' }, '2026-12-01T00:00:00Z')); await bac.rptEnvoyer();
+    test('refus définitif de la base (commande inconnue) : retirée de la file, pas de boucle', bac.rptAttente().length === 0);
+    base.refus = null;
+    // lecture : traces des autres appareils
+    base.reports['#9100'] = [{ id: 'z', type: 'report', de: '2026-12-12', vers: null, quand: '2026-12-12T18:00:00Z', par: { role: 'livreur', nom: 'RANOU' } }];
+    await bac.rptCharger(true);
+    test('lecture : les traces écrites par un autre appareil sont chargées', bac.rptTraces('#9100').length === 1);
+    test('lecture : une seule requête légère (id, reports ; seulement les commandes qui ont une trace)', envois.some((x) => /select=id,reports&reports=neq\.%5B%5D/.test(x.url)));
+    const nb = envois.length; await bac.rptCharger(false);
+    test('lecture limitée (au plus toutes les 5 min hors demande explicite)', envois.length === nb);
+    bac.rptDepuisLigne({ id: '#9200', reports: [{ id: 'y', type: 'absent', de: '2026-12-12', quand: 'q' }] });
+    bac.rptDepuisLigne({ id: '#9100', statut: 'livré' }); // ligne sans colonne reports : rien effacé
+    test('temps réel : ligne avec traces → prise en compte ; ligne sans la colonne → rien effacé', bac.rptTraces('#9200').length === 1 && bac.rptTraces('#9100').length === 1);
+    bac.rptDepuisLigne(null); bac.rptDepuisLigne({ id: '#9300', reports: 'pas une liste' });
+    test('temps réel : lignes invalides sans erreur', bac.rptTraces('#9300').length === 0);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n8. RACCORDEMENTS DANS LA PAGE ET CE QUI NE CHANGE PAS');
+  {
+    const bloc = extraireBloc('// ── RPT-DEBUT', '// RPT-FIN');
+    const code = bloc.split('\n').map((l) => l.replace(/^\s*\/\/.*$/, '')).join('\n'); // commentaires retirés
+    test('aucune notification externe dans le bloc (ni SMS, ni mail, ni Telegram) : écran seulement', !/send-sms|sendCmdSms|brevo|telegram|notifAjout|functions\/v1/i.test(code));
+    test('la commande n\'envoie JAMAIS la trace dans l\'enregistrement ordinaire (ajout seul par la fonction de la base)', !/reports/.test(extraireFonction('async function sbSaveCommande(cmd, oqCtx)')));
+    test('chargement principal des commandes inchangé (colonne absente avant la migration : rien ne casse)', !/reports/.test((html.match(/var CMD_SELECT_COLS = '[^']*'/) || [''])[0]));
+    const lv = extraireFonction('function lvValiderReport()');
+    test('report du livreur : trace notée après setLvSt, protégée si le bloc manque', /setLvSt\(/.test(lv) && /typeof rptApresReportLivreur === 'function'/.test(lv) && lv.indexOf('setLvSt(') < lv.indexOf('rptApresReportLivreur('));
+    const cs = extraireFonction('function chgStatut(id, st, _annOk)');
+    test('statut du bureau : trace après l\'enregistrement accepté (jamais pour un statut refusé par la base)', /rptApresStatutBureau\(/.test(cs) && /_refus/.test(cs.slice(cs.indexOf('rptApresStatutBureau') - 200, cs.indexOf('rptApresStatutBureau'))));
+    const sc = extraireFonction('function saveCmd()');
+    test('fiche modifiée : changement de date tracé après un enregistrement accepté ; SMS de tournée toujours réinitialisés (inchangé)', /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, cmdData\.date\)/.test(sc) && /resetSmsTourneeFlags\(cmdData\.id\)/.test(sc) && /r && r\.definitif\) return;[^\n]*rptApresChangementDate/.test(sc));
+    test('ajout à une tournée depuis le Suivi (date alignée) : changement de date tracé', /rptApresChangementDate\(/.test(extraireFonction('async function suiviValiderAjoutTournee()')));
+    test('tableau de bord : emplacement « dash-reports » en tête et rendu dans renderDash', /<div id="dash-reports"[^>]*><\/div>\s*<!--[^\n]*-->\s*\n?\s*<div id="dash-gls-retard"|<div id="dash-reports"[^>]*><\/div>[\s\S]{0,200}<div id="dash-gls-retard"/.test(html) && /renderDashReports\(\)/.test(extraireFonction('function renderDash()')));
+    test('tournée (bureau) : pastille par arrêt + clients reportés partis', /rptArretHtml\(t, s\)/.test(extraireFonction('function afficherTournee(id)')) && /rptFantomesTourneeHtml\(t\)/.test(extraireFonction('function afficherTournee(id)')));
+    test('tournée (livreur) : pastille sur la carte de l\'arrêt', /rptArretHtml\(t, s\)/.test(extraireFonction('function renderLivreur()')));
+    test('fiche commande : section « Suivi des reports » (tous les rôles qui ouvrent la fiche)', /rptFichePage\(c\)/.test(extraireFonction('function ouvrirCmd(id)')));
+    test('temps réel et chargement : traces relues', /rptDepuisLigne\(r\)/.test(extraireFonction('function cmdAppliquerTempsReel(r)')) && /rptCharger\(/.test(extraireFonction('async function sbLoadAll()')));
+    const rc = extraireFonction('function reconcilierTournees()');
+    test('synchro des tournées inchangée (date changée = arrêt retiré, réajouté à la nouvelle date)', /if \(cmd\.date !== t\.date\) \{ change = true; return; \}/.test(rc) && !/rpt/.test(rc));
+    const m = fs.readdirSync(path.join(racine, 'supabase', 'migrations')).filter((f) => /^048/.test(f));
+    test('migration 048 : un seul fichier, numéro libre', m.length === 1 && m[0] === '048_commandes_reports.sql', m);
+    const sql = m.length ? fs.readFileSync(path.join(racine, 'supabase', 'migrations', m[0]), 'utf8') : '';
+    test('migration 048 : retour arrière écrit en tête, NON appliquée (dit en clair)', /RETOUR ARRIÈRE/.test(sql.slice(0, 3000)) && /NON APPLIQUÉE/.test(sql.slice(0, 3000)));
+  }
+
+  console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})().catch((e) => { console.error('ERREUR DU BANC :', e && e.stack || e); console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + (ko + 1) + ' échec(s)'); process.exit(1); });
