@@ -14139,11 +14139,13 @@ async function savCreer() {
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
   await sbSaveCommande(newCmd);
+  // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
+  var _savTourneeId = (document.getElementById('sav-date').value && type !== 'remboursement') ? savRangerTournee(newCmd) : null;
   closeModal('m-sav');
   renderCmds(); renderDash();
   var toastMsg = type === 'remboursement'
     ? '💸 SAV Remboursement créé (' + savId + ') — −' + montantRemb + ' € en ' + modeRemb
-    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — à ajouter à une tournée';
+    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — ' + (_savTourneeId ? 'rangé dans la tournée du ' + dateSav.split('-').reverse().join('/') + ' (' + _savTourneeId + ')' : 'à ajouter à une tournée');
   toast(toastMsg, 'ok');
   setTimeout(function(){ ouvrirCmd(savId); }, 300);
 }
@@ -14469,9 +14471,28 @@ function cmdEligibleTournee(cmd) {
   if (!cmd || !cmd.id) return false;
   if (!cmd.date || cmd.date.length < 10) return false;
   if ((cmd.transporteur || 'RANOU') === 'GLS') return false;
-  if (String(cmd.id).indexOf('#SAV') === 0) return false;
+  if (String(cmd.id).indexOf('#SAV') === 0 && !cmd._tourneeAuto) return false; // v7.5.214 : sauf SAV daté rangé à sa création (savRangerTournee)
   if (cmd.statut === 'livré' || cmd.statut === 'annulé') return false;
   return true;
+}
+
+// v7.5.214 (bug signalé par Borhen le 14/12) : un SAV enregistré AVEC une date de livraison rejoint la tournée de cette date.
+// Avant, la synchro automatique excluait tous les SAV (cmdEligibleTournee) : le SAV restait « à ajouter à une tournée » à la main.
+// On réutilise la synchro existante (reconcilierTournees, passe 2) : une SEULE logique d'ajout, rien de dupliqué. Le SAV est déclaré
+// éligible le temps d'UN appel (drapeau _tourneeAuto, retiré aussitôt, jamais enregistré) : les anciens SAV datés ne sont donc pas ramenés d'un coup.
+// Sans date saisie, ou pour un remboursement (rien à livrer ni à reprendre), le SAV n'est pas rangé. Renvoie l'identifiant de la tournée ou null.
+function savRangerTournee(cmd) {
+  try {
+    if (!cmd || String(cmd.id || '').indexOf('#SAV') !== 0) return null;
+    if (!cmd.date || cmd.date.length < 10) return null;
+    if (cmd.statut === 'livré' || cmd.statut === 'annulé') return null;
+    if (typeof tournees === 'undefined' || !Array.isArray(tournees)) return null;
+    var chercher = function(){ var t = tournees.find(function(x){ return x && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id; }); }); return t ? t.id : null; };
+    if (chercher()) return chercher();
+    cmd._tourneeAuto = true;
+    try { reconcilierTournees(); } finally { delete cmd._tourneeAuto; }
+    return chercher();
+  } catch(e) { console.warn('savRangerTournee:', e.message); return null; }
 }
 
 // v7.5.85b : SYNCHRO COMPLÈTE Commandes <-> Tournées (les 2 rubriques communiquent).

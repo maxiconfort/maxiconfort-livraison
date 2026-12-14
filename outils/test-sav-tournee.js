@@ -1,0 +1,66 @@
+// Banc de test « un SAV daté rejoint la tournée de sa date » (v7.5.214, 14/12/2026).
+// Usage : node outils/test-sav-tournee.js
+// Il EXTRAIT le vrai code de maxiconfort-v7.html (savRangerTournee, nextTourneeId, cmdEligibleTournee,
+// reconcilierTournees) et l'exécute dans un bac à sable : aucune connexion à la base, aucune donnée réelle.
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+function extraireFonction(signature) {
+  const i = html.indexOf(signature); if (i < 0) throw new Error('fonction introuvable : ' + signature);
+  let k = html.indexOf('{', i), n = 0, dansChaine = null, ech = false;
+  for (let p = k; p < html.length; p++) { const ch = html[p];
+    if (dansChaine) { if (ech) ech = false; else if (ch === String.fromCharCode(92)) ech = true; else if (ch === dansChaine) dansChaine = null; continue; }
+    if (ch === '/' && html[p + 1] === '/') { p = html.indexOf('\n', p); continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { dansChaine = ch; continue; }
+    if (ch === '{') n++; else if (ch === '}') { n--; if (n === 0) return html.slice(i, p + 1); } }
+  throw new Error('accolade non refermée : ' + signature);
+}
+let ok = 0, ko = 0;
+function test(nom, cond, detail) { if (cond) { ok++; console.log('  OK    ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (detail !== undefined ? ' — ' + JSON.stringify(detail).slice(0, 300) : '')); } }
+
+function bac(tournees, commandes) {
+  const sauvees = [];
+  const b = { console, Math, JSON, Array, Object, String, parseInt, tournees, commandes: commandes || [],
+    sbSaveTournee(t) { sauvees.push(JSON.parse(JSON.stringify(t))); }, renderTournees() {}, paiModeStop: (c) => (c && c.paie) || 'Espèces', _sauvees: sauvees };
+  vm.createContext(b);
+  ['function nextTourneeId', 'function cmdEligibleTournee', 'function savRangerTournee', 'function reconcilierTournees'].forEach((s) => vm.runInContext(extraireFonction(s), b));
+  return b;
+}
+const sav = (o) => Object.assign({ id: '#SAV1234567', client: 'Mme Test', tel: '0600000000', adresse: '1 rue X, 75001 Paris', produit: 'Échange — matelas', prix: 0, paie: 'Déjà payé', statut: 'en-attente', date: '2026-12-16', origine: 'SAV - Échange', transporteur: 'RANOU' }, o || {});
+
+console.log('SAV daté et tournée de cette date existante');
+{ const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [{ num: 1, cmdId: '#1', statut: 'en-attente' }], statut: 'préparée' };
+  const c = sav(); const b = bac([t], [c]); const id = vm.runInContext('savRangerTournee', b)(c);
+  test('renvoie la tournée existante T-5', id === 'T-5', id);
+  test('stop ajouté en 2e position', t.stops.length === 2 && t.stops[1].cmdId === '#SAV1234567' && t.stops[1].num === 2, t.stops);
+  test('tournée enregistrée une fois', b._sauvees.length === 1 && b._sauvees[0].id === 'T-5'); }
+
+console.log('SAV daté sans tournée ce jour-là : elle est créée');
+{ const c = sav(); const b = bac([{ id: 'T-9', date: '2026-12-15', livreur: 'RANOU', stops: [], statut: 'préparée' }], [c]); const id = vm.runInContext('savRangerTournee', b)(c);
+  test('nouvelle tournée T-10 à la date du SAV', id === 'T-10' && b.tournees.length === 2 && b.tournees[1].date === '2026-12-16', b.tournees); }
+
+console.log('Cas où le SAV n\'est PAS rangé');
+{ const b = bac([]); const f = vm.runInContext('savRangerTournee', b);
+  test('sans date', f(sav({ date: '' })) === null && b.tournees.length === 0);
+  test('livré', f(sav({ statut: 'livré' })) === null);
+  test('annulé', f(sav({ statut: 'annulé' })) === null);
+  test('commande ordinaire (pas un #SAV)', f(sav({ id: '#1500' })) === null);
+  test('rien enregistré', b._sauvees.length === 0); }
+console.log('Idempotence');
+{ const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }; const c = sav(); const b = bac([t], [c]); const f = vm.runInContext('savRangerTournee', b);
+  f(c); const id2 = f(c);
+  test('deuxième appel : pas de doublon', t.stops.length === 1 && id2 === 'T-5', t.stops); }
+console.log('Tournée terminée : on n\'y range pas');
+{ const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'terminée' }; const c = sav(); const b = bac([t], [c]); const id = vm.runInContext('savRangerTournee', b)(c);
+  test('une autre tournée est créée', id !== 'T-5' && b.tournees.length === 2, b.tournees); }
+console.log('La synchro automatique garde ce SAV et n\'en ramène pas d\'anciens');
+{ const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }; const c = sav(); const ancien = sav({ id: '#SAV7654321', date: '2026-11-20' });
+  const b = bac([t], [c, ancien]); vm.runInContext('savRangerTournee', b)(c); vm.runInContext('reconcilierTournees', b)();
+  test('le SAV reste dans sa tournée après la synchro', t.stops.some((s) => s.cmdId === '#SAV1234567'), t.stops);
+  test('un ancien SAV daté n\'est pas ramené', !b.tournees.some((x) => x.stops.some((s) => s.cmdId === '#SAV7654321')), b.tournees); }
+
+console.log('Branchement dans savCreer');
+{ const sc = extraireFonction('async function savCreer');
+  test('appelé après l\'enregistrement de la commande', sc.indexOf('await sbSaveCommande(newCmd)') < sc.indexOf('savRangerTournee(newCmd)'));
+  test('seulement si une date est saisie', /sav-date'\)\.value && type !== 'remboursement'\) \? savRangerTournee/.test(sc)); }
+
+console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
