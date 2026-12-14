@@ -1,7 +1,8 @@
 -- RETOUR ARRIÈRE de la 046 : fichier COMPLET, à exécuter tel quel. Aucune donnée supprimée (les alertes et événements restent).
 -- Les quatre fonctions ci-dessous sont la copie exacte de la 045 (vérifié par outils/test-046-pglite.js, qui exécute ce fichier).
 -- La colonne gls_benefice_evenements.secours (marque des livraisons de secours et des reprises) RESTE : la 045 ne la lit pas ; réappliquer la 046
--- la complète pour les secours écrits entre-temps.
+-- la complète pour les secours écrits entre-temps. Les traces « gls_suivi_retrait_incertain » du journal (ajout seul) RESTENT aussi :
+-- la 045 ne les lit pas ; réappliquer la 046 les relit (cycle incertain).
 begin;
 drop function if exists public.liv_benefice_jour(text);
 alter function interne.l045_benefice_jour(text) set schema public;

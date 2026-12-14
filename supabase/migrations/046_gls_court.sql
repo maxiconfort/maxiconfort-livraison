@@ -30,6 +30,11 @@
 --       et la ligne porte valeurs_regularisation = vrai (gls_valeurs_regularisation = nombre de commandes concernées). Même
 --       marquage pour une livraison inscrite par « Reprendre » (valeurs du jour de la reprise), alerte vue ou non. Aucune
 --       exception par préfixe d'identifiant (« #TEST… » compris).
+--    f. CYCLE INCERTAIN (durable, alerte vue ou non) : une commande qui a, à n'importe quel moment, une livraison de secours ou
+--       reprise, ou un retrait sans livraison inscrite après une panne (journal gls_suivi_retrait_incertain), garde PARTIELS tous
+--       ses jours : événements, pannes journalisées, retraits incertains (gls_cycles_incertains, ligne cycle_incertain = vrai).
+--       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Limite : une panne
+--       signalée par la SEULE alerte (journal en panne) n'a pas de date durable ; son jour n'est partiel que tant qu'elle est ouverte.
 --
 -- RETOUR ARRIÈRE : exécuter tel quel supabase/retours/046_gls_court_retour.sql (complet ; aucune donnée supprimée).
 
@@ -180,12 +185,19 @@ begin
         return null;
       end if;
     end if;
-    if v_der.nature = 'livre' and ((coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour')
+    if ((coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour')
          or (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)
              and (coalesce(old.litige_statut, '') = '' or lower(old.litige_statut) = any (v_fermes)))
          or (coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule'))) then
-      insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
-      values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
+      if v_der.nature = 'livre' then
+        insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
+        values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
+      -- 046 (avis Codex sur da9317e) : retrait sans livraison inscrite APRÈS une panne du suivi : la livraison a pu être perdue ; le
+      -- jour du retrait est tracé (cycle incertain). Si la trace échoue, le bloc de panne ci-dessous prend le relais.
+      elsif exists (select 1 from public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = new.id)
+            or exists (select 1 from public.drop_alertes where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id) then
+        perform interne.l041_journal('gls_suivi_retrait_incertain', new.id, null, null, null, jsonb_build_object('motif', 'aucune livraison inscrite'));
+      end if;
     end if;
   exception when others then
     v_err := left(sqlerrm, 200);
@@ -237,7 +249,7 @@ end $$;
 revoke all on function interne.l045_benefice_jour(text) from public, anon, authenticated;
 create or replace function public.liv_benefice_jour(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[];
+declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[];
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
   select count(*) into n from public.drop_alertes
@@ -257,14 +269,26 @@ begin
      and (e.secours or (e.nature = 'retour' and (select l.secours from public.gls_benefice_evenements l
                           where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id < e.id order by l.id desc limit 1)));
   v_reg := coalesce(v_reg, '{}');
-  if cardinality(v_reg) > 0 then
-    r := r || jsonb_build_object('gls', (select coalesce(jsonb_agg(case when x ->> 'cmd_id' = any (v_reg)
-             then x || jsonb_build_object('valeurs_regularisation', true) else x end order by i), '[]'::jsonb)
+  -- CYCLE INCERTAIN (avis Codex sur da9317e), durable, alerte vue ou non : commande ayant une livraison de secours ou reprise, ou un
+  -- retrait sans livraison inscrite, à N'IMPORTE QUEL moment de son cycle : chacun de ses jours (événement, panne journalisée,
+  -- retrait incertain) reste PARTIEL ; une relivraison de secours ne masque donc pas une livraison et un retour perdus avant elle
+  select array_agg(distinct x.cmd_id) into v_cyc from (
+      select e.cmd_id from public.gls_benefice_evenements e where e.jour = p_date::date
+      union select j.cmd_id from public.drop_journal j where j.action in ('gls_suivi_erreur', 'gls_suivi_retrait_incertain')
+                                                         and to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date) x
+   where exists (select 1 from public.gls_benefice_evenements s where s.cmd_id = x.cmd_id and s.secours)
+      or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_retrait_incertain');
+  v_cyc := coalesce(v_cyc, '{}');
+  if cardinality(v_reg) + cardinality(v_cyc) > 0 then
+    r := r || jsonb_build_object('gls', (select coalesce(jsonb_agg(x
+             || case when x ->> 'cmd_id' = any (v_reg) then jsonb_build_object('valeurs_regularisation', true) else '{}'::jsonb end
+             || case when x ->> 'cmd_id' = any (v_cyc) then jsonb_build_object('cycle_incertain', true) else '{}'::jsonb end order by i), '[]'::jsonb)
              from jsonb_array_elements(r -> 'gls') with ordinality g(x, i)));
   end if;
   return (r || jsonb_build_object('gls_alertes_ouvertes', n, 'gls_pannes_sans_alerte', p, 'gls_valeurs_regularisation', cardinality(v_reg),
+                                  'gls_cycles_incertains', cardinality(v_cyc),
                                   'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0 or p > 0
-                                                      or cardinality(v_reg) > 0))::json;
+                                                      or cardinality(v_reg) > 0 or cardinality(v_cyc) > 0))::json;
 end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction 045
@@ -292,7 +316,11 @@ begin
   if position('v_signale' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0
      or position('valeurs_regularisation' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-       where n.nspname = 'public' and p.proname = 'liv_benefice_jour')) = 0 then
+       where n.nspname = 'public' and p.proname = 'liv_benefice_jour')) = 0
+     or position('cycle_incertain' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname = 'liv_benefice_jour')) = 0
+     or position('gls_suivi_retrait_incertain' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0 then
     raise exception 'Auto-contrôle 046 : triple panne ou valeurs de régularisation non branchées. Migration annulée.'; end if;
 end $$;
 
