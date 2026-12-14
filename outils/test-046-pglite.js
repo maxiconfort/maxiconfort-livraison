@@ -171,8 +171,9 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('046 appliquée deux fois telle quelle (auto-contrôle passé)', err === null, err);
   const lignes046 = lireMigration('046_gls_court.sql').split('\n').filter((l) => l.trim() && !/^\s*--/.test(l)).length;
   // plafond relevé de 200 à 240 (avis Codex sur 65bcab4 : triple panne refusée, jours de livraison signalés, marque « secours »),
-  // puis à 260 (avis Codex sur da9317e : cycle incertain durable, retrait sans livraison inscrite tracé)
-  test('046 courte : ' + lignes046 + ' lignes de SQL hors commentaires (< 260)', lignes046 < 260);
+  // puis à 260 (avis Codex sur da9317e : cycle incertain durable, retrait sans livraison inscrite tracé), puis à 270 (avis Codex
+  // sur eeb4e92 : déclencheur posant la marque « secours » à la création, gardé après le retour arrière)
+  test('046 courte : ' + lignes046 + ' lignes de SQL hors commentaires (< 270)', lignes046 < 270);
   B = await jour();
   const memes = ['benefice', 'charges_ht', 'livraisons', 'commandes_comptees', 'commandes_incompletes', 'ventes_ht_comptees', 'couts_ht_comptes'].every((k) => JSON.stringify(B[k]) === JSON.stringify(B045[k]));
   test('bénéfice du jour : mêmes montants que la 045 (rien recalculé), alertes ouvertes : #N9 (livrée à la main) et #N2 (livrée puis retour), repérées à l’application', memes && B.gls_alertes_ouvertes === 2 && (await alerteOuverte('#N9')) && (await alerteOuverte('#N2')) && B.benefice_partiel === true, { b: B.benefice, n: B.gls_alertes_ouvertes });
@@ -649,6 +650,10 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const retour = lf(fs.readFileSync(path.join(racine, 'supabase', 'retours', '046_gls_court_retour.sql'), 'utf8'));
   const blocs = retour.split(/\n(?=create or replace function )/).slice(1).map((t) => t.split('\ncommit;')[0].trim());
   test('retour arrière : ses 4 fonctions sont la copie exacte de la 045', blocs.length === 4 && blocs.every((t) => m45.includes(t)), blocs.length);
+  // (avis Codex sur eeb4e92) livraison de SECOURS créée sous la 046, AVANT le retour arrière
+  const secoursDe = async (id) => { await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'' + id + '\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
+    await livreGls(id); await contexte(P); await db.exec(srcIns); await db.exec('reset role'); };
+  await cmd('#T22', [{ produitId: 'pa', qte: 1 }], 120); await secoursDe('#T22');
   err = null; await contexte(P); try { await db.exec(retour); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
   B = await jour();
   rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P4']);
@@ -659,9 +664,29 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'#T6\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
   await livreGls('#T6');
   await contexte(P); await db.exec(srcIns); await db.exec('reset role');
+  // (avis Codex sur eeb4e92) sous la 045 : secours #T23 créé ; #T22 et #T23 RÉGULARISÉS (valeurs actuelles) avant la réapplication ;
+  // le journal de la régularisation de #T23 est introuvable (ligne écartée à l'écriture : simulation)
+  await cmd('#T23', [{ produitId: 'pa', qte: 1 }], 120); await secoursDe('#T23');
+  await contexte(P); await db.exec(`create function public.test_journal_perdu() returns trigger language plpgsql as $$ begin
+    if new.cmd_id = '#T23' and new.action = 'gls_benefice_complete' then return null; end if; return new; end $$;
+    create trigger test_journal_perdu before insert on public.drop_journal for each row execute function public.test_journal_perdu();`); await db.exec('reset role');
+  await q(P, "update public.gls_benefice_evenements set jour = '2012-01-01' where cmd_id = '#T22'");
+  await q(P, "update public.gls_benefice_evenements set jour = '2012-01-02' where cmd_id = '#T23'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', ['2012-01-01']); await rpc('admin', 'public.liv_gls_regulariser($1)', ['2012-01-02']);
+  await contexte(P); await db.exec('drop trigger test_journal_perdu on public.drop_journal'); await db.exec('reset role');
+  const reg2223 = (await ev('#T22'))[0].benefice !== null && (await ev('#T23'))[0].benefice !== null
+    && (await nb("public.drop_journal where cmd_id = '#T23' and action = 'gls_benefice_complete'")) === 0;
   err = null; await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
   test('046 réappliquée après le retour arrière', err === null && (await jour()).gls_alertes_ouvertes !== undefined, err);
   test('livraison de secours écrite AVANT la 046 : marquée « secours » à l\'application', (await nb("public.gls_benefice_evenements where secours and cmd_id = '#T6'").catch((e) => e.message)) === 1);
+  for (const [id, d] of [['#T22', '2012-01-01'], ['#T23', '2012-01-02']]) {
+    for (const id2 of ['#T22', '#T23', '#T6']) await voir(id2);
+    const Bx = await rpc('admin', 'public.liv_benefice_jour($1)', [d]);
+    const lx = (Bx.gls || []).find((x) => x.cmd_id === id) || {};
+    test('secours ' + (id === '#T22' ? 'créé sous la 046' : 'créé sous la 045, journal de régularisation introuvable') + ', retour à la 045, régularisé sous la 045, 046 réappliquée : toujours « secours », jour PARTIEL, jamais complet',
+      reg2223 && (await nb("public.gls_benefice_evenements where secours and cmd_id = $1", [id])) === 1 && Bx.benefice_partiel === true && lx.valeurs_regularisation === true,
+      { reg2223, p: Bx.benefice_partiel, lx });
+  }
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);

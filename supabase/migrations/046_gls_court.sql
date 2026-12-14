@@ -111,6 +111,15 @@ update public.gls_benefice_evenements e set secours = true
  where e.nature = 'livre' and not e.secours
    and (e.vente_ttc is null or exists (select 1 from public.drop_journal j where j.details ->> 'evenement' = e.id::text
           and (j.action = 'gls_suivi_repris' or (j.action = 'gls_benefice_complete' and j.details -> 'avant' ->> 'vente_ttc' is null))));
+-- (avis Codex sur eeb4e92) marque posée À LA CRÉATION par la base elle-même : toute livraison inscrite SANS vente (secours, 045 ou
+-- 046) est marquée « secours ». Ce déclencheur RESTE après le retour arrière : un secours créé sous la 045 puis régularisé avant
+-- la réapplication garde sa marque, même si le journal de la régularisation est introuvable. Une vente inconnue au calcul est
+-- marquée aussi (incertaine : jour PARTIEL, jamais un faux « complet »).
+create or replace function interne.l046_secours_marque() returns trigger language plpgsql as $$
+begin if new.nature = 'livre' and new.vente_ttc is null then new.secours := true; end if; return new; end $$;
+revoke all on function interne.l046_secours_marque() from public, anon, authenticated;
+drop trigger if exists gls_secours_marque on public.gls_benefice_evenements;
+create trigger gls_secours_marque before insert on public.gls_benefice_evenements for each row execute function interne.l046_secours_marque();
 
 -- 2 a. REPRISE : n'écrit que ce que la 045 savait écrire, et ne ferme l'alerte que sur une certitude ; la livraison inscrite est
 --      marquée « secours » (valeurs actuelles) : ses jours restent PARTIELS même une fois l'alerte vue
