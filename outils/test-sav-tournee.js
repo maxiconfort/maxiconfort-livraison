@@ -145,6 +145,13 @@ console.log("Invariant de l appli : l ajout MANUEL a une tournee aligne la date 
   test("ajout manuel : la date de la commande est alignee sur la tournee cible (c.date = date)", ajout.indexOf('c.date = date;') >= 0);
   test("ajout manuel : la commande est retiree des AUTRES tournees (hors arrets livres)", ajout.indexOf("autre.stops.filter(function(s){ return !(s.cmdId === c.id && s.statut !== 'livré'); })") >= 0); }
 
+console.log("Avis Codex PR 50 sur 726cfc4 : SAV en GLS (expedie en province) = jamais en tournee");
+{ const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' };
+  const c = sav({ transporteur: 'GLS' }); const b = bac([t], [c]);
+  test("SAV en GLS : non range, aucune tournee creee", vm.runInContext('savRangerTournee', b)(c) === null && t.stops.length === 0 && b.tournees.length === 1, b.tournees);
+  const sc = extraireFonction('async function savCreer');
+  test("savCreer cree TOUJOURS le SAV en RANOU (le cas GLS ne vient que d une modification ulterieure)", sc.indexOf("transporteur: 'RANOU'") >= 0 && sc.indexOf("transporteur: 'GLS'") < 0); }
+
 console.log("savCreer EXECUTE avec reponses simulees de la base");
 function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
   const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
