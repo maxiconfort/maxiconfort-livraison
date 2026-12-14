@@ -48,6 +48,8 @@
 --    f. CYCLE INCERTAIN (durable, alerte vue ou non) : une commande qui a, à n'importe quel moment, une livraison de secours ou
 --       reprise, ou un retrait sans livraison inscrite après une panne (journal gls_suivi_retrait_incertain), garde PARTIELS tous
 --       ses jours : événements, pannes journalisées, retraits incertains (gls_cycles_incertains, ligne cycle_incertain = vrai).
+--       Une LIVRAISON perdue (livraison et secours en échec, alerte et journal écrits) aussi, tant qu'aucune livraison n'est
+--       inscrite après la panne (alerte vue ou non) ; de même un retrait en échec tant qu'aucun retrait n'est inscrit après.
 --       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Une panne que seule
 --       l'alerte pourrait signaler (journal et secours en panne) est refusée (b) : jamais de cycle sans trace durable.
 --
@@ -329,8 +331,11 @@ begin
       or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_retrait_incertain')
       -- (avis Codex sur 509a01f) retrait (retour, annulation, litige) en échec, PAS ENCORE CORRIGÉ (aucun retrait inscrit depuis) :
       -- incertain que l'alerte soit vue ou non ; redevient normal dès que le retrait est inscrit
-      or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and k.details ->> 'transition' in ('retour', 'annule', 'litige')
-                   and not exists (select 1 from public.gls_benefice_evenements t where t.cmd_id = k.cmd_id and t.nature = 'retour' and t.cree_at >= k.cree_at));
+      -- (avis Codex sur 6e01320) de même une LIVRAISON en échec (livraison et secours non écrits, alerte et journal écrits) : PARTIEL
+      -- tant qu'aucune livraison n'est inscrite après la panne, alerte vue ou non (état réel, jamais l'alerte)
+      or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and k.details ->> 'transition' in ('retour', 'annule', 'litige', 'livre')
+                   and not exists (select 1 from public.gls_benefice_evenements t where t.cmd_id = k.cmd_id and t.cree_at >= k.cree_at
+                                     and t.nature = case when k.details ->> 'transition' = 'livre' then 'livre' else 'retour' end));
   v_cyc := coalesce(v_cyc, '{}');
   -- (avis Codex sur 82ea965, 2) MÊME périmètre pour les marques et leur comptage : une commande « #TEST… » marquée (comptée, sans
   -- exception de préfixe) est absente des lignes de la 045 → sa ligne est AJOUTÉE, hors bilan (montant « — », jamais compté) ;

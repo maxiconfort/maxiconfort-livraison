@@ -655,6 +655,41 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('secours régularisé, retour, relivraison NORMALE le même jour : secours et son retrait marqués, nouvelle livraison NON marquée',
     l24.join(',') === 'livre:true,retour:true,livre:false' && J24.gls_valeurs_regularisation === 1 && J24.benefice_partiel === true, { l24, n: J24.gls_valeurs_regularisation });
 
+  console.log('\nB nonies bis. 046 — avis Codex sur 6e01320 : livraison perdue (livraison ET secours en échec, alerte et journal écrits), alerte VUE');
+  // la livraison et son secours ne s'écrivent pas ; l'alerte et le journal oui : mise à jour acceptée. Une fois l'alerte vue, le jour
+  // ne doit JAMAIS redevenir complet tant qu'aucune livraison n'est inscrite après la panne (critère sur l'état réel, pas l'alerte)
+  const livraisonPerdue = async (id, d) => { await cmd(id, [{ produitId: 'pa', qte: 1 }], 120); await panne(id);
+    let e = null; try { await livreGls(id); } catch (x) { e = x.message; } await finPanne(id);
+    await daterDernier(id, 'gls_suivi_erreur', d); return e; };
+  const errL = await livraisonPerdue('#T29', '2015-01-01 12:00 Europe/Paris');
+  const jL = ((await q(P, "select details from public.drop_journal where cmd_id = '#T29' and action = 'gls_suivi_erreur'"))[0] || {}).details || {};
+  const ouvL = await alerteOuverte('#T29'); await voir('#T29');
+  const J29 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-01-01']);
+  test('livraison ET secours en échec, alerte et journal écrits, alerte VUE : jour de la panne toujours PARTIEL (livraison perdue non corrigée)',
+    errL === null && (await ev('#T29')).length === 0 && ouvL && jL.alerte === true && jL.transition === 'livre'
+    && J29.gls_alertes_ouvertes === 0 && J29.gls_pannes_sans_alerte === 0 && J29.benefice_partiel === true && J29.gls_cycles_incertains === 1,
+    { errL, jL, a: J29.gls_alertes_ouvertes, s: J29.gls_pannes_sans_alerte, p: J29.benefice_partiel, n: J29.gls_cycles_incertains });
+  // correction : livraison inscrite normalement ensuite (gls-sync la refait) → plus partiel
+  await maj('#T29', "gls_livraison_etat = 'en_transit'"); await maj('#T29', "gls_livraison_etat = 'livre'");
+  const J29b = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-01-01']);
+  test('… livraison inscrite ensuite (sans secours) : jour de la panne plus partiel',
+    (await ev('#T29')).map((x) => x.nature).join(',') === 'livre' && (await nb("public.gls_benefice_evenements where cmd_id = '#T29' and secours")) === 0
+    && J29b.benefice_partiel === false && J29b.gls_cycles_incertains === 0, { p: J29b.benefice_partiel, n: J29b.gls_cycles_incertains });
+  // correction par « Reprendre » : livraison inscrite (plus « perdue ») mais aux valeurs du jour de la reprise → règle e : PARTIEL (secours)
+  await livraisonPerdue('#T30', '2015-02-01 12:00 Europe/Paris'); await voir('#T30');
+  const J30 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-02-01']);
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T30']);
+  const J30b = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-02-01']);
+  test('… même panne, alerte vue : PARTIEL ; « Reprendre » inscrit la livraison au jour de la panne, jour PARTIEL au titre de la reprise (valeurs de régularisation)',
+    J30.benefice_partiel === true && J30.gls_cycles_incertains === 1 && J30.gls_valeurs_regularisation === 0
+    && rp.ok === true && J30b.benefice_partiel === true && J30b.gls_valeurs_regularisation === 1, { J30p: J30.benefice_partiel, rp, J30b: J30b.benefice_partiel });
+  // témoin sans panne : livraison ordinaire, jour complet (inchangé)
+  await cmd('#T31', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#T31');
+  await q(P, "update public.gls_benefice_evenements set jour = '2015-03-01' where cmd_id = '#T31'");
+  const J31 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-03-01']);
+  test('témoin sans panne : jour complet, aucun cycle incertain', J31.benefice_partiel === false && J31.gls_cycles_incertains === 0 && (J31.gls || []).some((x) => x.cmd_id === '#T31' && x.benefice !== null && x.cycle_incertain !== true),
+    { p: J31.benefice_partiel, n: J31.gls_cycles_incertains, l: (J31.gls || []).filter((x) => x.cmd_id === '#T31') });
+
   console.log('\nB decies. 046 — avis Codex sur 8b16235 : « Reprendre » seulement sur UN cycle établi ; « livrées » avant le 01/12 signalées');
   // 1. DEUX cycles perdus (livraison J1, retour J2, relivraison J3, retour J4 ; tout en panne) : la reprise inscrirait une seule
   //    livraison (J1) et un seul retour (J4), mauvaises dates → REFUSÉE (cycle_a_verifier), rien inscrit, alerte gardée
