@@ -14,7 +14,9 @@
 --       rien n'est écrit, l'alerte reste ouverte, réponse « cycle_a_verifier » (l'administrateur vérifie, corrige, puis marque
 --       l'alerte vue). Livraison absente : inscrite comme en 045, mais « Reprendre » ne ferme JAMAIS l'alerte : le journal
 --       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue. Aucune panne
---       journalisée : jour réel de livraison inconnu → reprise REFUSÉE (« date_inconnue »), rien n'est écrit.
+--       journalisée : jour réel de livraison inconnu → reprise REFUSÉE (« date_inconnue »), rien n'est écrit. Retrait repris :
+--       inscrit au jour de sa trace datée « retrait incertain » ; sans cette trace, reprise REFUSÉE de même. Le jour de la
+--       reprise (journal gls_suivi_repris) compte aussi parmi les jours du cycle incertain (f).
 --    b. toute panne du suivi rouvre son alerte, même au message identique, et même si le journal est en panne (en 045 le
 --       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte). Si c'est l'ALERTE qui échoue, la panne
 --       journalisée rend PARTIEL le bénéfice de son jour ET de chaque jour où la commande a un événement GLS (jour de livraison
@@ -111,7 +113,7 @@ update public.gls_benefice_evenements e set secours = true
 --      marquée « secours » (valeurs actuelles) : ses jours restent PARTIELS même une fois l'alerte vue
 create or replace function public.liv_gls_reprendre(p_cmd text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare c record; v_id bigint; v_ret bigint; v_jour date; v_der record; v_err text; v_retire boolean;
+declare c record; v_id bigint; v_ret bigint; v_jour date; v_jret date; v_der record; v_err text; v_retire boolean;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
@@ -125,19 +127,21 @@ begin
   end if;
   if coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee'); end if;
   v_jour := (select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd);
-  -- (avis Codex sur 2469ff8) aucune panne journalisée : le jour réel de la livraison est INCONNU ; l'inscrire aujourd'hui laisserait
-  -- le vrai jour affiché complet → refusée, alerte gardée (l'administrateur vérifie et corrige à la main)
-  if v_jour is null then perform interne.l041_journal('gls_suivi_reprise_refusee', p_cmd, null, null, null, jsonb_build_object('motif', 'date_inconnue'));
-    return json_build_object('ok', false, 'erreur', 'date_inconnue', 'detail', 'aucune panne journalisée : jour réel de livraison inconnu ; vérifier dans le suivi GLS, corriger, puis marquer l''alerte vue'); end if;
   v_retire := coalesce(c.gls_livraison_etat, '') = 'retour' or coalesce(c.statut, '') in ('annulé', 'annule')
               or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes));
+  -- jour réel du RETRAIT : sa trace datée « retrait incertain » (avis Codex sur 6853f01), jamais le jour de la reprise
+  v_jret := (select max((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_retrait_incertain' and j.cmd_id = p_cmd);
+  -- (avis Codex sur 2469ff8 et 6853f01) jour réel de la livraison (aucune panne journalisée) ou du retrait (aucune trace datée)
+  -- INCONNU : l'inscrire aujourd'hui laisserait le vrai jour affiché complet → refusée, alerte gardée (vérification à la main)
+  if v_jour is null or (v_retire and v_jret is null) then perform interne.l041_journal('gls_suivi_reprise_refusee', p_cmd, null, null, null, jsonb_build_object('motif', 'date_inconnue'));
+    return json_build_object('ok', false, 'erreur', 'date_inconnue', 'detail', 'jour réel de la livraison ou du retour inconnu (rien de journalisé) ; vérifier dans le suivi GLS, corriger, puis marquer l''alerte vue'); end if;
   begin
     v_id := interne.l045_gls_livre_inserer(p_cmd, v_jour);
     update public.gls_benefice_evenements set secours = true where id = v_id;
     select * into v_der from public.gls_benefice_evenements where id = v_id;
     if v_retire then
       insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
-      values (p_cmd, 'retour', (now() at time zone 'Europe/Paris')::date, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis,
+      values (p_cmd, 'retour', v_jret, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis,
               v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat)
       returning id into v_ret;
     end if;
@@ -292,7 +296,7 @@ begin
   -- retrait incertain) reste PARTIEL ; une relivraison de secours ne masque donc pas une livraison et un retour perdus avant elle
   select array_agg(distinct x.cmd_id) into v_cyc from (
       select e.cmd_id from public.gls_benefice_evenements e where e.jour = p_date::date
-      union select j.cmd_id from public.drop_journal j where j.action in ('gls_suivi_erreur', 'gls_suivi_retrait_incertain')
+      union select j.cmd_id from public.drop_journal j where j.action in ('gls_suivi_erreur', 'gls_suivi_retrait_incertain', 'gls_suivi_repris')
                                                          and to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date) x
    where exists (select 1 from public.gls_benefice_evenements s where s.cmd_id = x.cmd_id and s.secours)
       or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_retrait_incertain');

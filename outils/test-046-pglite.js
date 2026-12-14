@@ -561,6 +561,31 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T16')).length === 0 && (await alerteOuverte('#T16')), { rp, e: await ev('#T16') });
   await voir('#T16');
 
+  console.log('\nB septies. 046 — avis Codex sur 6853f01 : le RETOUR repris est daté au jour réel tracé, sinon reprise refusée');
+  // J1 livraison perdue (journalisée), J2 retour (trace « retrait incertain » datée), J3 « Reprendre » ; alerte vue ensuite
+  await cmd('#T17', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T17'); await livreGls('#T17'); await finPanne('#T17');
+  await dater('#T17', 'gls_suivi_erreur', '2010-01-01 12:00 Europe/Paris');
+  await maj('#T17', "gls_livraison_etat = 'retour', statut = 'en-route'");
+  await dater('#T17', 'gls_suivi_retrait_incertain', '2010-01-02 12:00 Europe/Paris');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T17']);
+  await dater('#T17', 'gls_suivi_repris', '2010-01-03 12:00 Europe/Paris');
+  await voir('#T17');
+  const e17 = (await ev('#T17')).map((x) => x.nature + ':' + new Date(x.jour).toISOString().slice(0, 10)).join(',');
+  const K = []; for (const d of ['2010-01-01', '2010-01-02', '2010-01-03']) K.push(await rpc('admin', 'public.liv_benefice_jour($1)', [d]));
+  test('livraison J1, retour J2, reprise J3 : retour inscrit au jour RÉEL tracé (J2), pas au jour de la reprise',
+    rp.ok === true && rp.retour === true && e17 === 'livre:2010-01-01,retour:2010-01-02', { rp, e17 });
+  test('… alerte vue : J1, J2 et J3 jamais affichés complets', K.every((B) => B.gls_alertes_ouvertes === 0 && B.benefice_partiel === true),
+    K.map((B) => B.benefice_partiel));
+  // retour SANS trace datée (écrit avant la 046 ou sans trace) : jour réel du retour inconnu → reprise REFUSÉE
+  await cmd('#T18', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T18'); await livreGls('#T18'); await finPanne('#T18');
+  await contexte(P); await db.exec('alter table public.commandes disable trigger commandes_gls_045'); await db.exec('reset role');
+  await maj('#T18', "gls_livraison_etat = 'retour', statut = 'en-route'");
+  await contexte(P); await db.exec('alter table public.commandes enable trigger commandes_gls_045'); await db.exec('reset role');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T18']);
+  test('retour sans trace datée : « Reprendre » REFUSÉE (date_inconnue), rien inscrit, alerte gardée',
+    rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T18')).length === 0 && (await alerteOuverte('#T18')), { rp, e: await ev('#T18') });
+  await voir('#T18');
+
   // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
   await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");
   await cmd('#R2', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R2', "statut = 'livré'");
