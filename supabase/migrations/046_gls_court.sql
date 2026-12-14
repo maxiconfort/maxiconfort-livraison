@@ -26,7 +26,9 @@
 --       l'écran affiche « Bénéfice PARTIEL ».
 --    e. livraison notée EN SECOURS (sans les valeurs du jour) : marquée (colonne secours, durable). « Régulariser » la complète
 --       avec les valeurs ACTUELLES, qui ne sont pas celles de la livraison : ses jours (livraison et retrait) restent PARTIELS
---       et la ligne porte valeurs_regularisation = vrai (gls_valeurs_regularisation = nombre de commandes concernées).
+--       et la ligne porte valeurs_regularisation = vrai (gls_valeurs_regularisation = nombre de commandes concernées). Même
+--       marquage pour une livraison inscrite par « Reprendre » (valeurs du jour de la reprise), alerte vue ou non. Aucune
+--       exception par préfixe d'identifiant (« #TEST… » compris).
 --
 -- RETOUR ARRIÈRE : exécuter tel quel supabase/retours/046_gls_court_retour.sql (complet ; aucune donnée supprimée).
 
@@ -88,7 +90,16 @@ begin
 end $$;
 revoke all on function interne.l045_cout_piece(bigint) from public, anon, authenticated;
 
--- 2 a. REPRISE : n'écrit que ce que la 045 savait écrire, et ne ferme l'alerte que sur une certitude
+-- 2 e. livraison notée en SECOURS ou inscrite par « Reprendre » (valeurs du jour de la reprise, pas de la livraison) : marquage
+--      durable ; celles écrites avant la 046 sont repérées (vente vide, complément ou reprise retrouvés au journal)
+alter table public.gls_benefice_evenements add column if not exists secours boolean not null default false;
+update public.gls_benefice_evenements e set secours = true
+ where e.nature = 'livre' and not e.secours
+   and (e.vente_ttc is null or exists (select 1 from public.drop_journal j where j.details ->> 'evenement' = e.id::text
+          and (j.action = 'gls_suivi_repris' or (j.action = 'gls_benefice_complete' and j.details -> 'avant' ->> 'vente_ttc' is null))));
+
+-- 2 a. REPRISE : n'écrit que ce que la 045 savait écrire, et ne ferme l'alerte que sur une certitude ; la livraison inscrite est
+--      marquée « secours » (valeurs actuelles) : ses jours restent PARTIELS même une fois l'alerte vue
 create or replace function public.liv_gls_reprendre(p_cmd text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare c record; v_id bigint; v_ret bigint; v_jour date; v_der record; v_err text; v_retire boolean;
@@ -110,6 +121,7 @@ begin
               or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes));
   begin
     v_id := interne.l045_gls_livre_inserer(p_cmd, v_jour);
+    update public.gls_benefice_evenements set secours = true where id = v_id;
     select * into v_der from public.gls_benefice_evenements where id = v_id;
     if v_retire then
       insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
@@ -129,13 +141,6 @@ begin
 end $$;
 revoke all on function public.liv_gls_reprendre(text) from public, anon, authenticated;
 grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle administrateur vérifié DANS la fonction
-
--- 2 e. livraison notée en SECOURS : marquage durable ; celles écrites par la 045 (vente vide, ou complétée depuis selon le journal)
-alter table public.gls_benefice_evenements add column if not exists secours boolean not null default false;
-update public.gls_benefice_evenements e set secours = true
- where e.nature = 'livre' and not e.secours
-   and (e.vente_ttc is null or exists (select 1 from public.drop_journal j where j.action = 'gls_benefice_complete'
-          and j.details ->> 'evenement' = e.id::text and j.details -> 'avant' ->> 'vente_ttc' is null));
 
 -- 2 b. panne du suivi GLS (déclencheur de la 045 remplacé, calcul inchangé) : alerte et journal écrits SÉPARÉMENT
 create or replace function interne.l045_gls_suivi() returns trigger
@@ -240,9 +245,10 @@ begin
           or exists (select 1 from public.gls_benefice_evenements e where e.cmd_id = j.cmd_id and e.jour = p_date::date))
      and not exists (select 1 from public.drop_alertes a where a.type = 'a_regulariser' and a.cle = 'gls_suivi:' || j.cmd_id
                        and a.cree_at >= j.cree_at);   -- alerte (ré)écrite APRÈS la panne : seule preuve qu'elle l'a signalée
-  -- livraison de SECOURS (et ses retraits) : valeurs de régularisation, pas celles de la livraison → jour PARTIEL, ligne marquée
+  -- livraison de SECOURS ou reprise (et ses retraits) : valeurs de régularisation, pas celles de la livraison → jour PARTIEL, ligne
+  -- marquée ; AUCUNE exception par préfixe d'identifiant
   select array_agg(distinct e.cmd_id) into v_reg from public.gls_benefice_evenements e
-   where e.jour = p_date::date and e.cmd_id not like '#TEST%'
+   where e.jour = p_date::date
      and (e.secours or (e.nature = 'retour' and (select l.secours from public.gls_benefice_evenements l
                           where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id < e.id order by l.id desc limit 1)));
   v_reg := coalesce(v_reg, '{}');

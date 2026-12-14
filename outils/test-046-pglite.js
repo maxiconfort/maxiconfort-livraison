@@ -403,7 +403,33 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await q(P, "update public.gls_benefice_evenements set jour = '2004-01-02' where cmd_id = '#T5' and nature = 'retour'");
   const B5r = await rpc('admin', 'public.liv_benefice_jour($1)', ['2004-01-02']);
   test('retrait d\'une livraison de secours régularisée : son jour aussi PARTIEL et marqué', B5r.benefice_partiel === true && B5r.gls_valeurs_regularisation === 1, B5r.gls_valeurs_regularisation);
-  test('livraisons normales jamais marquées « secours »', (await nb("public.gls_benefice_evenements where secours and cmd_id not in ('#P5', '#T5')").catch((e) => e.message)) === 0);
+  // avis Codex sur 3d217f7, 1 : aucun préfixe d'identifiant ne dispense du marquage (secours régularisé d'une commande « #TEST… »)
+  await cmd('#TEST-T7', [{ produitId: 'pa', qte: 1 }], 120);
+  await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'#TEST-T7\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
+  await livreGls('#TEST-T7');
+  await contexte(P); await db.exec(srcIns); await db.exec('reset role');
+  await voir('#TEST-T7');
+  await q(P, "update public.gls_benefice_evenements set jour = '2005-01-01' where cmd_id = '#TEST-T7'");
+  await rpc('admin', 'public.liv_gls_regulariser($1)', ['2005-01-01']);
+  const B7 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2005-01-01']);
+  test('secours régularisé d\'une commande « #TEST… » : jour PARTIEL quand même (aucune exclusion par préfixe)',
+    (await ev('#TEST-T7'))[0].benefice !== null && B7.gls_alertes_ouvertes === 0 && B7.benefice_partiel === true && B7.gls_valeurs_regularisation === 1,
+    { p: B7.benefice_partiel, n: B7.gls_valeurs_regularisation });
+  // avis Codex sur 3d217f7, 2 : « Reprendre » après une panne totale inscrit aux valeurs ACTUELLES → marqué, jours PARTIELS, même alerte vue
+  await cmd('#T8', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T8'); await livreGls('#T8'); await maj('#T8', "gls_livraison_etat = 'retour'"); await finPanne('#T8');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T8']);
+  await voir('#T8');
+  await q(P, "update public.gls_benefice_evenements set jour = '2006-01-01' where cmd_id = '#T8' and nature = 'livre'");
+  await q(P, "update public.gls_benefice_evenements set jour = '2006-01-02' where cmd_id = '#T8' and nature = 'retour'");
+  const B8 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2006-01-01']), B8r = await rpc('admin', 'public.liv_benefice_jour($1)', ['2006-01-02']);
+  const l8 = (B8.gls || []).find((x) => x.cmd_id === '#T8') || {};
+  test('« Reprendre » après panne totale, alerte VUE ensuite : livraison marquée « secours », jours de livraison et de retrait PARTIELS',
+    rp.ok && rp.retour === true && B8.gls_alertes_ouvertes === 0 && B8.benefice_partiel === true && l8.valeurs_regularisation === true
+    && B8r.benefice_partiel === true && B8r.gls_valeurs_regularisation === 1
+    && (await nb("public.gls_benefice_evenements where secours and cmd_id = '#T8' and nature = 'livre'").catch((e) => e.message)) === 1,
+    { rp, p: B8.benefice_partiel, l8, pr: B8r.benefice_partiel });
+  const marques = (await q(P, "select string_agg(distinct cmd_id, ',' order by cmd_id) as l from public.gls_benefice_evenements where secours"))[0].l;
+  test('seules les livraisons de secours et les reprises sont marquées « secours »', marques === '#P5,#P6,#P7,#P9,#T5,#T8,#TEST-T7', marques);   // #P6 #P7 #P9 #T8 : reprises ; #P5 #T5 #TEST-T7 : secours
 
   // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
   await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");
