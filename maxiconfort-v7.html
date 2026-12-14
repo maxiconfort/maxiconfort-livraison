@@ -14473,7 +14473,14 @@ function autoPlanifierTournee(cmd, ancienneDate) {
     }
     reconcilierTournees();
     var dateChangee = (ancienneDate !== undefined) && (String(ancienneDate || '') !== String(cmd.date || ''));
-    if (dateAvant !== null && dateChangee) savRangerTournee(cmd);
+    // v7.5.214 (retour de Borhen le 14/12 : « je modifie un ancien SAV, je mets la date d'aujourd'hui, ça ne rejoint pas la tournée ») :
+    // un ANCIEN SAV n'est dans aucune tournée (dateAvant === null) ; on le range donc aussi quand sa date a changé, ou quand il a une date
+    // d'aujourd'hui ou à venir et n'est dans aucune tournée. Jamais pour un SAV daté dans le passé et non modifié (pas de tournée passée ressuscitée),
+    // ni pour un remboursement, reconnu à son TYPE (origine « SAV - Reprise + Remboursement », comme à la création : un remboursement par avoir a un montant à 0, pas négatif) et, en plus, à un montant encaissé négatif.
+    if (cmd && String(cmd.id || '').indexOf('#SAV') === 0 && cmd.date && String(cmd.origine || '').indexOf('Remboursement') < 0 && (parseFloat(cmd.montantEnc) || 0) >= 0) {
+      var _dj = new Date(); var _ajd = _dj.getFullYear() + '-' + String(_dj.getMonth() + 1).padStart(2, '0') + '-' + String(_dj.getDate()).padStart(2, '0');
+      if (dateChangee || (dateAvant === null && String(cmd.date) >= _ajd)) savRangerTournee(cmd);
+    }
   } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
 }
 

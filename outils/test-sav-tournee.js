@@ -19,7 +19,7 @@ function test(nom, cond, detail) { if (cond) { ok++; console.log('  OK    ' + no
 
 function bac(tournees, commandes) {
   const sauvees = [];
-  const b = { console, Math, JSON, Array, Object, String, parseInt, tournees, commandes: commandes || [],
+  const b = { console, Math, JSON, Array, Object, String, parseInt, Date, parseFloat, tournees, commandes: commandes || [],
     sbSaveTournee(t) { sauvees.push(JSON.parse(JSON.stringify(t))); }, renderTournees() {}, paiModeStop: (c) => (c && c.paie) || 'Espèces', _sauvees: sauvees };
   vm.createContext(b);
   ['function autoPlanifierTournee', 'function nextTourneeId', 'function cmdEligibleTournee', 'function savRangerTournee', 'function reconcilierTournees'].forEach((s) => vm.runInContext(extraireFonction(s), b));
@@ -68,7 +68,30 @@ console.log("Date d une modification de SAV : il suit sa date");
   test('drapeau temporaire retiré', c._tourneeAuto === undefined);
   const hors = sav({ id: '#SAV7777777' }); const b2 = bac([{ id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }], [hors]);
   vm.runInContext('autoPlanifierTournee', b2)(hors, '2026-12-16');
-  test("un SAV qui etait dans aucune tournee n y est pas mis d office", b2.tournees[0].stops.length === 0, b2.tournees[0].stops);
+  // Retour de Borhen le 14/12 : un ANCIEN SAV (dans aucune tournee) dont on met la date d aujourd hui doit rejoindre la tournee d aujourd hui.
+  const dj = new Date(); const ajd = dj.getFullYear() + '-' + String(dj.getMonth() + 1).padStart(2, '0') + '-' + String(dj.getDate()).padStart(2, '0');
+  const vieux = sav({ id: '#SAV7777777', date: ajd }); const bv = bac([], [vieux]);
+  vm.runInContext('autoPlanifierTournee', bv)(vieux, '2026-11-20');
+  test("ANCIEN SAV hors tournee, date changee pour aujourd hui : il rejoint la tournee d aujourd hui", bv.tournees.length === 1 && bv.tournees[0].date === ajd && bv.tournees[0].stops.some((x) => x.cmdId === '#SAV7777777'), bv.tournees);
+  test("drapeau temporaire retire", vieux._tourneeAuto === undefined);
+  const vieuxPasse = sav({ id: '#SAV7777778', date: '2026-11-20' }); const bp = bac([], [vieuxPasse]);
+  vm.runInContext('autoPlanifierTournee', bp)(vieuxPasse, '2026-11-20');
+  test("ANCIEN SAV date dans le passe et NON modifie : aucune tournee passee ressuscitee", bp.tournees.length === 0, bp.tournees);
+  const futur = sav({ id: '#SAV7777779', date: '2099-01-05' }); const bf = bac([], [futur]);
+  vm.runInContext('autoPlanifierTournee', bf)(futur, '2099-01-05');
+  test("SAV date a venir, dans aucune tournee, simplement enregistre : range", bf.tournees.length === 1 && bf.tournees[0].stops.length === 1, bf.tournees);
+  const remb = sav({ id: '#SAV7777780', date: ajd, montantEnc: -50 }); const br = bac([], [remb]);
+  vm.runInContext('autoPlanifierTournee', br)(remb, '2026-11-20');
+  const avoir = sav({ id: '#SAV7777782', date: ajd, origine: 'SAV - Reprise + Remboursement', paie: 'Avoir', montantEnc: 0 }); const ba = bac([], [avoir]);
+  vm.runInContext('autoPlanifierTournee', ba)(avoir, '2026-11-20');
+  test("remboursement par AVOIR (montant 0, type remboursement), date changee : jamais range (avis Codex PR 51)", ba.tournees.length === 0, ba.tournees);
+  const avoir2 = sav({ id: '#SAV7777783', date: '2099-01-05', origine: 'SAV - Reprise + Remboursement', paie: 'Avoir', montantEnc: 0 }); const ba2 = bac([], [avoir2]);
+  vm.runInContext('autoPlanifierTournee', ba2)(avoir2, '2099-01-05');
+  test("remboursement par AVOIR date a venir, simplement enregistre : jamais range", ba2.tournees.length === 0, ba2.tournees);
+  test("remboursement (montant negatif), date changee : jamais range", br.tournees.length === 0, br.tournees);
+  const gls = sav({ id: '#SAV7777781', date: ajd, transporteur: 'GLS' }); const bg = bac([], [gls]);
+  vm.runInContext('autoPlanifierTournee', bg)(gls, '2026-11-20');
+  test("ancien SAV en GLS, date changee : jamais range", bg.tournees.length === 0, bg.tournees);
   const t3 = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }; const c3 = sav(); const b3 = bac([t3], [c3]); vm.runInContext('savRangerTournee', b3)(c3);
   c3.date = ''; vm.runInContext('autoPlanifierTournee', b3)(c3, '2026-12-16');
   test('date effacée : retiré, pas replacé', t3.stops.length === 0 && b3.tournees.length === 1, b3.tournees); }
