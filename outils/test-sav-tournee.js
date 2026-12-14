@@ -102,6 +102,17 @@ console.log("Avis Codex PR 50 sur 0fff9f0 : modification SANS rapport avec la da
   const cl = sav({ date: '2026-12-18' }); const b2 = bac([tl], [cl]); vm.runInContext('autoPlanifierTournee', b2)(cl);
   test("arret deja livre garde dans une autre date + modif : aucune nouvelle tournee", b2.tournees.length === 1 && tl.stops.length === 1, b2.tournees); }
 
+console.log("Avis Codex PR 50 sur f80c70c : arret deja livre ou tournee terminee avec un arret du SAV");
+{ const tt = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [{ num: 1, cmdId: '#SAV1234567', statut: 'en-attente' }], statut: 'terminée' };
+  const c = sav(); const b = bac([tt], [c]); const id = vm.runInContext('savRangerTournee', b)(c);
+  test("tournee TERMINEE contenant deja l arret : on n annonce pas de rangement", id === null, id);
+  const tl = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [{ num: 1, cmdId: '#SAV1234567', statut: 'livré' }], statut: 'préparée' };
+  const c2 = sav(); const b2 = bac([tl], [c2]); const id2 = vm.runInContext('savRangerTournee', b2)(c2);
+  test("arret DEJA LIVRE dans la tournee de la bonne date : on n annonce pas de rangement", id2 === null && tl.stops.length === 1, { id2, stops: tl.stops });
+  const ta = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [{ num: 1, cmdId: '#SAV1234567', statut: 'en-attente' }], statut: 'préparée' };
+  const c3 = sav(); const b3 = bac([ta], [c3]);
+  test("arret a faire dans une tournee ouverte de la bonne date : rangement confirme", vm.runInContext('savRangerTournee', b3)(c3) === 'T-5' && ta.stops.length === 1); }
+
 console.log("savCreer EXECUTE avec reponses simulees de la base");
 function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
   const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };

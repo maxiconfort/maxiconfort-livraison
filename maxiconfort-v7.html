@@ -14506,7 +14506,7 @@ function savRangerTournee(cmd) {
     if (cmd.statut === 'livré' || cmd.statut === 'annulé') return null;
     if (typeof tournees === 'undefined' || !Array.isArray(tournees)) return null;
     // avis chatgpt-review PR 50 sur 7edc9c1 (point 2) : on ne déclare « rangé » que si la tournée porte bien la date du SAV
-    var chercher = function(){ var t = tournees.find(function(x){ return x && x.date === cmd.date && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id; }); }); return t ? t.id : null; };
+    var chercher = function(){ var t = tournees.find(function(x){ return x && x.date === cmd.date && x.statut !== 'terminée' && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id && s.statut !== 'livré'; }); }); return t ? t.id : null; }; // avis chatgpt-review PR 50 sur f80c70c : « rangé » = arrêt encore À FAIRE (ni livré, ni dans une tournée terminée)
     if (chercher()) return chercher();
     cmd._tourneeAuto = true;
     try { reconcilierTournees(); } finally { delete cmd._tourneeAuto; }
