@@ -16,11 +16,17 @@
 --       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue.
 --    b. toute panne du suivi rouvre son alerte, même au message identique, et MÊME SI LE JOURNAL EST EN PANNE (en 045 le
 --       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte). Si c'est l'ALERTE qui échoue, la panne
---       journalisée rend PARTIEL le bénéfice de son jour (gls_pannes_sans_alerte). Limite : base refusant à la fois
---       l'événement, l'alerte ET le journal : seul un avertissement serveur subsiste (la livraison n'est jamais bloquée).
---    d. commande GLS marquée « livré » à la main, sans confirmation du suivi : alerte (vente non comptée).
+--       journalisée rend PARTIEL le bénéfice de son jour ET de chaque jour où la commande a un événement GLS (jour de livraison
+--       d'un retour perdu, par exemple) : gls_pannes_sans_alerte.
+--       TRIPLE PANNE (aucun signal écrit : ni alerte, ni journal, ni livraison de secours) : la mise à jour de la commande est
+--       REFUSÉE (erreur), jamais validée en silence ; elle est à refaire (gls-sync la retente à son passage suivant).
+--    d. commande GLS marquée « livré » à la main, sans confirmation du suivi : alerte (vente non comptée) ; si ni l'alerte ni le
+--       journal ne s'écrivent, la mise à jour est REFUSÉE.
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
 --       l'écran affiche « Bénéfice PARTIEL ».
+--    e. livraison notée EN SECOURS (sans les valeurs du jour) : marquée (colonne secours, durable). « Régulariser » la complète
+--       avec les valeurs ACTUELLES, qui ne sont pas celles de la livraison : ses jours (livraison et retrait) restent PARTIELS
+--       et la ligne porte valeurs_regularisation = vrai (gls_valeurs_regularisation = nombre de commandes concernées).
 --
 -- RETOUR ARRIÈRE : exécuter tel quel supabase/retours/046_gls_court_retour.sql (complet ; aucune donnée supprimée).
 
@@ -124,11 +130,18 @@ end $$;
 revoke all on function public.liv_gls_reprendre(text) from public, anon, authenticated;
 grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle administrateur vérifié DANS la fonction
 
+-- 2 e. livraison notée en SECOURS : marquage durable ; celles écrites par la 045 (vente vide, ou complétée depuis selon le journal)
+alter table public.gls_benefice_evenements add column if not exists secours boolean not null default false;
+update public.gls_benefice_evenements e set secours = true
+ where e.nature = 'livre' and not e.secours
+   and (e.vente_ttc is null or exists (select 1 from public.drop_journal j where j.action = 'gls_benefice_complete'
+          and j.details ->> 'evenement' = e.id::text and j.details -> 'avant' ->> 'vente_ttc' is null));
+
 -- 2 b. panne du suivi GLS (déclencheur de la 045 remplacé, calcul inchangé) : alerte et journal écrits SÉPARÉMENT
 create or replace function interne.l045_gls_suivi() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
 declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
-  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text;
+  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_signale boolean := false;
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
   -- 046 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
@@ -144,7 +157,8 @@ begin
       v_err := left(sqlerrm, 200);
       begin
         perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', 'livrée à la main : ' || v_err));
-      exception when others then raise warning '046 : « livrée à la main » de % non signalée (%)', new.id, v_err;
+      exception when others then   -- ni alerte ni journal : jamais de « livré » silencieux, la mise à jour est refusée
+        raise exception '046 : « livrée à la main » de % impossible à signaler (%) — mise à jour refusée, à refaire', new.id, v_err;
       end;
     end;
   end if;
@@ -173,23 +187,30 @@ begin
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
       update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
        where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id;   -- redatée à CHAQUE panne signalée, ouverte ou non
+      v_signale := true;
     exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin
       perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err));
+      v_signale := true;
     exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin
       if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre'
          and not exists (select 1 from public.gls_benefice_evenements where cmd_id = new.id and nature = 'livre'
                            and id > coalesce((select max(id) from public.gls_benefice_evenements where cmd_id = new.id and nature = 'retour'), 0)) then
-        insert into public.gls_benefice_evenements (cmd_id, nature, jour, etat, lignes_figees) values (new.id, 'livre', v_jour, 'incomplet',
+        insert into public.gls_benefice_evenements (cmd_id, nature, jour, etat, lignes_figees, secours) values (new.id, 'livre', v_jour, 'incomplet',
           (select case when jsonb_typeof(new.lignes) = 'array' and jsonb_array_length(new.lignes) > 0 then new.lignes
-                       else jsonb_build_array(jsonb_build_object('produit', new.produit, 'qte', new.qte)) end));
+                       else jsonb_build_array(jsonb_build_object('produit', new.produit, 'qte', new.qte)) end), true);
+        v_signale := true;   -- livraison « incomplète » : son jour est PARTIEL
       end if;
     exception when others then
-      raise warning '045 : suivi GLS de % non enregistré (%)', new.id, v_err;   -- jamais bloquant
+      raise warning '045 : suivi GLS de % non enregistré (%)', new.id, v_err;
     end;
+    -- TRIPLE PANNE : rien n'a pu signaler la panne ; valider la mise à jour cacherait une vente ou un retour → refusée
+    if not v_signale then
+      raise exception '046 : panne du suivi GLS de % impossible à signaler (%) — mise à jour refusée, à refaire', new.id, v_err;
+    end if;
   end;
   return null;
 end $$;
@@ -206,18 +227,33 @@ end $$;
 revoke all on function interne.l045_benefice_jour(text) from public, anon, authenticated;
 create or replace function public.liv_benefice_jour(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer;
+declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[];
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
   select count(*) into n from public.drop_alertes
    where type = 'a_regulariser' and cle like 'gls_suivi:%' and vue_at is null;
-  -- panne journalisée CE JOUR-LÀ sans alerte (écriture de l'alerte en échec) : le jour reste PARTIEL
+  -- panne journalisée sans alerte (écriture de l'alerte en échec) : PARTIELS le jour de la panne ET tout jour où la commande a un
+  -- événement GLS (un retour perdu laisse incertain le jour de sa livraison)
   select count(*) into p from public.drop_journal j
-   where j.action = 'gls_suivi_erreur' and to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date
+   where j.action = 'gls_suivi_erreur'
+     and (to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date
+          or exists (select 1 from public.gls_benefice_evenements e where e.cmd_id = j.cmd_id and e.jour = p_date::date))
      and not exists (select 1 from public.drop_alertes a where a.type = 'a_regulariser' and a.cle = 'gls_suivi:' || j.cmd_id
                        and a.cree_at >= j.cree_at);   -- alerte (ré)écrite APRÈS la panne : seule preuve qu'elle l'a signalée
-  return (r || jsonb_build_object('gls_alertes_ouvertes', n, 'gls_pannes_sans_alerte', p,
-                                  'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0 or p > 0))::json;
+  -- livraison de SECOURS (et ses retraits) : valeurs de régularisation, pas celles de la livraison → jour PARTIEL, ligne marquée
+  select array_agg(distinct e.cmd_id) into v_reg from public.gls_benefice_evenements e
+   where e.jour = p_date::date and e.cmd_id not like '#TEST%'
+     and (e.secours or (e.nature = 'retour' and (select l.secours from public.gls_benefice_evenements l
+                          where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id < e.id order by l.id desc limit 1)));
+  v_reg := coalesce(v_reg, '{}');
+  if cardinality(v_reg) > 0 then
+    r := r || jsonb_build_object('gls', (select coalesce(jsonb_agg(case when x ->> 'cmd_id' = any (v_reg)
+             then x || jsonb_build_object('valeurs_regularisation', true) else x end order by i), '[]'::jsonb)
+             from jsonb_array_elements(r -> 'gls') with ordinality g(x, i)));
+  end if;
+  return (r || jsonb_build_object('gls_alertes_ouvertes', n, 'gls_pannes_sans_alerte', p, 'gls_valeurs_regularisation', cardinality(v_reg),
+                                  'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0 or p > 0
+                                                      or cardinality(v_reg) > 0))::json;
 end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction 045
@@ -242,6 +278,11 @@ begin
        where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0
      or to_regprocedure('interne.l045_benefice_jour(text)') is null then
     raise exception 'Auto-contrôle 046 : alerte ou bénéfice du jour non branchés. Migration annulée.'; end if;
+  if position('v_signale' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0
+     or position('valeurs_regularisation' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname = 'liv_benefice_jour')) = 0 then
+    raise exception 'Auto-contrôle 046 : triple panne ou valeurs de régularisation non branchées. Migration annulée.'; end if;
 end $$;
 
 commit;
