@@ -19,7 +19,9 @@
 --       reprise (journal gls_suivi_repris) compte aussi parmi les jours du cycle incertain (f). Chaque erreur journalisée porte le
 --       TYPE de la transition en échec (details.transition : livre, retour, annule, litige, autre ; livre_main pour « livré » à
 --       la main) ; la livraison reprise est datée par la plus ancienne erreur de type « livre » ; aucune (erreurs d'un autre
---       type, ou sans type car écrites avant ce correctif) : reprise REFUSÉE (« date_inconnue »).
+--       type, ou sans type car écrites avant ce correctif) : reprise REFUSÉE (« date_inconnue »). Reprise seulement sur UN cycle
+--       établi : une seule livraison perdue et, si la commande est retirée, un seul retrait tracé après elle (aucun sinon) ;
+--       plusieurs livraisons ou retours perdus : REFUSÉE (« cycle_a_verifier »), rien n'est écrit, dates jamais mélangées.
 --    b. toute panne du suivi rouvre son alerte, même au message identique, et même si le journal est en panne (en 045 le
 --       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte). Si c'est l'ALERTE qui échoue, la panne
 --       journalisée rend PARTIEL le bénéfice de son jour ET de chaque jour où la commande a un événement GLS (jour de livraison
@@ -30,7 +32,8 @@
 --       son passage suivant). La livraison de secours ne suffit pas quand un retrait est dû en même temps (litige ouvert,
 --       annulation) : sans journal, refusée. Retrait sans livraison inscrite dont la trace (f) échoue : refusé aussi.
 --    d. commande GLS marquée « livré » à la main, sans confirmation du suivi : alerte (vente non comptée) ; si ni l'alerte ni le
---       journal ne s'écrivent, la mise à jour est REFUSÉE.
+--       journal ne s'écrivent, la mise à jour est REFUSÉE. À l'application, toutes celles déjà « livrées » ainsi sont signalées,
+--       y compris celles modifiées avant le 01/12 (message « date de livraison incertaine »).
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
 --       l'écran affiche « Bénéfice PARTIEL ».
 --    e. livraison notée EN SECOURS (sans les valeurs du jour) : marquée (colonne secours, durable). « Régulariser » la complète
@@ -125,7 +128,7 @@ create trigger gls_secours_marque before insert on public.gls_benefice_evenement
 --      marquée « secours » (valeurs actuelles) : ses jours restent PARTIELS même une fois l'alerte vue
 create or replace function public.liv_gls_reprendre(p_cmd text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare c record; v_id bigint; v_ret bigint; v_jour date; v_jret date; v_der record; v_err text; v_retire boolean;
+declare c record; v_id bigint; v_ret bigint; v_jour date; v_jret date; v_der record; v_err text; v_retire boolean; v_cycle boolean;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme'];
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
@@ -137,17 +140,22 @@ begin
     return json_build_object('ok', false, 'erreur', 'cycle_a_verifier', 'detail', 'livraison déjà inscrite : vérifier retour / relivraison dans le détail, corriger, puis marquer l''alerte vue');
   end if;
   if coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee'); end if;
-  -- jour réel de la LIVRAISON : la plus ancienne erreur dont la transition en échec est la livraison (avis Codex sur c234086) ; une
-  -- erreur d'un autre type (« livré » à la main, retour…) ou sans type (écrite avant ce correctif) ne date jamais la livraison
-  v_jour := (select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd and j.details ->> 'transition' = 'livre');
   v_retire := coalesce(c.gls_livraison_etat, '') = 'retour' or coalesce(c.statut, '') in ('annulé', 'annule')
               or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes));
-  -- jour réel du RETRAIT : sa trace datée « retrait incertain » (avis Codex sur 6853f01), jamais le jour de la reprise
-  v_jret := (select max((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_retrait_incertain' and j.cmd_id = p_cmd);
+  -- jour réel de la LIVRAISON : l'erreur dont la transition en échec est la livraison (avis Codex sur c234086 ; une erreur d'un autre
+  -- type ou sans type ne date jamais la livraison) ; jour réel du RETRAIT : sa trace datée « retrait incertain » (avis Codex sur
+  -- 6853f01). (avis Codex sur 8b16235) UN SEUL cycle établi : exactement une livraison perdue et, si la commande est retirée,
+  -- exactement un retrait tracé APRÈS elle (aucun sinon) ; plusieurs cycles perdus → les dates seraient prises dans des cycles différents
+  select min((j.cree_at at time zone 'Europe/Paris')::date) filter (where j.action = 'gls_suivi_erreur'), max((j.cree_at at time zone 'Europe/Paris')::date) filter (where j.action <> 'gls_suivi_erreur'),
+         count(*) filter (where j.action = 'gls_suivi_erreur') = 1 and count(*) filter (where j.action <> 'gls_suivi_erreur') = (case when v_retire then 1 else 0 end)
+         and coalesce(min(j.id) filter (where j.action <> 'gls_suivi_erreur') > min(j.id) filter (where j.action = 'gls_suivi_erreur'), true) into v_jour, v_jret, v_cycle
+    from public.drop_journal j where j.cmd_id = p_cmd and (j.action = 'gls_suivi_retrait_incertain' or (j.action = 'gls_suivi_erreur' and j.details ->> 'transition' = 'livre'));
   -- (avis Codex sur 2469ff8 et 6853f01) jour réel de la livraison (aucune panne journalisée) ou du retrait (aucune trace datée)
   -- INCONNU : l'inscrire aujourd'hui laisserait le vrai jour affiché complet → refusée, alerte gardée (vérification à la main)
   if v_jour is null or (v_retire and v_jret is null) then perform interne.l041_journal('gls_suivi_reprise_refusee', p_cmd, null, null, null, jsonb_build_object('motif', 'date_inconnue'));
     return json_build_object('ok', false, 'erreur', 'date_inconnue', 'detail', 'jour réel de la livraison ou du retour inconnu (rien de journalisé) ; vérifier dans le suivi GLS, corriger, puis marquer l''alerte vue'); end if;
+  if not v_cycle then perform interne.l041_journal('gls_suivi_reprise_refusee', p_cmd, null, null, null, jsonb_build_object('motif', 'cycle_non_etabli'));   -- rien d'écrit, alerte gardée
+    return json_build_object('ok', false, 'erreur', 'cycle_a_verifier', 'detail', 'plusieurs livraisons ou retours perdus : dates non attribuables à un seul cycle ; vérifier dans le suivi GLS, corriger, puis marquer l''alerte vue'); end if;
   begin
     v_id := interne.l045_gls_livre_inserer(p_cmd, v_jour);
     update public.gls_benefice_evenements set secours = true where id = v_id;
@@ -285,8 +293,7 @@ language plpgsql stable security definer set search_path = public, interne, pg_c
 declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[]; v_regid bigint[]; v_ids bigint[];
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
-  select count(*) into n from public.drop_alertes
-   where type = 'a_regulariser' and cle like 'gls_suivi:%' and vue_at is null;
+  select count(*) into n from public.drop_alertes where type = 'a_regulariser' and cle like 'gls_suivi:%' and vue_at is null;
   -- panne journalisée sans alerte (écriture de l'alerte en échec) : PARTIELS le jour de la panne ET tout jour où la commande a un
   -- événement GLS (un retour perdu laisse incertain le jour de sa livraison)
   select count(*) into p from public.drop_journal j
@@ -337,14 +344,15 @@ end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction 045
 
--- 2 d. commandes GLS DÉJÀ « livrées » sans livraison inscrite en dernier, depuis le départ du 01/12 : alerte, une fois.
+-- 2 d. commandes GLS DÉJÀ « livrées » sans livraison inscrite en dernier : alerte, une fois.
 --      Un colis retourné resté « livré » est signalé aussi : la base ne dit pas s'il a été remis « livré » à la main ensuite.
+--      (avis Codex sur 8b16235) dernière modification AVANT le 01/12 : signalée AUSSI (cette date ne prouve pas que la livraison
+--      est antérieure au départ du 01/12 ; ignorée, sa vente manquerait sans alerte), message distinct « date incertaine »
 insert into public.drop_alertes (type, cle, cmd_id, message)
 select 'a_regulariser', 'gls_suivi:' || c.id, c.id, 'À vérifier : ' || c.id || case when c.gls_livraison_etat = 'retour'
     then ' livrée mais GLS indique un retour — si relivrée, vente NON comptée dans le bénéfice' else ' marquée livrée sans confirmation du suivi GLS — vente NON comptée dans le bénéfice' end
-  from public.commandes c
- where upper(btrim(coalesce(c.transporteur, ''))) = 'GLS' and c.statut = 'livré' and coalesce(c.gls_livraison_etat, '') <> 'livre'
-   and coalesce(c.updated_at, c.created_at) >= timestamptz '2026-12-01 00:00 Europe/Paris'
+  || case when coalesce(c.updated_at, c.created_at) < timestamptz '2026-12-01 00:00 Europe/Paris' then ' (modifiée avant le 01/12 : date de livraison incertaine, vérifier si elle est du 01/12 ou après)' else '' end
+  from public.commandes c where upper(btrim(coalesce(c.transporteur, ''))) = 'GLS' and c.statut = 'livré' and coalesce(c.gls_livraison_etat, '') <> 'livre'
    and (select e.nature from public.gls_benefice_evenements e where e.cmd_id = c.id order by e.id desc limit 1) is distinct from 'livre' on conflict (type, cle) do nothing;
 
 -- Auto-contrôle (rien n'est écrit)

@@ -655,6 +655,32 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('secours régularisé, retour, relivraison NORMALE le même jour : secours et son retrait marqués, nouvelle livraison NON marquée',
     l24.join(',') === 'livre:true,retour:true,livre:false' && J24.gls_valeurs_regularisation === 1 && J24.benefice_partiel === true, { l24, n: J24.gls_valeurs_regularisation });
 
+  console.log('\nB decies. 046 — avis Codex sur 8b16235 : « Reprendre » seulement sur UN cycle établi ; « livrées » avant le 01/12 signalées');
+  // 1. DEUX cycles perdus (livraison J1, retour J2, relivraison J3, retour J4 ; tout en panne) : la reprise inscrirait une seule
+  //    livraison (J1) et un seul retour (J4), mauvaises dates → REFUSÉE (cycle_a_verifier), rien inscrit, alerte gardée
+  const cyclePerdu = async (id, j1, j2) => { await livreGls(id); await daterDernier(id, 'gls_suivi_erreur', j1);
+    await maj(id, "gls_livraison_etat = 'retour', statut = 'en-route'"); await daterDernier(id, 'gls_suivi_retrait_incertain', j2); };
+  await cmd('#T26', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T26');
+  await cyclePerdu('#T26', '2014-01-01 12:00 Europe/Paris', '2014-01-02 12:00 Europe/Paris'); await maj('#T26', "gls_livraison_etat = 'en_transit'");
+  await cyclePerdu('#T26', '2014-01-03 12:00 Europe/Paris', '2014-01-04 12:00 Europe/Paris'); await finPanne('#T26');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T26']);
+  test('deux cycles perdus (livraison, retour, relivraison, retour) : « Reprendre » REFUSÉE (cycle_a_verifier), rien inscrit, alerte gardée',
+    rp.ok === false && rp.erreur === 'cycle_a_verifier' && (await ev('#T26')).length === 0 && (await alerteOuverte('#T26')), { rp, e: await ev('#T26') });
+  // 2. cycle perdu (livraison J1, retour J2) puis relivraison perdue J3, commande « livrée » : la reprise daterait la livraison J1
+  await cmd('#T27', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T27');
+  await cyclePerdu('#T27', '2014-02-01 12:00 Europe/Paris', '2014-02-02 12:00 Europe/Paris'); await maj('#T27', "gls_livraison_etat = 'en_transit'");
+  await livreGls('#T27'); await daterDernier('#T27', 'gls_suivi_erreur', '2014-02-03 12:00 Europe/Paris'); await finPanne('#T27');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T27']);
+  test('cycle perdu puis relivraison perdue : « Reprendre » REFUSÉE (cycle_a_verifier), aucune livraison datée du 1er cycle',
+    rp.ok === false && rp.erreur === 'cycle_a_verifier' && (await ev('#T27')).length === 0 && (await alerteOuverte('#T27')), { rp, e: await ev('#T27') });
+  // témoin : UN cycle perdu (livraison J1, retour J2) : reprise acceptée, dates réelles (comportement inchangé)
+  await cmd('#T28', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T28');
+  await cyclePerdu('#T28', '2014-03-01 12:00 Europe/Paris', '2014-03-02 12:00 Europe/Paris'); await finPanne('#T28');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T28']);
+  const e28 = (await ev('#T28')).map((x) => x.nature + ':' + new Date(x.jour).toISOString().slice(0, 10)).join(',');
+  test('témoin : un seul cycle perdu → reprise acceptée aux jours réels (livraison J1, retour J2)', rp.ok === true && e28 === 'livre:2014-03-01,retour:2014-03-02', { rp, e28 });
+  for (const id of ['#T26', '#T27', '#T28']) await voir(id);
+
   // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
   await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");
   await cmd('#R2', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R2', "statut = 'livré'");
@@ -669,8 +695,13 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('application : « livrée » à la main après un retour (état GLS « retour ») repérée, aucun événement inventé',
     err === null && (await alerteOuverte('#R3')) && (await ev('#R3')).map((x) => x.nature).join(',') === 'livre,retour', err);
   await voir('#R3');
-  test('application : « livrée » sans suivi depuis le 01/12 repérée, ancienne période non signalée', err === null && (await alerteOuverte('#R1')) && !(await alerteOuverte('#R2')), err);
-  await voir('#R1');
+  test('application : « livrée » sans suivi depuis le 01/12 repérée', err === null && (await alerteOuverte('#R1')), err);
+  // (avis Codex sur 8b16235) dernière modification AVANT le 01/12 : la date ne prouve pas que la livraison est ancienne → signalée
+  // aussi (vente peut-être absente du bénéfice), message distinct ; jamais ignorée sans alerte
+  const msgR2 = ((await q(P, "select message from public.drop_alertes where cle = 'gls_suivi:#R2'"))[0] || {}).message || '';
+  test('application : « livrée » sans suivi, dernière modification AVANT le 01/12 → signalée aussi (date incertaine), aucun événement inventé',
+    err === null && (await alerteOuverte('#R2')) && /avant le 01\/12/.test(msgR2) && (await ev('#R2')).length === 0, { err, msgR2 });
+  await voir('#R1'); await voir('#R2');
   await contexte(P); await db.exec(lireMigration('046_gls_court.sql')); await db.exec('reset role');
   test('réapplication : une alerte déjà vue n\'est pas rouverte', !(await alerteOuverte('#R1')));
 
