@@ -40,6 +40,7 @@ import { lireCompteSmsOVH } from '../_shared/ovh-sms.ts';
 import { nomNormalise } from '../_shared/produits-vendables.ts';
 import { envoyerAvecReservation, echecCertain, phraseIndetermine } from '../_shared/sms-prevenir.ts';
 import { actionFactureSms, FOURNISSEUR_USAGE } from '../_shared/jarvis-facture-sms.ts';
+import { libererAvis, reserverFactureManuelle } from '../_shared/facture-auto.ts';   // 8e retour Codex #36 : clé facture partagée (active à la prochaine remise à niveau, sur GO)
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
 const SECRET_JARVIS = Deno.env.get('JARVIS_ACTION_SECRET') || '';
@@ -350,7 +351,7 @@ Deno.serve(async (req: Request) => {
       return rep(200, { ...base, sms: apercu, fait: true, ...(jE2 ? { journal_echoue: true, avertissement: nJ2.trim() } : {}) });
     }
     // v2.16 : rien de JARVIS dans le SMS ; le texte réel (avec le lien) ne part que vers send-sms (gestionnaire testé : _shared/jarvis-facture-sms.ts)
-    if (d.action === 'envoyer_facture_sms') return actionFactureSms(c!, confirme, base, { interne, rep, cle: SECRET_JARVIS, consommer: consommerUsageFacture }, d.autorisation);
+    if (d.action === 'envoyer_facture_sms') return actionFactureSms(c!, confirme, base, { interne, rep, cle: SECRET_JARVIS, consommer: consommerUsageFacture, reserverFacture: (id) => reserverFactureManuelle(sb, id), libererFacture: (id) => libererAvis(sb, ['facture:' + id]) }, d.autorisation);
     if (d.action === 'sav') {
       const sav = construireSav(d, c!);
       // v2.22 (revue Codex PR 26 sur cf58971) : SAV sans lignes = produit à livrer contrôlé comme une ligne (la base le refuse aussi)
