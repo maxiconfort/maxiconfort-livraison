@@ -95,17 +95,17 @@ console.log("Avis Codex PR 50 sur 93b9720 : dates differentes apres remplacement
   test("date effacee sur l objet courant : pas de rangement", vm.runInContext('savRangerTournee', b2)(obsolete) === null && b2.tournees[0].stops.length === 0); }
 
 console.log("savCreer EXECUTE avec reponses simulees de la base");
-function lancerSavCreer(type, reponseBase, dateSaisie) {
-  const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' };
+function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
+  const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
   const origine = { id: '#1500', client: 'Mme Test', tel: '0600000000', email: '', adresse: '1 rue X', etage: '', asc: 'Non', code: '', livreur: 'RANOU', produit: 'Matelas', origine: 'Site' };
-  const b = bac([t], [origine]);
+  const b = bac([t, t2], [origine]);
   const champs = { 'sav-produit-repris': 'Matelas 140', 'sav-motif': 'défaut', 'sav-date': dateSaisie, 'sav-frais': '', 'sav-montant-rembourse': '50', 'sav-mode-rembourse': 'Espèces', 'sav-produit-livre': 'p1' };
   Object.assign(b, { _savOrigineCmdId: '#1500', _savTypeSelected: type, produits: [{ id: 'p1', nom: 'Matelas neuf' }], _toasts: [],
     document: { getElementById: (id) => ({ value: champs[id] !== undefined ? champs[id] : '' }) }, localStorage: { setItem() {} },
-    toast(m) { b._toasts.push(m); }, venLignesRefusees: () => [], sbSaveCommande: async () => reponseBase, closeModal() {}, renderCmds() {}, renderDash() {}, ouvrirCmd() {}, setTimeout: () => 0, Date, parseFloat });
+    toast(m) { b._toasts.push(m); }, venLignesRefusees: () => [], sbSaveCommande: async () => { if (pendant) pendant(b, champs); return reponseBase; }, closeModal() {}, renderCmds() {}, renderDash() {}, ouvrirCmd() {}, setTimeout: () => 0, Date, parseFloat });
   vm.runInContext('var savRangerTournee_', b);
   vm.runInContext(extraireFonction('async function savCreer'), b);
-  return { b, t, promesse: vm.runInContext('savCreer', b)() };
+  return { b, t, t2, promesse: vm.runInContext('savCreer', b)() };
 }
 (async () => {
   let r = lancerSavCreer('echange', { ok: true }, '2026-12-16'); await r.promesse;
@@ -116,12 +116,17 @@ function lancerSavCreer(type, reponseBase, dateSaisie) {
   test("remboursement : jamais range", r.t.stops.length === 0, r.t.stops);
   r = lancerSavCreer('echange', { ok: true }, ''); await r.promesse;
   test("sans date saisie : jamais range", r.t.stops.length === 0, r.t.stops);
+  // avis Codex PR 50 sur d095ac7 : le champ date change / la commande est remplacee PENDANT l attente de la base
+  r = lancerSavCreer('echange', { ok: true }, '2026-12-16', (b, champs) => { champs['sav-date'] = ''; }); await r.promesse;
+  test("champ date vide PENDANT l attente : le SAV saisi avec une date est quand meme range", r.t.stops.length === 1, r.t.stops);
+  r = lancerSavCreer('echange', { ok: true }, '2026-12-16', (b) => { const c = b.commandes.find((x) => String(x.id).indexOf('#SAV') === 0); b.commandes[b.commandes.indexOf(c)] = Object.assign({}, c, { date: '2026-12-18' }); }); await r.promesse;
+  test("commande remplacee (date 18) pendant l attente : rangee le 18, message du 18", r.t2.stops.length === 1 && r.t.stops.length === 0 && r.b._toasts.join('|').indexOf('tournée du 18/12') >= 0 && r.b._toasts.join('|').indexOf('du 16/12') < 0, { t: r.t.stops.length, t2: r.t2.stops.length, toasts: r.b._toasts });
   console.log(String.fromCharCode(10) + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
 })();
 
 console.log('Branchement dans savCreer');
 { const sc = extraireFonction('async function savCreer');
   test('appelé après l\'enregistrement de la commande', sc.indexOf('await sbSaveCommande(newCmd)') >= 0 && sc.indexOf('await sbSaveCommande(newCmd)') < sc.indexOf('savRangerTournee(newCmd)'));
-  test("seulement si une date est saisie, hors remboursement", sc.indexOf("document.getElementById(" + String.fromCharCode(39) + "sav-date" + String.fromCharCode(39) + ").value && type !== " + String.fromCharCode(39) + "remboursement" + String.fromCharCode(39)) >= 0);
+  test("la decision « date saisie » est prise avant l attente, pas relue apres", sc.indexOf('_savDateSaisie') >= 0 && sc.indexOf('_savDateSaisie') < sc.indexOf('await sbSaveCommande(newCmd)') && sc.indexOf('_savDateSaisie && type') > sc.indexOf('await sbSaveCommande(newCmd)'));
   test('jamais si la base refuse definitivement', sc.indexOf('_rSav && _rSav.definitif') >= 0 && sc.indexOf('_rSav && _rSav.definitif') < sc.indexOf('savRangerTournee(newCmd)')); }
 

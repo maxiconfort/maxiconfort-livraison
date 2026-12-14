@@ -14030,6 +14030,7 @@ async function savCreer() {
   var type = _savTypeSelected;
   var produitReprisInput = document.getElementById('sav-produit-repris').value.trim();
   var motif = document.getElementById('sav-motif').value.trim();
+  var _savDateSaisie = !!document.getElementById('sav-date').value; // avis chatgpt-review PR 50 sur d095ac7 (point 2) : « date saisie ou non » est décidé ICI, avant toute attente (le champ peut changer ensuite)
   var dateSav = document.getElementById('sav-date').value || new Date().toISOString().split('T')[0];
   var frais = parseFloat(document.getElementById('sav-frais').value) || 0;
   // v7.5.3 : remboursement
@@ -14141,12 +14142,14 @@ async function savCreer() {
   var _rSav = await sbSaveCommande(newCmd);
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
   // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
-  var _savTourneeId = (document.getElementById('sav-date').value && type !== 'remboursement' && !(_rSav && _rSav.definitif)) ? savRangerTournee(newCmd) : null;
+  var _savTourneeId = (_savDateSaisie && type !== 'remboursement' && !(_rSav && _rSav.definitif)) ? savRangerTournee(newCmd) : null;
+  // point 1 : on affiche la date de la tournée réellement utilisée, pas celle lue avant l'attente
+  var _savTourneeDate = _savTourneeId ? ((tournees.find(function(x){ return x && x.id === _savTourneeId; }) || {}).date || dateSav) : dateSav;
   closeModal('m-sav');
   renderCmds(); renderDash();
   var toastMsg = type === 'remboursement'
     ? '💸 SAV Remboursement créé (' + savId + ') — −' + montantRemb + ' € en ' + modeRemb
-    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — ' + (_savTourneeId ? 'rangé dans la tournée du ' + dateSav.split('-').reverse().join('/') + ' (' + _savTourneeId + ')' : 'à ajouter à une tournée');
+    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — ' + (_savTourneeId ? 'rangé dans la tournée du ' + _savTourneeDate.split('-').reverse().join('/') + ' (' + _savTourneeId + ')' : 'à ajouter à une tournée');
   toast(toastMsg, 'ok');
   setTimeout(function(){ ouvrirCmd(savId); }, 300);
 }
