@@ -274,6 +274,20 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   const hEnt = p.encSimpleHtmlDe({ ok: true, benefice: 28, benefice_partiel: true, livraisons: 1, gls_cycles_incertains: 1, gls_alertes_ouvertes: 0 }, [], '2026-12-03');
   test('en-tête simplifié : PARTIEL avec la VRAIE raison (cycle GLS incertain), plus « réglage manquant ou coût inconnu » à tort',
     /Bénéfice PARTIEL/.test(hEnt) && /cycle\(s\) GLS incertain/.test(hEnt) && !/réglage manquant ou coût inconnu/.test(hEnt), hEnt);
+  // (avis Codex sur 000d05d) coût figé vide RELU dès la livraison : mention PROPRE, jamais « secours ou reprise » ni « pas celles du
+  // jour de la livraison » (les valeurs ont justement été lues ce jour-là) ; un jour avec les deux types dit chacun correctement
+  const hRel = p.dropBeneficeHtmlDe(Bj([G({ cout_relu: true })], { benefice_partiel: true, gls_couts_relus: 1 }));
+  test('ligne au coût relu : « coût relu au prix actuel », coût figé vide à la livraison ; PAS « secours ou reprise » ni « pas celles du jour »',
+    /[Cc]oût relu au prix actuel/.test(hRel) && /coût figé de la pièce était vide à la livraison/.test(hRel)
+    && !/secours ou reprise/i.test(hRel) && !/pas celles du jour/.test(hRel) && !/valeurs de régularisation/.test(hRel), hRel);
+  test('coût relu : PARTIEL annoncé avec SA raison (coût relu), pas « valeurs de régularisation »',
+    /PARTIEL/.test(hRel) && /1 livraison\(s\) GLS au coût relu au prix actuel/.test(hRel), hRel);
+  const hMix = p.dropBeneficeHtmlDe(Bj([G({ valeurs_regularisation: true }), G({ cmd_id: '#G11', cout_relu: true }), G({ cmd_id: '#G12' })],
+    { benefice_partiel: true, gls_valeurs_regularisation: 1, gls_couts_relus: 1 }));
+  const lm = hMix.split('<tr').slice(2);
+  test('jour avec les deux types : secours/reprise sur SA ligne, coût relu sur la SIENNE, rien sur la ligne ordinaire ; les deux raisons dans PARTIEL',
+    lm.length === 3 && /secours ou reprise/.test(lm[0]) && !/[Cc]oût relu/.test(lm[0]) && /[Cc]oût relu au prix actuel/.test(lm[1]) && !/secours ou reprise/i.test(lm[1])
+    && !MENTIONS.test(lm[2]) && !/[Cc]oût relu/.test(lm[2]) && /1 livraison\(s\) GLS aux valeurs de régularisation/.test(hMix) && /1 livraison\(s\) GLS au coût relu/.test(hMix), lm);
   const hEnt2 = p.encSimpleHtmlDe({ ok: true, benefice: 28, benefice_partiel: true, livraisons: 1, gls_alertes_ouvertes: 2, gls_pannes_sans_alerte: 1, gls_valeurs_regularisation: 1 }, [], '2026-12-03');
   test('en-tête simplifié : alertes ouvertes, pannes sans alerte et valeurs de régularisation nommées',
     /2 alerte\(s\) du suivi GLS/.test(hEnt2) && /1 panne\(s\) du suivi GLS sans alerte/.test(hEnt2) && /1 livraison\(s\) GLS aux valeurs de régularisation/.test(hEnt2), hEnt2);

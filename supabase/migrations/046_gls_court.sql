@@ -10,7 +10,8 @@
 --    (interne.l041_cout_piece : achat payé, tampon, camion, prix de revient) ; un coût connu, un achat corrigé ou annulé ne
 --    changent pas. Le bénéfice de nos livreurs (interne.l041_marge) n'est pas touché. Ce prix actuel n'est pas celui connu à la
 --    livraison : la livraison qui le compte porte une marque DURABLE (colonne cout_relu, posée par la base, jamais levée) et ses
---    jours restent PARTIELS, ligne marquée valeurs_regularisation, comme une livraison de secours (2 e).
+--    jours restent PARTIELS, ligne marquée cout_relu (compteur gls_couts_relus) : mention PROPRE, distincte d'un secours ou
+--    d'une reprise (2 e), car le coût a pu être relu le jour même de la livraison.
 -- 2. PANNES DU SUIVI GLS (aucun mécanisme de reprise nouveau) : jamais une alerte fermée ni un chiffre faux présenté comme sûr.
 --    a. « Reprendre » (public.liv_gls_reprendre) : livraison DÉJÀ inscrite (secours, ou panne d'un retour, d'une relivraison) :
 --       rien n'est écrit, l'alerte reste ouverte, réponse « cycle_a_verifier » (l'administrateur vérifie, corrige, puis marque
@@ -120,7 +121,7 @@ update public.gls_benefice_evenements e set secours = true
 -- marquée aussi (incertaine : jour PARTIEL, jamais un faux « complet »).
 -- (avis Codex sur 82ea965, 1) même déclencheur, à l'écriture ET à la régularisation : une pièce au coût figé VIDE (041, source
 -- « inconnu ») comptée au prix ACTUEL (1.) n'a pas le coût connu à la livraison → marque DURABLE cout_relu (jamais levée) : ses
--- jours restent PARTIELS et la ligne porte valeurs_regularisation, comme un secours (2 e), même après une relecture ultérieure
+-- jours restent PARTIELS et la ligne porte cout_relu (pas valeurs_regularisation : ni secours ni reprise), même après relecture
 create or replace function interne.l046_secours_marque() returns trigger language plpgsql as $$
 begin if tg_op = 'INSERT' and new.nature = 'livre' and new.vente_ttc is null then new.secours := true; end if;
   new.cout_relu := new.cout_relu or exists (select 1 from jsonb_array_elements(coalesce(new.couts_pieces, '[]')) x join public.commande_pieces q on q.id = (x ->> 'piece_id')::bigint
@@ -290,7 +291,7 @@ do $$ begin if to_regprocedure('interne.l045_benefice_jour(text)') is null then
 revoke all on function interne.l045_benefice_jour(text) from public, anon, authenticated;
 create or replace function public.liv_benefice_jour(p_date text) returns json
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[]; v_regid bigint[]; v_ids bigint[]; v_test jsonb;
+declare r jsonb := interne.l045_benefice_jour(p_date)::jsonb; n integer; p integer; v_reg text[]; v_cyc text[]; v_regid bigint[]; v_ids bigint[]; v_test jsonb; v_rel text[]; v_relid bigint[];
 begin
   if (r ->> 'ok') is distinct from 'true' then return r::json; end if;
   select count(*) into n from public.drop_alertes where type = 'a_regulariser' and cle like 'gls_suivi:%' and vue_at is null;
@@ -309,11 +310,14 @@ begin
   -- livraison de SECOURS ou reprise (et ses retraits) : valeurs de régularisation, pas celles de la livraison → jour PARTIEL, ligne
   -- marquée ; AUCUNE exception par préfixe d'identifiant
   -- (revue Codex sur 509a01f) marque portée par l'ÉVÉNEMENT (le secours et SES retraits), jamais par une livraison ordinaire
-  -- ultérieure de la même commande ; (avis Codex sur 82ea965, 1) même marque pour un coût figé vide relu au prix actuel (cout_relu)
-  select array_agg(distinct e.cmd_id), array_agg(e.id) into v_reg, v_regid from public.gls_benefice_evenements e
-   where e.jour = p_date::date and (select l.secours or l.cout_relu from public.gls_benefice_evenements l   -- la livraison elle-même, ou celle que le retrait retire
-                                     where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id <= e.id order by l.id desc limit 1);
-  v_reg := coalesce(v_reg, '{}'); v_regid := coalesce(v_regid, '{}');
+  -- ultérieure de la même commande ; (avis Codex sur 82ea965, 1) coût figé vide relu au prix actuel (cout_relu) : jour PARTIEL aussi,
+  -- mais (avis Codex sur 000d05d) marque PROPRE (ligne cout_relu, compteur gls_couts_relus) : ni secours ni reprise, ses valeurs
+  -- ont pu être lues le jour même de la livraison ; une livraison à la fois secours et coût relu porte les deux
+  select array_agg(distinct e.cmd_id) filter (where m.secours), array_agg(e.id) filter (where m.secours), array_agg(distinct e.cmd_id) filter (where m.cout_relu),
+         array_agg(e.id) filter (where m.cout_relu) into v_reg, v_regid, v_rel, v_relid from public.gls_benefice_evenements e
+   cross join lateral (select l.secours, l.cout_relu from public.gls_benefice_evenements l   -- la livraison elle-même, ou celle que le retrait retire
+                        where l.cmd_id = e.cmd_id and l.nature = 'livre' and l.id <= e.id order by l.id desc limit 1) m where e.jour = p_date::date;
+  v_reg := coalesce(v_reg, '{}'); v_regid := coalesce(v_regid, '{}'); v_rel := coalesce(v_rel, '{}'); v_relid := coalesce(v_relid, '{}');
   -- CYCLE INCERTAIN (avis Codex sur da9317e), durable, alerte vue ou non : commande ayant une livraison de secours ou reprise, ou un
   -- retrait sans livraison inscrite, à N'IMPORTE QUEL moment de son cycle : chacun de ses jours (événement, panne journalisée,
   -- retrait incertain) reste PARTIEL ; une relivraison de secours ne masque donc pas une livraison et un retour perdus avant elle
@@ -333,17 +337,18 @@ begin
   -- v_ids = événements de ces lignes, dans le même ordre (lignes de la 045, même filtre et même tri, puis celles-ci)
   select coalesce(array_agg(e.id order by e.cmd_id like '#TEST%', e.id), '{}'), coalesce(jsonb_agg(jsonb_build_object('cmd_id', e.cmd_id, 'gls', e.nature, 'vente_ht', e.vente_ht,
            'cout_ht', e.cout_ht, 'cout_inconnu', e.cout_inconnu, 'benefice', null, 'etat', coalesce(e.etat, 'incomplet'), 'transporteur', 'GLS', 'hors_bilan', true) order by e.id) filter (where e.cmd_id like '#TEST%'), '[]')
-    into v_ids, v_test from public.gls_benefice_evenements e where e.jour = p_date::date and (e.cmd_id not like '#TEST%' or e.id = any (v_regid) or e.cmd_id = any (v_cyc));
-  if cardinality(v_reg) + cardinality(v_cyc) > 0 then
+    into v_ids, v_test from public.gls_benefice_evenements e where e.jour = p_date::date and (e.cmd_id not like '#TEST%' or e.id = any (v_regid || v_relid) or e.cmd_id = any (v_cyc));
+  if cardinality(v_reg) + cardinality(v_rel) + cardinality(v_cyc) > 0 then
     r := r || jsonb_build_object('gls', (select coalesce(jsonb_agg(x
              || case when v_ids[i::int] = any (v_regid) then jsonb_build_object('valeurs_regularisation', true) else '{}'::jsonb end
+             || case when v_ids[i::int] = any (v_relid) then jsonb_build_object('cout_relu', true) else '{}'::jsonb end
              || case when x ->> 'cmd_id' = any (v_cyc) then jsonb_build_object('cycle_incertain', true) else '{}'::jsonb end order by i), '[]'::jsonb)
              from jsonb_array_elements((r -> 'gls') || v_test) with ordinality g(x, i)));
   end if;
   return (r || jsonb_build_object('gls_alertes_ouvertes', n, 'gls_pannes_sans_alerte', p, 'gls_valeurs_regularisation', cardinality(v_reg),
-                                  'gls_cycles_incertains', cardinality(v_cyc),
+                                  'gls_cycles_incertains', cardinality(v_cyc), 'gls_couts_relus', cardinality(v_rel),
                                   'benefice_partiel', coalesce((r ->> 'benefice_partiel')::boolean, false) or n > 0 or p > 0
-                                                      or cardinality(v_reg) > 0 or cardinality(v_cyc) > 0))::json;
+                                                      or cardinality(v_reg) > 0 or cardinality(v_rel) > 0 or cardinality(v_cyc) > 0))::json;
 end $$;
 revoke all on function public.liv_benefice_jour(text) from public, anon, authenticated;
 grant execute on function public.liv_benefice_jour(text) to anon;   -- rôle administrateur vérifié DANS la fonction 045

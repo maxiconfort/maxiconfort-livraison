@@ -6387,6 +6387,7 @@ function dropPartielRaisons(b) {
   if (b.gls_alertes_ouvertes) r.push(b.gls_alertes_ouvertes + ' alerte(s) du suivi GLS ouverte(s)');
   if (b.gls_pannes_sans_alerte) r.push(b.gls_pannes_sans_alerte + ' panne(s) du suivi GLS sans alerte');
   if (b.gls_valeurs_regularisation) r.push(b.gls_valeurs_regularisation + ' livraison(s) GLS aux valeurs de régularisation');
+  if (b.gls_couts_relus) r.push(b.gls_couts_relus + ' livraison(s) GLS au coût relu au prix actuel');
   if (b.gls_cycles_incertains) r.push(b.gls_cycles_incertains + ' cycle(s) GLS incertain(s)');
   return r.length ? r.join(' ; ') : 'une part n\'est pas calculée (réglage manquant ou coût inconnu)';
 }
@@ -6409,6 +6410,8 @@ function dropBeneficeHtmlDe(b) {
       return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a>' + (c.note_gls ? '<small>' + dropEchap(c.note_gls) + '</small>' : '') +
         // migration 046 : livraison de secours / reprise (valeurs de régularisation) et cycle incertain, dits sur la ligne
         (c.valeurs_regularisation ? '<div><small style="color:var(--orange)">Livraison de secours ou reprise : valeurs de régularisation (valeurs actuelles, pas celles du jour de la livraison)</small></div>' : '') +
+        // (avis Codex sur 000d05d) coût figé vide relu au prix actuel : ni secours ni reprise, mention propre
+        (c.cout_relu ? '<div><small style="color:var(--orange)">Coût relu au prix actuel : le coût figé de la pièce était vide à la livraison — montant non sûr</small></div>' : '') +
         (c.cycle_incertain ? '<div><small style="color:var(--orange)">Cycle incertain : une panne du suivi GLS a touché cette commande (une livraison ou un retour a pu manquer) — montant non sûr</small></div>' : '') + '</td><td>' + dropEur(c.vente_ht) + '</td><td>' +
         (c.cout_inconnu ? '<span style="color:var(--orange)">' + c.cout_inconnu + ' inconnu(s)</span>' : dropEur(c.cout_ht)) + '</td><td>' + (c.benefice == null ? '—' : dropEur(c.benefice)) + (ETAT[c.etat] || '') + '</td></tr>';
     }).join('') + '</table>';
