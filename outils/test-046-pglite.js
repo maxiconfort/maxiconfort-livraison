@@ -531,6 +531,36 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('… refaite ensuite : trace « retrait incertain » écrite', (await nb("public.drop_journal where cmd_id = '#T13' and action = 'gls_suivi_retrait_incertain'")) === 1);
   await voir('#T13');
 
+  console.log('\nB sexies. 046 — avis Codex sur 2469ff8 : chaque panne a sa propre preuve d\'alerte ; reprise sans date fiable');
+  // 1. panne 1 journalisée, son ALERTE en échec ; panne 2 plus tard qui rouvre l'alerte (date postérieure) ; alerte vue :
+  //    le jour de la panne 1 reste PARTIEL (l'alerte redatée ne prouve pas qu'elle signalait la panne 1)
+  await contexte(P); await db.exec(`create function public.test_panne_a15() returns trigger language plpgsql as $$ begin
+    if new.cle = 'gls_suivi:#T15' then raise exception 'alerte en panne'; end if; return new; end $$;
+    create trigger test_panne_a15 before insert or update on public.drop_alertes for each row execute function public.test_panne_a15();`); await db.exec('reset role');
+  await cmd('#T15', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T15');
+  errT = null; try { await livreGls('#T15'); } catch (e) { errT = e.message; }
+  await contexte(P); await db.exec('drop trigger test_panne_a15 on public.drop_alertes'); await db.exec('reset role');
+  const a15 = await nb("public.drop_alertes where cle = 'gls_suivi:#T15'");
+  await dater('#T15', 'gls_suivi_erreur', '2009-01-01 12:00 Europe/Paris');
+  const avant15 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2009-01-01']);
+  await maj('#T15', "gls_livraison_etat = 'en_transit', statut = 'en-route'"); await livreGls('#T15');   // panne 2 : alerte rouverte, datée maintenant
+  await finPanne('#T15');
+  const a15b = await alerteOuverte('#T15');
+  await voir('#T15');
+  const J15 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2009-01-01']);
+  test('panne 1 journalisée SANS alerte, panne 2 rouvre l\'alerte plus tard, alerte vue : jour de la panne 1 toujours PARTIEL',
+    errT === null && a15 === 0 && avant15.benefice_partiel === true && a15b && J15.benefice_partiel === true && J15.gls_pannes_sans_alerte === 1,
+    { errT, a15, av: avant15.benefice_partiel, a15b, p: J15.benefice_partiel, n: J15.gls_pannes_sans_alerte });
+  // 2. « Reprendre » SANS aucune panne journalisée (date de livraison inconnue, ex. alerte posée à l'application) : un autre jour
+  //    pourrait être le vrai jour de livraison → reprise REFUSÉE (date_inconnue), rien d'inscrit, alerte gardée
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, gls_livraison_etat) values ('#T16', 'Client fictif', $1::jsonb, 120, '', 'GLS', 'livré', $2, 'livre')",
+    [JSON.stringify([{ produitId: 'pa', qte: 1 }]), AUJ]);
+  await q(P, "insert into public.drop_alertes (type, cle, cmd_id, message) values ('a_regulariser', 'gls_suivi:#T16', '#T16', 'essai')");
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T16']);
+  test('« Reprendre » sans panne journalisée (jour réel de livraison inconnu) : REFUSÉE (date_inconnue), rien inscrit, alerte gardée',
+    rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T16')).length === 0 && (await alerteOuverte('#T16')), { rp, e: await ev('#T16') });
+  await voir('#T16');
+
   // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
   await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");
   await cmd('#R2', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R2', "statut = 'livré'");

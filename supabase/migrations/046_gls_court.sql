@@ -13,11 +13,13 @@
 --    a. « Reprendre » (public.liv_gls_reprendre) : livraison DÉJÀ inscrite (secours, ou panne d'un retour, d'une relivraison) :
 --       rien n'est écrit, l'alerte reste ouverte, réponse « cycle_a_verifier » (l'administrateur vérifie, corrige, puis marque
 --       l'alerte vue). Livraison absente : inscrite comme en 045, mais « Reprendre » ne ferme JAMAIS l'alerte : le journal
---       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue.
+--       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue. Aucune panne
+--       journalisée : jour réel de livraison inconnu → reprise REFUSÉE (« date_inconnue »), rien n'est écrit.
 --    b. toute panne du suivi rouvre son alerte, même au message identique, et même si le journal est en panne (en 045 le
 --       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte). Si c'est l'ALERTE qui échoue, la panne
 --       journalisée rend PARTIEL le bénéfice de son jour ET de chaque jour où la commande a un événement GLS (jour de livraison
---       d'un retour perdu, par exemple) : gls_pannes_sans_alerte.
+--       d'un retour perdu, par exemple) : gls_pannes_sans_alerte. Chaque panne journalisée dit si SA propre alerte a été
+--       écrite (details.alerte) : une alerte rouverte plus tard par une autre panne ne la couvre jamais.
 --       AUCUNE TRACE DURABLE (ni journal, ni livraison de secours) : la mise à jour de la commande est REFUSÉE (erreur), même si
 --       l'alerte s'écrit (avis Codex sur 2824a9e : une alerte vue ne dit plus rien) ; elle est à refaire (gls-sync la retente à
 --       son passage suivant). La livraison de secours ne suffit pas quand un retrait est dû en même temps (litige ouvert,
@@ -122,8 +124,11 @@ begin
       'detail', 'livraison déjà inscrite : vérifier retour / relivraison dans le détail, corriger, puis marquer l''alerte vue');
   end if;
   if coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee'); end if;
-  v_jour := coalesce((select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd),
-                     (now() at time zone 'Europe/Paris')::date);
+  v_jour := (select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd);
+  -- (avis Codex sur 2469ff8) aucune panne journalisée : le jour réel de la livraison est INCONNU ; l'inscrire aujourd'hui laisserait
+  -- le vrai jour affiché complet → refusée, alerte gardée (l'administrateur vérifie et corrige à la main)
+  if v_jour is null then perform interne.l041_journal('gls_suivi_reprise_refusee', p_cmd, null, null, null, jsonb_build_object('motif', 'date_inconnue'));
+    return json_build_object('ok', false, 'erreur', 'date_inconnue', 'detail', 'aucune panne journalisée : jour réel de livraison inconnu ; vérifier dans le suivi GLS, corriger, puis marquer l''alerte vue'); end if;
   v_retire := coalesce(c.gls_livraison_etat, '') = 'retour' or coalesce(c.statut, '') in ('annulé', 'annule')
               or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes));
   begin
@@ -153,7 +158,7 @@ grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle adm
 create or replace function interne.l045_gls_suivi() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
 declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
-  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_signale boolean := false; v_trace text;
+  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_signale boolean := false; v_trace text; v_alerte boolean := false;
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
   -- 046 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
@@ -168,7 +173,7 @@ begin
     exception when others then
       v_err := left(sqlerrm, 200);
       begin
-        perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', 'livrée à la main : ' || v_err));
+        perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', 'livrée à la main : ' || v_err, 'alerte', false));
       exception when others then   -- ni alerte ni journal : jamais de « livré » silencieux, la mise à jour est refusée
         raise exception '046 : « livrée à la main » de % impossible à signaler (%) — mise à jour refusée, à refaire', new.id, v_err;
       end;
@@ -211,10 +216,11 @@ begin
       update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
        where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id;   -- redatée à CHAQUE panne signalée, ouverte ou non
       -- l'alerte n'est PAS un signal durable (une fois vue, elle ne dit plus rien) : seuls le journal ou le secours comptent
+      v_alerte := true;
     exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
-    begin
-      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err));
+    begin   -- (avis Codex sur 2469ff8) CHAQUE panne dit si SA propre alerte a été écrite : jamais déduit de la date de l'alerte
+      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err, 'alerte', v_alerte));
       v_signale := true;
     exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
     end;
@@ -268,8 +274,12 @@ begin
    where j.action = 'gls_suivi_erreur'
      and (to_char(j.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date
           or exists (select 1 from public.gls_benefice_evenements e where e.cmd_id = j.cmd_id and e.jour = p_date::date))
-     and not exists (select 1 from public.drop_alertes a where a.type = 'a_regulariser' and a.cle = 'gls_suivi:' || j.cmd_id
-                       and a.cree_at >= j.cree_at);   -- alerte (ré)écrite APRÈS la panne : seule preuve qu'elle l'a signalée
+     -- (avis Codex sur 2469ff8) chaque panne porte la preuve de SA propre alerte ; une alerte redatée par une panne ultérieure ne
+     -- couvre jamais une panne antérieure : celle-ci reste PARTIELLE, alerte vue ou non. Lignes sans cette preuve (avant ce
+     -- correctif) : ancienne règle, alerte (ré)écrite APRÈS la panne
+     and case when j.details ? 'alerte' then (j.details ->> 'alerte') is distinct from 'true'
+              else not exists (select 1 from public.drop_alertes a where a.type = 'a_regulariser' and a.cle = 'gls_suivi:' || j.cmd_id
+                                 and a.cree_at >= j.cree_at) end;
   -- livraison de SECOURS ou reprise (et ses retraits) : valeurs de régularisation, pas celles de la livraison → jour PARTIEL, ligne
   -- marquée ; AUCUNE exception par préfixe d'identifiant
   select array_agg(distinct e.cmd_id) into v_reg from public.gls_benefice_evenements e
