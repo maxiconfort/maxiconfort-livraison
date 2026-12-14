@@ -14138,9 +14138,10 @@ async function savCreer() {
 
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
-  await sbSaveCommande(newCmd);
+  var _rSav = await sbSaveCommande(newCmd);
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
-  var _savTourneeId = (document.getElementById('sav-date').value && type !== 'remboursement') ? savRangerTournee(newCmd) : null;
+  // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
+  var _savTourneeId = (document.getElementById('sav-date').value && type !== 'remboursement' && !(_rSav && _rSav.definitif)) ? savRangerTournee(newCmd) : null;
   closeModal('m-sav');
   renderCmds(); renderDash();
   var toastMsg = type === 'remboursement'
@@ -14493,10 +14494,13 @@ function savRangerTournee(cmd) {
     if (!cmd.date || cmd.date.length < 10) return null;
     if (cmd.statut === 'livré' || cmd.statut === 'annulé') return null;
     if (typeof tournees === 'undefined' || !Array.isArray(tournees)) return null;
-    var chercher = function(){ var t = tournees.find(function(x){ return x && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id; }); }); return t ? t.id : null; };
+    // avis chatgpt-review PR 50 sur 7edc9c1 (point 2) : on ne déclare « rangé » que si la tournée porte bien la date du SAV
+    var chercher = function(){ var t = tournees.find(function(x){ return x && x.date === cmd.date && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id; }); }); return t ? t.id : null; };
     if (chercher()) return chercher();
-    cmd._tourneeAuto = true;
-    try { reconcilierTournees(); } finally { delete cmd._tourneeAuto; }
+    // revue native Codex PR 50 (P2) : la synchro en temps réel peut avoir remplacé l'objet de la liste ; le drapeau se pose sur l'objet COURANT (cherché par identifiant)
+    var courant = (typeof commandes !== 'undefined' && Array.isArray(commandes) && commandes.find(function(c){ return c && c.id === cmd.id; })) || cmd;
+    courant._tourneeAuto = true;
+    try { reconcilierTournees(); } finally { delete courant._tourneeAuto; delete cmd._tourneeAuto; }
     return chercher();
   } catch(e) { console.warn('savRangerTournee:', e.message); return null; }
 }

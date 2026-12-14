@@ -73,9 +73,23 @@ console.log("Date d une modification de SAV : il suit sa date");
   c3.date = ''; vm.runInContext('autoPlanifierTournee', b3)(c3);
   test('date effacée : retiré, pas replacé', t3.stops.length === 0 && b3.tournees.length === 1, b3.tournees); }
 
+
+console.log("Revue Codex PR 50 : date de tournee verifiee, objet remplace par le temps reel");
+{ // point 2 : un arret restant dans une tournee d une AUTRE date ne doit pas faire annoncer un rangement
+  const t1 = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [{ num: 1, cmdId: '#SAV1234567', statut: 'livré' }], statut: 'préparée' };
+  const c = sav({ date: '2026-12-18' }); const b = bac([t1], [c]); const id = vm.runInContext('savRangerTournee', b)(c);
+  test("arret garde (livre) dans une autre date : pas de rangement annonce", id === null, id); }
+{ // revue native : la liste contient un AUTRE objet (temps reel) de meme identifiant
+  const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' };
+  const detache = sav(); const courant = sav(); const b = bac([t], [courant]);
+  const id = vm.runInContext('savRangerTournee', b)(detache);
+  test("objet remplace dans la liste : le SAV est quand meme range", id === 'T-5' && t.stops.length === 1, { id, stops: t.stops });
+  test("drapeaux retires sur les deux objets", courant._tourneeAuto === undefined && detache._tourneeAuto === undefined); }
+
 console.log('Branchement dans savCreer');
 { const sc = extraireFonction('async function savCreer');
-  test('appelé après l\'enregistrement de la commande', sc.indexOf('await sbSaveCommande(newCmd)') < sc.indexOf('savRangerTournee(newCmd)'));
-  test('seulement si une date est saisie', /sav-date'\)\.value && type !== 'remboursement'\) \? savRangerTournee/.test(sc)); }
+  test('appelé après l\'enregistrement de la commande', sc.indexOf('await sbSaveCommande(newCmd)') >= 0 && sc.indexOf('await sbSaveCommande(newCmd)') < sc.indexOf('savRangerTournee(newCmd)'));
+  test("seulement si une date est saisie, hors remboursement", sc.indexOf("document.getElementById(" + String.fromCharCode(39) + "sav-date" + String.fromCharCode(39) + ").value && type !== " + String.fromCharCode(39) + "remboursement" + String.fromCharCode(39)) >= 0);
+  test('jamais si la base refuse definitivement', sc.indexOf('_rSav && _rSav.definitif') >= 0 && sc.indexOf('_rSav && _rSav.definitif') < sc.indexOf('savRangerTournee(newCmd)')); }
 
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
