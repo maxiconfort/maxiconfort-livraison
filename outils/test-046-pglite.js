@@ -586,6 +586,44 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T18')).length === 0 && (await alerteOuverte('#T18')), { rp, e: await ev('#T18') });
   await voir('#T18');
 
+  console.log('\nB octies. 046 — avis Codex sur c234086 : la reprise est datée par l\'erreur de la LIVRAISON, pas par la première erreur');
+  const daterDernier = async (id, action, d) => { await contexte(P); await db.exec('alter table public.drop_journal disable trigger drop_journal_fige'); await db.exec('reset role');
+    await q(P, 'update public.drop_journal set cree_at = $3::timestamptz where id = (select max(id) from public.drop_journal where cmd_id = $1 and action = $2)', [id, action, d]);
+    await contexte(P); await db.exec('alter table public.drop_journal enable trigger drop_journal_fige'); await db.exec('reset role'); };
+  const sansSuivi = async (id, set) => { await contexte(P); await db.exec('alter table public.commandes disable trigger commandes_gls_045'); await db.exec('reset role');
+    await maj(id, set); await contexte(P); await db.exec('alter table public.commandes enable trigger commandes_gls_045'); await db.exec('reset role'); };
+  // J0 : « livré » à la main dont l'alerte échoue (erreur journalisée d'un AUTRE type) ; J1 livraison perdue ; J2 retour ; J3 reprise
+  await contexte(P); await db.exec(`create function public.test_panne_a19() returns trigger language plpgsql as $$ begin
+    if new.cle in ('gls_suivi:#T19', 'gls_suivi:#T20') then raise exception 'alerte en panne'; end if; return new; end $$;
+    create trigger test_panne_a19 before insert or update on public.drop_alertes for each row execute function public.test_panne_a19();`); await db.exec('reset role');
+  await cmd('#T19', [{ produitId: 'pa', qte: 1 }], 120); await maj('#T19', "statut = 'livré'");
+  await cmd('#T20', [{ produitId: 'pa', qte: 1 }], 120); await maj('#T20', "statut = 'livré'");
+  await contexte(P); await db.exec('drop trigger test_panne_a19 on public.drop_alertes'); await db.exec('reset role');
+  await daterDernier('#T19', 'gls_suivi_erreur', '2011-01-01 12:00 Europe/Paris');
+  await panne('#T19'); await livreGls('#T19'); await finPanne('#T19');
+  await daterDernier('#T19', 'gls_suivi_erreur', '2011-01-02 12:00 Europe/Paris');
+  await maj('#T19', "gls_livraison_etat = 'retour', statut = 'en-route'");
+  await daterDernier('#T19', 'gls_suivi_retrait_incertain', '2011-01-03 12:00 Europe/Paris');
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T19']);
+  const e19 = (await ev('#T19')).map((x) => x.nature + ':' + new Date(x.jour).toISOString().slice(0, 10)).join(',');
+  test('erreur ANTÉRIEURE (« livré » à la main, J0), livraison perdue J1, retour J2, reprise : livraison inscrite à J1, pas à J0',
+    rp.ok === true && e19 === 'livre:2011-01-02,retour:2011-01-03', { rp, e19 });
+  await voir('#T19');
+  // seule une erreur d'un autre type (« livré » à la main) : aucune erreur de LIVRAISON identifiable → reprise REFUSÉE
+  await sansSuivi('#T20', "gls_livraison_etat = 'livre'");
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T20']);
+  test('aucune erreur de livraison identifiable (seulement « livré » à la main) : « Reprendre » REFUSÉE (date_inconnue), rien inscrit',
+    rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T20')).length === 0, { rp, e: await ev('#T20') });
+  // erreur journalisée SANS type (écrite avant ce correctif) : date non identifiable → reprise REFUSÉE
+  await cmd('#T21', [{ produitId: 'pa', qte: 1 }], 120);
+  await q(P, "select interne.l041_journal('gls_suivi_erreur', '#T21', null, null, null, '{\"erreur\": \"ancienne\"}'::jsonb)");
+  await sansSuivi('#T21', "gls_livraison_etat = 'livre', statut = 'livré'");
+  await q(P, "insert into public.drop_alertes (type, cle, cmd_id, message) values ('a_regulariser', 'gls_suivi:#T21', '#T21', 'ancienne')");
+  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#T21']);
+  test('erreur journalisée SANS type (avant ce correctif) : « Reprendre » REFUSÉE (date_inconnue), rien inscrit, alerte gardée',
+    rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T21')).length === 0 && (await alerteOuverte('#T21')), { rp, e: await ev('#T21') });
+  await voir('#T20'); await voir('#T21');
+
   // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
   await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");
   await cmd('#R2', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R2', "statut = 'livré'");

@@ -16,7 +16,10 @@
 --       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue. Aucune panne
 --       journalisée : jour réel de livraison inconnu → reprise REFUSÉE (« date_inconnue »), rien n'est écrit. Retrait repris :
 --       inscrit au jour de sa trace datée « retrait incertain » ; sans cette trace, reprise REFUSÉE de même. Le jour de la
---       reprise (journal gls_suivi_repris) compte aussi parmi les jours du cycle incertain (f).
+--       reprise (journal gls_suivi_repris) compte aussi parmi les jours du cycle incertain (f). Chaque erreur journalisée porte le
+--       TYPE de la transition en échec (details.transition : livre, retour, annule, litige, autre ; livre_main pour « livré » à
+--       la main) ; la livraison reprise est datée par la plus ancienne erreur de type « livre » ; aucune (erreurs d'un autre
+--       type, ou sans type car écrites avant ce correctif) : reprise REFUSÉE (« date_inconnue »).
 --    b. toute panne du suivi rouvre son alerte, même au message identique, et même si le journal est en panne (en 045 le
 --       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte). Si c'est l'ALERTE qui échoue, la panne
 --       journalisée rend PARTIEL le bénéfice de son jour ET de chaque jour où la commande a un événement GLS (jour de livraison
@@ -122,11 +125,12 @@ begin
   if upper(coalesce(nullif(btrim(c.transporteur), ''), 'RANOU')) <> 'GLS' then return json_build_object('ok', false, 'erreur', 'pas_gls'); end if;
   if exists (select 1 from public.gls_benefice_evenements where cmd_id = p_cmd and nature = 'livre') then
     perform interne.l041_journal('gls_suivi_reprise_refusee', p_cmd, null, null, null, jsonb_build_object('motif', 'livraison_deja_inscrite'));
-    return json_build_object('ok', false, 'erreur', 'cycle_a_verifier',
-      'detail', 'livraison déjà inscrite : vérifier retour / relivraison dans le détail, corriger, puis marquer l''alerte vue');
+    return json_build_object('ok', false, 'erreur', 'cycle_a_verifier', 'detail', 'livraison déjà inscrite : vérifier retour / relivraison dans le détail, corriger, puis marquer l''alerte vue');
   end if;
   if coalesce(c.gls_livraison_etat, '') not in ('livre', 'retour') then return json_build_object('ok', false, 'erreur', 'livraison_non_confirmee'); end if;
-  v_jour := (select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd);
+  -- jour réel de la LIVRAISON : la plus ancienne erreur dont la transition en échec est la livraison (avis Codex sur c234086) ; une
+  -- erreur d'un autre type (« livré » à la main, retour…) ou sans type (écrite avant ce correctif) ne date jamais la livraison
+  v_jour := (select min((j.cree_at at time zone 'Europe/Paris')::date) from public.drop_journal j where j.action = 'gls_suivi_erreur' and j.cmd_id = p_cmd and j.details ->> 'transition' = 'livre');
   v_retire := coalesce(c.gls_livraison_etat, '') = 'retour' or coalesce(c.statut, '') in ('annulé', 'annule')
               or (coalesce(c.litige_statut, '') <> '' and lower(c.litige_statut) <> all (v_fermes));
   -- jour réel du RETRAIT : sa trace datée « retrait incertain » (avis Codex sur 6853f01), jamais le jour de la reprise
@@ -177,7 +181,7 @@ begin
     exception when others then
       v_err := left(sqlerrm, 200);
       begin
-        perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', 'livrée à la main : ' || v_err, 'alerte', false));
+        perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', 'livrée à la main : ' || v_err, 'alerte', false, 'transition', 'livre_main'));
       exception when others then   -- ni alerte ni journal : jamais de « livré » silencieux, la mise à jour est refusée
         raise exception '046 : « livrée à la main » de % impossible à signaler (%) — mise à jour refusée, à refaire', new.id, v_err;
       end;
@@ -224,7 +228,9 @@ begin
     exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin   -- (avis Codex sur 2469ff8) CHAQUE panne dit si SA propre alerte a été écrite : jamais déduit de la date de l'alerte
-      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err, 'alerte', v_alerte));
+      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err, 'alerte', v_alerte, 'transition',   -- TYPE de la transition en échec
+        case when coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' then 'livre' when coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour' then 'retour'
+             when coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule') then 'annule' when coalesce(new.litige_statut, '') is distinct from coalesce(old.litige_statut, '') then 'litige' else 'autre' end));
       v_signale := true;
     exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
     end;
