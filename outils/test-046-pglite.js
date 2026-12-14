@@ -254,7 +254,9 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('livraison perdue, retour, relivraison réussie : « Reprendre » refuse, alerte GARDÉE, bénéfice PARTIEL', rp.ok === false && rp.erreur === 'cycle_a_verifier'
     && (await alerteOuverte('#P8')) && (await jour()).benefice_partiel === true, { rp, e8p });
   await voir('#P8');
-  // livraison perdue, retour, relivraison perdue AVEC son journal en panne : une seule panne reste journalisée
+  // livraison perdue, retour, relivraison perdue AVEC son secours ET son journal en panne : seule l'alerte pourrait s'écrire, or
+  // elle n'est pas durable (avis Codex sur 2824a9e) → mise à jour REFUSÉE, à refaire
+  const gls = async (id) => (await un(P, 'select gls_livraison_etat as g from public.commandes where id = $1', [id])).g;
   await cmd('#P9', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P9'); await livreGls('#P9'); await finPanne('#P9');
   await maj('#P9', "gls_livraison_etat = 'retour'");
   await contexte(P); await db.exec(`create function public.test_panne_journal() returns trigger language plpgsql as $$ begin
@@ -263,23 +265,23 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await panne('#P9'); await maj('#P9', "gls_livraison_etat = 'en_transit', statut = 'en-route'");
   let errP9 = null; try { await livreGls('#P9'); } catch (e) { errP9 = e.message; } await finPanne('#P9');
   const n9 = await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P9'");
-  rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P9']);
-  test('panne de la livraison ET du journal : alerte qui reste ouverte après « Reprendre », bénéfice PARTIEL', n9 === 1 && errP9 === null && (await alerteOuverte('#P9'))
-    && (await jour()).benefice_partiel === true, { rp, n9, errP9 });
+  test('panne de la livraison, du secours ET du journal (alerte seule, non durable) : mise à jour REFUSÉE, commande inchangée',
+    errP9 !== null && n9 === 1 && (await gls('#P9')) === 'en_transit' && (await ev('#P9')).length === 0, { n9, errP9 });
+  await livreGls('#P9');   // refaite par gls-sync, l'écriture des événements rétablie
+  test('… refaite ensuite : livraison inscrite normalement', (await ev('#P9')).map((x) => x.nature).join(',') === 'livre', await ev('#P9'));
   await voir('#P9');
-  // alerte VUE, puis panne simultanée de l'événement et du journal : elle doit se rouvrir
+  // alerte VUE, puis panne simultanée du retrait et du journal : seule l'alerte pourrait s'écrire → REFUSÉE, vente non retirée en silence
   const n9b = await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P9'");
-  await maj('#P9', "gls_livraison_etat = 'en_transit', statut = 'en-route'"); const vue9 = !(await alerteOuverte('#P9'));
-  await panne('#P9', 'retour'); await maj('#P9', "gls_livraison_etat = 'retour'"); await finPanne('#P9');
-  test('alerte VUE puis panne de l\'événement ET du journal : alerte ROUVERTE sans nouvelle ligne au journal, bénéfice PARTIEL',
-    vue9 && (await alerteOuverte('#P9')) && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P9'")) === n9b
-    && (await jour()).benefice_partiel === true, { vue9, n9b });
-  await voir('#P9');
-  // jamais d'alerte auparavant, journal en panne dès la première erreur : l'alerte naît quand même
-  await cmd('#P10', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P10'); await livreGls('#P10'); await finPanne('#P10');
-  test('première panne avec journal en panne : alerte créée quand même, aucune ligne au journal', (await alerteOuverte('#P10'))
-    && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P10'")) === 0);
-  await voir('#P10');
+  await panne('#P9', 'retour'); errP9 = null; try { await maj('#P9', "gls_livraison_etat = 'retour'"); } catch (e) { errP9 = e.message; } await finPanne('#P9');
+  test('alerte VUE puis panne du retrait ET du journal (alerte seule) : mise à jour REFUSÉE, toujours « livre », rien de validé en silence',
+    errP9 !== null && (await gls('#P9')) === 'livre' && !(await alerteOuverte('#P9')) && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P9'")) === n9b
+    && (await ev('#P9')).length === 1, { errP9, n9b });
+  // jamais d'alerte auparavant, livraison, secours ET journal en panne : refusée, et l'alerte est annulée avec elle
+  await cmd('#P10', [{ produitId: 'pa', qte: 1 }], 120); await panne('#P10');
+  let errP10 = null; try { await livreGls('#P10'); } catch (e) { errP10 = e.message; } await finPanne('#P10');
+  test('première panne avec secours ET journal en panne : mise à jour REFUSÉE, aucune alerte seule laissée, aucune ligne au journal',
+    errP10 !== null && (await gls('#P10')) === null && !(await nb("public.drop_alertes where cle = 'gls_suivi:#P10'"))
+    && (await nb("public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = '#P10'")) === 0, errP10);
   // panne de l'événement ET de l'alerte (journal sain) : le jour de la panne reste PARTIEL
   for (const id of ['#P2', '#P4', '#P5', '#P6', '#P7', '#P8', '#P9', '#P10']) await voir(id);
   const sain = await jour();
@@ -452,7 +454,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     && (await nb("public.gls_benefice_evenements where secours and cmd_id = '#T8' and nature = 'livre'").catch((e) => e.message)) === 1,
     { rp, p: B8.benefice_partiel, l8, pr: B8r.benefice_partiel });
   const marques = (await q(P, "select string_agg(distinct cmd_id, ',' order by cmd_id) as l from public.gls_benefice_evenements where secours"))[0].l;
-  test('seules les livraisons de secours et les reprises sont marquées « secours »', marques === '#P5,#P6,#P7,#P9,#T5,#T8,#TEST-T7', marques);   // #P6 #P7 #P9 #T8 : reprises ; #P5 #T5 #TEST-T7 : secours
+  test('seules les livraisons de secours et les reprises sont marquées « secours »', marques === '#P5,#P6,#P7,#T5,#T8,#TEST-T7', marques);   // #P6 #P7 #T8 : reprises ; #P5 #T5 #TEST-T7 : secours (#P9 : relivraison refusée puis refaite, avis Codex sur 2824a9e)
 
   console.log('\nB quater. 046 — avis Codex sur da9317e : une relivraison de secours ne masque pas une livraison et un retour perdus');
   // jour J1 : livraison perdue (événement en panne ; alerte et journal écrits) ; J2 : retour (aucune livraison inscrite) ;
@@ -497,6 +499,37 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('témoin : livraison puis retour normaux → jour NON partiel, aucun cycle incertain, aucune trace « retrait incertain »',
     J12.benefice_partiel === false && J12.gls_cycles_incertains === 0 && (await nb("public.drop_journal where action = 'gls_suivi_retrait_incertain' and cmd_id = '#T12'")) === 0,
     { p: J12.benefice_partiel, n: J12.gls_cycles_incertains });
+
+  console.log('\nB quinquies. 046 — avis Codex sur 2824a9e : une alerte SEULE n\'est pas durable (vue, elle ne dit plus rien)');
+  // J1 : écriture de la livraison (et du secours) en échec, journal en échec, alerte écrite ; J2 : retour sans livraison inscrite,
+  // trace en échec ; alerte vue. Exigé : une trace DURABLE (journal ou secours) de ce cycle, sinon la mise à jour est REFUSÉE.
+  await contexte(P); await db.exec(`create function public.test_panne_j14() returns trigger language plpgsql as $$ begin
+    if new.cmd_id = '#T14' then raise exception 'journal en panne'; end if; return new; end $$;
+    create trigger test_panne_j14 before insert on public.drop_journal for each row execute function public.test_panne_j14();`); await db.exec('reset role');
+  await cmd('#T14', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T14');
+  let errA = null; try { await livreGls('#T14'); } catch (e) { errA = e.message; }
+  const t14 = await etatCmd('#T14');   // juste après J1
+  errT = null; try { await maj('#T14', "gls_livraison_etat = 'retour', statut = 'en-route'"); } catch (e) { errT = e.message; }
+  await finPanne('#T14'); await voir('#T14');
+  await contexte(P); await db.exec('drop trigger test_panne_j14 on public.drop_journal'); await db.exec('reset role');
+  const durable14 = (await nb("public.drop_journal where cmd_id = '#T14'")) + (await nb("public.gls_benefice_evenements where cmd_id = '#T14'"));
+  test('livraison perdue avec journal en panne (alerte SEULE), retour sans trace, alerte vue : jamais validé sans trace durable — mise à jour REFUSÉE',
+    (errA !== null && t14.gls_livraison_etat === null && t14.statut === 'en-route') || durable14 > 0, { errA, errB: errT, durable14, t14 });
+  test('… la mise à jour refusée n\'a laissé aucune alerte seule (tout est annulé avec elle)',
+    errA !== null && (await nb("public.drop_alertes where cle = 'gls_suivi:#T14'")) === 0, errA);
+  // trace « retrait incertain » SEULE en échec (journal des pannes sain) : la mise à jour du retour est REFUSÉE (à refaire)
+  await cmd('#T13', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T13'); await livreGls('#T13'); await finPanne('#T13');
+  await contexte(P); await db.exec(`create function public.test_panne_t13() returns trigger language plpgsql as $$ begin
+    if new.cmd_id = '#T13' and new.action = 'gls_suivi_retrait_incertain' then raise exception 'trace en panne'; end if; return new; end $$;
+    create trigger test_panne_t13 before insert on public.drop_journal for each row execute function public.test_panne_t13();`); await db.exec('reset role');
+  errT = null; try { await maj('#T13', "gls_livraison_etat = 'retour', statut = 'en-route'"); } catch (e) { errT = e.message; }
+  await contexte(P); await db.exec('drop trigger test_panne_t13 on public.drop_journal'); await db.exec('reset role');
+  const t13 = await etatCmd('#T13');
+  test('retour sans livraison inscrite dont la trace « retrait incertain » échoue : mise à jour REFUSÉE, commande toujours « livre »',
+    errT !== null && t13.gls_livraison_etat === 'livre' && (await nb("public.drop_journal where cmd_id = '#T13' and action = 'gls_suivi_retrait_incertain'")) === 0, { errT, t13 });
+  await maj('#T13', "gls_livraison_etat = 'retour', statut = 'en-route'");   // refaite par gls-sync une fois la trace possible
+  test('… refaite ensuite : trace « retrait incertain » écrite', (await nb("public.drop_journal where cmd_id = '#T13' and action = 'gls_suivi_retrait_incertain'")) === 1);
+  await voir('#T13');
 
   // repérage à l'application : « livrée » sans suivi depuis le 01/12 signalée, avant le 01/12 laissée, une alerte vue non rouverte
   await cmd('#R1', [{ produitId: 'pa', qte: 1 }], 120); await maj('#R1', "statut = 'livré'");

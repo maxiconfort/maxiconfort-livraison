@@ -14,13 +14,14 @@
 --       rien n'est écrit, l'alerte reste ouverte, réponse « cycle_a_verifier » (l'administrateur vérifie, corrige, puis marque
 --       l'alerte vue). Livraison absente : inscrite comme en 045, mais « Reprendre » ne ferme JAMAIS l'alerte : le journal
 --       des pannes peut lui-même être incomplet, il ne prouve pas le cycle. Seul l'administrateur la marque vue.
---    b. toute panne du suivi rouvre son alerte, même au message identique, et MÊME SI LE JOURNAL EST EN PANNE (en 045 le
+--    b. toute panne du suivi rouvre son alerte, même au message identique, et même si le journal est en panne (en 045 le
 --       journal et l'alerte partageaient un bloc : sans journal, pas d'alerte). Si c'est l'ALERTE qui échoue, la panne
 --       journalisée rend PARTIEL le bénéfice de son jour ET de chaque jour où la commande a un événement GLS (jour de livraison
 --       d'un retour perdu, par exemple) : gls_pannes_sans_alerte.
---       TRIPLE PANNE (aucun signal écrit : ni alerte, ni journal, ni livraison de secours) : la mise à jour de la commande est
---       REFUSÉE (erreur), jamais validée en silence ; elle est à refaire (gls-sync la retente à son passage suivant). La livraison
---       de secours ne suffit pas quand un retrait est dû en même temps (litige ouvert, annulation) : sans alerte ni journal, refusée.
+--       AUCUNE TRACE DURABLE (ni journal, ni livraison de secours) : la mise à jour de la commande est REFUSÉE (erreur), même si
+--       l'alerte s'écrit (avis Codex sur 2824a9e : une alerte vue ne dit plus rien) ; elle est à refaire (gls-sync la retente à
+--       son passage suivant). La livraison de secours ne suffit pas quand un retrait est dû en même temps (litige ouvert,
+--       annulation) : sans journal, refusée. Retrait sans livraison inscrite dont la trace (f) échoue : refusé aussi.
 --    d. commande GLS marquée « livré » à la main, sans confirmation du suivi : alerte (vente non comptée) ; si ni l'alerte ni le
 --       journal ne s'écrivent, la mise à jour est REFUSÉE.
 --    c. tant qu'une alerte du suivi GLS est ouverte, liv_benefice_jour répond benefice_partiel = vrai (gls_alertes_ouvertes) :
@@ -33,8 +34,8 @@
 --    f. CYCLE INCERTAIN (durable, alerte vue ou non) : une commande qui a, à n'importe quel moment, une livraison de secours ou
 --       reprise, ou un retrait sans livraison inscrite après une panne (journal gls_suivi_retrait_incertain), garde PARTIELS tous
 --       ses jours : événements, pannes journalisées, retraits incertains (gls_cycles_incertains, ligne cycle_incertain = vrai).
---       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Limite : une panne
---       signalée par la SEULE alerte (journal en panne) n'a pas de date durable ; son jour n'est partiel que tant qu'elle est ouverte.
+--       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Une panne que seule
+--       l'alerte pourrait signaler (journal et secours en panne) est refusée (b) : jamais de cycle sans trace durable.
 --
 -- RETOUR ARRIÈRE : exécuter tel quel supabase/retours/046_gls_court_retour.sql (complet ; aucune donnée supprimée).
 
@@ -152,7 +153,7 @@ grant execute on function public.liv_gls_reprendre(text) to anon;   -- rôle adm
 create or replace function interne.l045_gls_suivi() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
 declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
-  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_signale boolean := false;
+  v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_signale boolean := false; v_trace text;
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
   -- 046 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
@@ -193,10 +194,13 @@ begin
         insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
         values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
       -- 046 (avis Codex sur da9317e) : retrait sans livraison inscrite APRÈS une panne du suivi : la livraison a pu être perdue ; le
-      -- jour du retrait est tracé (cycle incertain). Si la trace échoue, le bloc de panne ci-dessous prend le relais.
+      -- jour du retrait est tracé (cycle incertain). Trace impossible : mise à jour REFUSÉE plus bas (avis Codex sur 2824a9e).
       elsif exists (select 1 from public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = new.id)
             or exists (select 1 from public.drop_alertes where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id) then
-        perform interne.l041_journal('gls_suivi_retrait_incertain', new.id, null, null, null, jsonb_build_object('motif', 'aucune livraison inscrite'));
+        begin
+          perform interne.l041_journal('gls_suivi_retrait_incertain', new.id, null, null, null, jsonb_build_object('motif', 'aucune livraison inscrite'));
+        exception when others then v_trace := left(sqlerrm, 200);
+        end;
       end if;
     end if;
   exception when others then
@@ -206,7 +210,7 @@ begin
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
       update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
        where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id;   -- redatée à CHAQUE panne signalée, ouverte ou non
-      v_signale := true;
+      -- l'alerte n'est PAS un signal durable (une fois vue, elle ne dit plus rien) : seuls le journal ou le secours comptent
     exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin
@@ -222,18 +226,22 @@ begin
           (select case when jsonb_typeof(new.lignes) = 'array' and jsonb_array_length(new.lignes) > 0 then new.lignes
                        else jsonb_build_array(jsonb_build_object('produit', new.produit, 'qte', new.qte)) end), true);
         -- livraison « incomplète » : son jour est PARTIEL ; mais elle ne signale PAS un retrait dû (litige ouvert, annulation) :
-        -- dans ce cas seuls l'alerte ou le journal valent signal (avis Codex sur 8b15ad3)
+        -- dans ce cas seul le journal vaut signal (avis Codex sur 8b15ad3 et 2824a9e)
         v_signale := v_signale or not ((coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes))
                                        or coalesce(new.statut, '') in ('annulé', 'annule'));
       end if;
     exception when others then
       raise warning '045 : suivi GLS de % non enregistré (%)', new.id, v_err;
     end;
-    -- TRIPLE PANNE : rien n'a pu signaler la panne ; valider la mise à jour cacherait une vente ou un retour → refusée
+    -- AUCUNE TRACE DURABLE (ni journal, ni livraison de secours ; l'alerte seule ne suffit pas) : valider la mise à jour
+    -- cacherait une vente ou un retour une fois l'alerte vue → refusée (alerte comprise), à refaire
     if not v_signale then
-      raise exception '046 : panne du suivi GLS de % impossible à signaler (%) — mise à jour refusée, à refaire', new.id, v_err;
+      raise exception '046 : panne du suivi GLS de % impossible à tracer durablement (%) — mise à jour refusée, à refaire', new.id, v_err;
     end if;
   end;
+  if v_trace is not null then
+    raise exception '046 : retrait sans livraison inscrite de % impossible à tracer (%) — mise à jour refusée, à refaire', new.id, v_trace;
+  end if;
   return null;
 end $$;
 revoke all on function interne.l045_gls_suivi() from public, anon, authenticated;
