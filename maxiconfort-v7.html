@@ -13255,7 +13255,7 @@ function saveCmd() {
   }
   // v7.5.72 : auto-planification — range la commande dans la tournée de sa date de
   // livraison (IDF/RANOU uniquement). La carte de tournée passe au vert à 13 clients.
-  autoPlanifierTournee(cmdData);
+  autoPlanifierTournee(cmdData, _ancienneDateLiv); // v7.5.214 : l'ancienne date permet de savoir si la date a VRAIMENT changé (SAV)
 }
 
 // Appel Edge Function send-cmd-sms (non bloquant, dedupe cote serveur)
@@ -14030,6 +14030,7 @@ async function savCreer() {
   var type = _savTypeSelected;
   var produitReprisInput = document.getElementById('sav-produit-repris').value.trim();
   var motif = document.getElementById('sav-motif').value.trim();
+  var _savDateSaisie = !!document.getElementById('sav-date').value; // avis chatgpt-review PR 50 sur d095ac7 (point 2) : « date saisie ou non » est décidé ICI, avant toute attente (le champ peut changer ensuite)
   var dateSav = document.getElementById('sav-date').value || new Date().toISOString().split('T')[0];
   var frais = parseFloat(document.getElementById('sav-frais').value) || 0;
   // v7.5.3 : remboursement
@@ -14138,12 +14139,17 @@ async function savCreer() {
 
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
-  await sbSaveCommande(newCmd);
+  var _rSav = await sbSaveCommande(newCmd);
+  // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
+  // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
+  var _savTourneeId = (_savDateSaisie && type !== 'remboursement' && !(_rSav && _rSav.definitif)) ? savRangerTournee(newCmd) : null;
+  // point 1 : on affiche la date de la tournée réellement utilisée, pas celle lue avant l'attente
+  var _savTourneeDate = _savTourneeId ? ((tournees.find(function(x){ return x && x.id === _savTourneeId; }) || {}).date || dateSav) : dateSav;
   closeModal('m-sav');
   renderCmds(); renderDash();
   var toastMsg = type === 'remboursement'
     ? '💸 SAV Remboursement créé (' + savId + ') — −' + montantRemb + ' € en ' + modeRemb
-    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — à ajouter à une tournée';
+    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — ' + (_savTourneeId ? 'rangé dans la tournée du ' + _savTourneeDate.split('-').reverse().join('/') + ' (' + _savTourneeId + ')' : 'à ajouter à une tournée');
   toast(toastMsg, 'ok');
   setTimeout(function(){ ouvrirCmd(savId); }, 300);
 }
@@ -14451,8 +14457,24 @@ var TOURNEE_SEUIL_RENTABLE = 13;
 // v7.5.85b : déléguée à reconcilierTournees() — UNE seule logique de synchro Commandes <->
 // Tournées (ajout, déplacement par date, retrait des annulés/inéligibles, marquage livré).
 // Évite toute divergence entre « auto-planif à l'enregistrement » et « rattrapage au chargement ».
-function autoPlanifierTournee(cmd) {
-  try { reconcilierTournees(); } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
+// v7.5.214 : un SAV déjà rangé dans une tournée et dont on change la DATE suit sa date (la synchro le retire de l'ancienne tournée,
+// il est replacé dans celle de la nouvelle). Un SAV qui n'était dans aucune tournée n'y est pas mis d'office.
+function autoPlanifierTournee(cmd, ancienneDate) {
+  try {
+    // avis chatgpt-review PR 50 sur 0fff9f0 puis 21336a3 : on ne déplace le SAV QUE si sa date a RÉELLEMENT changé (ancienne date reçue de l'appelant
+    // comparée à la nouvelle) ; un SAV placé à la main dans une tournée d'une autre date n'est donc pas déplacé par une modification sans rapport.
+    // Un arrêt déjà livré (gardé par la synchro) ne compte pas.
+    // avis chatgpt-review PR 50 sur 03b8428 : UNE seule version de la commande (l'objet COURANT de la liste, que le temps réel a pu remplacer)
+    // pour comparer les dates ET pour la synchro
+    if (cmd && typeof commandes !== 'undefined' && Array.isArray(commandes)) cmd = commandes.find(function(c){ return c && c.id === cmd.id; }) || cmd;
+    var dateAvant = null;
+    if (cmd && String(cmd.id || '').indexOf('#SAV') === 0 && typeof tournees !== 'undefined') {
+      tournees.some(function(t){ return t && Array.isArray(t.stops) && t.stops.some(function(s){ if (s && s.cmdId === cmd.id && s.statut !== 'livré') { dateAvant = t.date; return true; } return false; }); });
+    }
+    reconcilierTournees();
+    var dateChangee = (ancienneDate !== undefined) && (String(ancienneDate || '') !== String(cmd.date || ''));
+    if (dateAvant !== null && dateChangee) savRangerTournee(cmd);
+  } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
 }
 
 // v7.5.82 : RATTRAPAGE automatique au démarrage. Vérifie que TOUTE commande à livrer
@@ -14469,9 +14491,32 @@ function cmdEligibleTournee(cmd) {
   if (!cmd || !cmd.id) return false;
   if (!cmd.date || cmd.date.length < 10) return false;
   if ((cmd.transporteur || 'RANOU') === 'GLS') return false;
-  if (String(cmd.id).indexOf('#SAV') === 0) return false;
+  if (String(cmd.id).indexOf('#SAV') === 0 && !cmd._tourneeAuto) return false; // v7.5.214 : sauf SAV daté rangé à sa création (savRangerTournee)
   if (cmd.statut === 'livré' || cmd.statut === 'annulé') return false;
   return true;
+}
+
+// v7.5.214 (bug signalé par Borhen le 14/12) : un SAV enregistré AVEC une date de livraison rejoint la tournée de cette date.
+// Avant, la synchro automatique excluait tous les SAV (cmdEligibleTournee) : le SAV restait « à ajouter à une tournée » à la main.
+// On réutilise la synchro existante (reconcilierTournees, passe 2) : une SEULE logique d'ajout, rien de dupliqué. Le SAV est déclaré
+// éligible le temps d'UN appel (drapeau _tourneeAuto, retiré aussitôt, jamais enregistré) : les anciens SAV datés ne sont donc pas ramenés d'un coup.
+// Sans date saisie, ou pour un remboursement (rien à livrer ni à reprendre), le SAV n'est pas rangé. Renvoie l'identifiant de la tournée ou null.
+function savRangerTournee(cmd) {
+  try {
+    if (!cmd || String(cmd.id || '').indexOf('#SAV') !== 0) return null;
+    // avis chatgpt-review PR 50 sur 93b9720 (point 1) : UNE seule version de la commande pour tout (date, statut, drapeau, synchro) :
+    // l'objet COURANT de la liste (le temps réel a pu remplacer celui qu'on nous a passé, avec une autre date)
+    cmd = (typeof commandes !== 'undefined' && Array.isArray(commandes) && commandes.find(function(c){ return c && c.id === cmd.id; })) || cmd;
+    if (!cmd.date || cmd.date.length < 10) return null;
+    if (cmd.statut === 'livré' || cmd.statut === 'annulé') return null;
+    if (typeof tournees === 'undefined' || !Array.isArray(tournees)) return null;
+    // avis chatgpt-review PR 50 sur 7edc9c1 (point 2) : on ne déclare « rangé » que si la tournée porte bien la date du SAV
+    var chercher = function(){ var t = tournees.find(function(x){ return x && x.date === cmd.date && x.statut !== 'terminée' && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id && s.statut !== 'livré'; }); }); return t ? t.id : null; }; // avis chatgpt-review PR 50 sur f80c70c : « rangé » = arrêt encore À FAIRE (ni livré, ni dans une tournée terminée)
+    if (chercher()) return chercher();
+    cmd._tourneeAuto = true;
+    try { reconcilierTournees(); } finally { delete cmd._tourneeAuto; }
+    return chercher();
+  } catch(e) { console.warn('savRangerTournee:', e.message); return null; }
 }
 
 // v7.5.85b : SYNCHRO COMPLÈTE Commandes <-> Tournées (les 2 rubriques communiquent).
