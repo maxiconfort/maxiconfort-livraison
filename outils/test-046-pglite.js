@@ -372,6 +372,15 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   t = await etatCmd('#T3');
   test('« livré » à la main dont l\'alerte ET le journal échouent : mise à jour REFUSÉE', errT !== null && t.statut === 'en-route', { errT, t });
   await contexte(P); await db.exec('drop trigger test_panne_tout_a on public.drop_alertes; drop trigger test_panne_tout_j on public.drop_journal'); await db.exec('reset role');
+  // 1 ter (avis Codex sur a1b11b5) : commande DÉJÀ annulée quand GLS confirme la livraison → vente ET retrait aussitôt (net 0)
+  await cmd('#T10', [{ produitId: 'pa', qte: 1 }], 120); await maj('#T10', "statut = 'annulé'");
+  await maj('#T10', "gls_livraison_etat = 'livre'");
+  const e10 = await ev('#T10');
+  await q(P, "update public.gls_benefice_evenements set jour = '2007-01-01' where cmd_id = '#T10'");
+  const B10 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2007-01-01']);
+  test('commande DÉJÀ annulée puis livraison confirmée par GLS : vente et retrait inscrits aussitôt, bénéfice du jour net 0',
+    e10.map((x) => x.nature).join(',') === 'livre,retour' && Number(e10[0].benefice) === Number(e10[1].benefice) && e10[0].benefice !== null
+    && Number(B10.benefice) === 0 && somme(B10, '#T10') === 0, { e10, b: B10.benefice });
   // 1 bis (avis Codex sur 8b15ad3) : litige DÉJÀ ouvert, calcul de la livraison en échec, alerte ET journal en échec : le secours
   // seul ne couvre pas le RETRAIT dû au litige → mise à jour REFUSÉE
   await cmd('#T9', [{ produitId: 'pa', qte: 1 }], 120); await maj('#T9', "litige_statut = 'ouvert'");

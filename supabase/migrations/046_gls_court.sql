@@ -173,7 +173,8 @@ begin
     if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' and v_der.nature is distinct from 'livre' then
       perform interne.l045_gls_livre_inserer(new.id, v_jour);           -- (10e avis, 2) même calcul que la reprise explicite
       select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
-      if coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes) then
+      -- litige DÉJÀ ouvert ou commande DÉJÀ annulée (avis Codex sur a1b11b5) quand la livraison est confirmée : retirée aussitôt
+      if (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)) or coalesce(new.statut, '') in ('annulé', 'annule') then
         insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
         values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
         return null;
