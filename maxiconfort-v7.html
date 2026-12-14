@@ -14453,8 +14453,14 @@ var TOURNEE_SEUIL_RENTABLE = 13;
 // v7.5.85b : déléguée à reconcilierTournees() — UNE seule logique de synchro Commandes <->
 // Tournées (ajout, déplacement par date, retrait des annulés/inéligibles, marquage livré).
 // Évite toute divergence entre « auto-planif à l'enregistrement » et « rattrapage au chargement ».
+// v7.5.214 : un SAV déjà rangé dans une tournée et dont on change la DATE suit sa date (la synchro le retire de l'ancienne tournée,
+// il est replacé dans celle de la nouvelle). Un SAV qui n'était dans aucune tournée n'y est pas mis d'office.
 function autoPlanifierTournee(cmd) {
-  try { reconcilierTournees(); } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
+  try {
+    var etaitRange = !!(cmd && String(cmd.id || '').indexOf('#SAV') === 0 && typeof tournees !== 'undefined' && tournees.some(function(t){ return t && Array.isArray(t.stops) && t.stops.some(function(s){ return s && s.cmdId === cmd.id; }); }));
+    reconcilierTournees();
+    if (etaitRange) savRangerTournee(cmd);
+  } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
 }
 
 // v7.5.82 : RATTRAPAGE automatique au démarrage. Vérifie que TOUTE commande à livrer

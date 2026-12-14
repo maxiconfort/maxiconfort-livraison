@@ -22,7 +22,7 @@ function bac(tournees, commandes) {
   const b = { console, Math, JSON, Array, Object, String, parseInt, tournees, commandes: commandes || [],
     sbSaveTournee(t) { sauvees.push(JSON.parse(JSON.stringify(t))); }, renderTournees() {}, paiModeStop: (c) => (c && c.paie) || 'Espèces', _sauvees: sauvees };
   vm.createContext(b);
-  ['function nextTourneeId', 'function cmdEligibleTournee', 'function savRangerTournee', 'function reconcilierTournees'].forEach((s) => vm.runInContext(extraireFonction(s), b));
+  ['function autoPlanifierTournee', 'function nextTourneeId', 'function cmdEligibleTournee', 'function savRangerTournee', 'function reconcilierTournees'].forEach((s) => vm.runInContext(extraireFonction(s), b));
   return b;
 }
 const sav = (o) => Object.assign({ id: '#SAV1234567', client: 'Mme Test', tel: '0600000000', adresse: '1 rue X, 75001 Paris', produit: 'Échange — matelas', prix: 0, paie: 'Déjà payé', statut: 'en-attente', date: '2026-12-16', origine: 'SAV - Échange', transporteur: 'RANOU' }, o || {});
@@ -57,6 +57,21 @@ console.log('La synchro automatique garde ce SAV et n\'en ramène pas d\'anciens
   const b = bac([t], [c, ancien]); vm.runInContext('savRangerTournee', b)(c); vm.runInContext('reconcilierTournees', b)();
   test('le SAV reste dans sa tournée après la synchro', t.stops.some((s) => s.cmdId === '#SAV1234567'), t.stops);
   test('un ancien SAV daté n\'est pas ramené', !b.tournees.some((x) => x.stops.some((s) => s.cmdId === '#SAV7654321')), b.tournees); }
+
+
+console.log("Date d une modification de SAV : il suit sa date");
+{ const t1 = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
+  const c = sav(); const b = bac([t1, t2], [c]); vm.runInContext('savRangerTournee', b)(c);
+  c.date = '2026-12-18'; vm.runInContext('autoPlanifierTournee', b)(c);
+  test('sorti de la tournée du 16', t1.stops.length === 0, t1.stops);
+  test('rangé dans la tournée du 18', t2.stops.length === 1 && t2.stops[0].cmdId === c.id, t2.stops);
+  test('drapeau temporaire retiré', c._tourneeAuto === undefined);
+  const hors = sav({ id: '#SAV7777777' }); const b2 = bac([{ id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }], [hors]);
+  vm.runInContext('autoPlanifierTournee', b2)(hors);
+  test("un SAV qui etait dans aucune tournee n y est pas mis d office", b2.tournees[0].stops.length === 0, b2.tournees[0].stops);
+  const t3 = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }; const c3 = sav(); const b3 = bac([t3], [c3]); vm.runInContext('savRangerTournee', b3)(c3);
+  c3.date = ''; vm.runInContext('autoPlanifierTournee', b3)(c3);
+  test('date effacée : retiré, pas replacé', t3.stops.length === 0 && b3.tournees.length === 1, b3.tournees); }
 
 console.log('Branchement dans savCreer');
 { const sc = extraireFonction('async function savCreer');
