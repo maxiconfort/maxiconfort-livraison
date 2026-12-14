@@ -94,6 +94,14 @@ console.log("Avis Codex PR 50 sur 93b9720 : dates differentes apres remplacement
   const obsolete = sav({ date: '2026-12-16' }); const courantSansDate = sav({ date: '' }); const b2 = bac([{ id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }], [courantSansDate]);
   test("date effacee sur l objet courant : pas de rangement", vm.runInContext('savRangerTournee', b2)(obsolete) === null && b2.tournees[0].stops.length === 0); }
 
+console.log("Avis Codex PR 50 sur 0fff9f0 : modification SANS rapport avec la date");
+{ const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }; const c = sav(); const b = bac([t, { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' }], [c]);
+  vm.runInContext('savRangerTournee', b)(c); c.instr = 'autre consigne'; vm.runInContext('autoPlanifierTournee', b)(c);
+  test("modif sans rapport : le SAV reste dans sa tournee, 1 seul arret", t.stops.length === 1 && b.tournees[1].stops.length === 0 && b.tournees.length === 2, b.tournees);
+  const tl = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [{ num: 1, cmdId: '#SAV1234567', statut: 'livré' }], statut: 'terminée' };
+  const cl = sav({ date: '2026-12-18' }); const b2 = bac([tl], [cl]); vm.runInContext('autoPlanifierTournee', b2)(cl);
+  test("arret deja livre garde dans une autre date + modif : aucune nouvelle tournee", b2.tournees.length === 1 && tl.stops.length === 1, b2.tournees); }
+
 console.log("savCreer EXECUTE avec reponses simulees de la base");
 function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
   const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };

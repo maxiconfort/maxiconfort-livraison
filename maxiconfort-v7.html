@@ -14461,9 +14461,14 @@ var TOURNEE_SEUIL_RENTABLE = 13;
 // il est replacé dans celle de la nouvelle). Un SAV qui n'était dans aucune tournée n'y est pas mis d'office.
 function autoPlanifierTournee(cmd) {
   try {
-    var etaitRange = !!(cmd && String(cmd.id || '').indexOf('#SAV') === 0 && typeof tournees !== 'undefined' && tournees.some(function(t){ return t && Array.isArray(t.stops) && t.stops.some(function(s){ return s && s.cmdId === cmd.id; }); }));
+    // avis chatgpt-review PR 50 sur 0fff9f0 : on ne déplace le SAV QUE si sa date a changé, c'est-à-dire si l'arrêt encore à faire
+    // se trouve dans une tournée dont la date n'est plus celle du SAV (un arrêt déjà livré, gardé par la synchro, ne compte pas).
+    var dateAvant = null;
+    if (cmd && String(cmd.id || '').indexOf('#SAV') === 0 && typeof tournees !== 'undefined') {
+      tournees.some(function(t){ return t && Array.isArray(t.stops) && t.stops.some(function(s){ if (s && s.cmdId === cmd.id && s.statut !== 'livré') { dateAvant = t.date; return true; } return false; }); });
+    }
     reconcilierTournees();
-    if (etaitRange) savRangerTournee(cmd);
+    if (dateAvant !== null && cmd.date !== dateAvant) savRangerTournee(cmd);
   } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
 }
 
