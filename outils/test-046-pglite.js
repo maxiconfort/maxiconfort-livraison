@@ -669,12 +669,29 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     errL === null && (await ev('#T29')).length === 0 && ouvL && jL.alerte === true && jL.transition === 'livre'
     && J29.gls_alertes_ouvertes === 0 && J29.gls_pannes_sans_alerte === 0 && J29.benefice_partiel === true && J29.gls_cycles_incertains === 1,
     { errL, jL, a: J29.gls_alertes_ouvertes, s: J29.gls_pannes_sans_alerte, p: J29.benefice_partiel, n: J29.gls_cycles_incertains });
-  // correction : livraison inscrite normalement ensuite (gls-sync la refait) → plus partiel
+  // (avis Codex sur c5747d1, 1) CHANGEMENT : la livraison refaite ensuite par gls-sync est inscrite AUJOURD'HUI (autre jour que la
+  // panne du 2015-01-01) ; l'ancien test la tenait pour une correction du jour de la panne, à tort : la vente manque toujours au
+  // 2015-01-01 → ce jour reste PARTIEL tant que la date réelle n'est pas régularisée (livraison inscrite au jour de la panne)
   await maj('#T29', "gls_livraison_etat = 'en_transit'"); await maj('#T29', "gls_livraison_etat = 'livre'");
   const J29b = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-01-01']);
-  test('… livraison inscrite ensuite (sans secours) : jour de la panne plus partiel',
+  test('… livraison inscrite ensuite à un AUTRE jour (sans secours) : jour de la panne toujours PARTIEL (date réelle non régularisée)',
     (await ev('#T29')).map((x) => x.nature).join(',') === 'livre' && (await nb("public.gls_benefice_evenements where cmd_id = '#T29' and secours")) === 0
-    && J29b.benefice_partiel === false && J29b.gls_cycles_incertains === 0, { p: J29b.benefice_partiel, n: J29b.gls_cycles_incertains });
+    && J29b.benefice_partiel === true && J29b.gls_cycles_incertains === 1, { p: J29b.benefice_partiel, n: J29b.gls_cycles_incertains });
+  // deux jours DISTINCTS explicites : panne J1 (2015-04-01), livraison réussie J2 (2015-04-02), puis date réelle régularisée (J1)
+  const errM = await livraisonPerdue('#T32', '2015-04-01 12:00 Europe/Paris'); await voir('#T32');
+  await maj('#T32', "gls_livraison_etat = 'en_transit'"); await maj('#T32', "gls_livraison_etat = 'livre'");
+  await q(P, "update public.gls_benefice_evenements set jour = '2015-04-02' where cmd_id = '#T32'");   // nouvelle transition réussie à J2
+  const M1 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-04-01']), M2 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-04-02']);
+  const l32 = (M2.gls || []).filter((x) => x.cmd_id === '#T32');
+  test('panne J1, livraison réussie J2 : J1 PARTIEL (vente absente de J1), J2 NON partiel pour cette raison (ligne sans cycle incertain)',
+    errM === null && M1.benefice_partiel === true && M1.gls_cycles_incertains === 1
+    && M2.benefice_partiel === false && M2.gls_cycles_incertains === 0 && l32.length === 1 && l32[0].cycle_incertain !== true,
+    { M1: [M1.benefice_partiel, M1.gls_cycles_incertains], M2: [M2.benefice_partiel, M2.gls_cycles_incertains], l32 });
+  await q(P, "update public.gls_benefice_evenements set jour = '2015-04-01' where cmd_id = '#T32'");   // régularisation : jour réel (J1)
+  const M1b = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-04-01']);
+  test('… date réelle régularisée (livraison inscrite au jour de la panne) : J1 plus incertain pour cette raison',
+    M1b.benefice_partiel === false && M1b.gls_cycles_incertains === 0 && (M1b.gls || []).some((x) => x.cmd_id === '#T32' && x.cycle_incertain !== true),
+    { p: M1b.benefice_partiel, n: M1b.gls_cycles_incertains });
   // correction par « Reprendre » : livraison inscrite (plus « perdue ») mais aux valeurs du jour de la reprise → règle e : PARTIEL (secours)
   await livraisonPerdue('#T30', '2015-02-01 12:00 Europe/Paris'); await voir('#T30');
   const J30 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-02-01']);

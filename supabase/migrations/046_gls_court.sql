@@ -31,8 +31,14 @@
 --       d'un retour perdu, par exemple) : gls_pannes_sans_alerte. Chaque panne journalisée dit si SA propre alerte a été
 --       écrite (details.alerte) : une alerte rouverte plus tard par une autre panne ne la couvre jamais.
 --       AUCUNE TRACE DURABLE (ni journal, ni livraison de secours) : la mise à jour de la commande est REFUSÉE (erreur), même si
---       l'alerte s'écrit (avis Codex sur 2824a9e : une alerte vue ne dit plus rien) ; elle est à refaire (gls-sync la retente à
---       son passage suivant). La livraison de secours ne suffit pas quand un retrait est dû en même temps (litige ouvert,
+--       l'alerte s'écrit (avis Codex sur 2824a9e : une alerte vue ne dit plus rien) ; elle est à refaire. REPRISE PAR gls-sync
+--       (avis Codex sur c5747d1, 2 ; établie à la LECTURE du code du dépôt, gls-sync v15, ni exécutée ni comparée à la version
+--       déployée) : livraison refusée → commande toujours non « livré », relue à chaque passage (aucun curseur, aucun plafond de
+--       tentatives ; index.ts 402-408, 448-449 : échec compté « update_failed » au journal gls_sync_logs) ; retour d'une commande
+--       livrée refusé → relu tant que la confirmation date de 30 jours au plus (523-563, « retour_apres_livraison_echec »), puis
+--       plus jamais ; autre état non livré refusé → réécrit à chaque passage mais l'échec n'est PAS journalisé (484-491) ;
+--       annulation et litige ne sont pas écrits par gls-sync : refusés, ils sont à refaire à la main. La livraison de secours ne
+--       suffit pas quand un retrait est dû en même temps (litige ouvert,
 --       annulation) : sans journal, refusée. Retrait sans livraison inscrite dont la trace (f) échoue : refusé aussi.
 --    d. commande GLS marquée « livré » à la main, sans confirmation du suivi : alerte (vente non comptée) ; si ni l'alerte ni le
 --       journal ne s'écrivent, la mise à jour est REFUSÉE. À l'application, toutes celles déjà « livrées » ainsi sont signalées,
@@ -48,8 +54,9 @@
 --    f. CYCLE INCERTAIN (durable, alerte vue ou non) : une commande qui a, à n'importe quel moment, une livraison de secours ou
 --       reprise, ou un retrait sans livraison inscrite après une panne (journal gls_suivi_retrait_incertain), garde PARTIELS tous
 --       ses jours : événements, pannes journalisées, retraits incertains (gls_cycles_incertains, ligne cycle_incertain = vrai).
---       Une LIVRAISON perdue (livraison et secours en échec, alerte et journal écrits) aussi, tant qu'aucune livraison n'est
---       inscrite après la panne (alerte vue ou non) ; de même un retrait en échec tant qu'aucun retrait n'est inscrit après.
+--       Une LIVRAISON perdue (livraison et secours en échec, alerte et journal écrits) rend PARTIEL le jour de la panne, tant
+--       qu'aucune livraison n'est inscrite après la panne À CE JOUR-LÀ (alerte vue ou non) : une livraison réussie un autre jour
+--       ne régularise pas le jour de la panne ; de même un retrait en échec tant qu'aucun retrait n'est inscrit après.
 --       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Une panne que seule
 --       l'alerte pourrait signaler (journal et secours en panne) est refusée (b) : jamais de cycle sans trace durable.
 --
@@ -333,9 +340,14 @@ begin
       -- incertain que l'alerte soit vue ou non ; redevient normal dès que le retrait est inscrit
       -- (avis Codex sur 6e01320) de même une LIVRAISON en échec (livraison et secours non écrits, alerte et journal écrits) : PARTIEL
       -- tant qu'aucune livraison n'est inscrite après la panne, alerte vue ou non (état réel, jamais l'alerte)
+      -- (avis Codex sur c5747d1, 1) livraison perdue : seul le JOUR DE LA PANNE est incertain (la vente y manque), et il le reste tant
+      -- qu'aucune livraison n'y est inscrite (« Reprendre » ou date corrigée) ; une livraison réussie un AUTRE jour (J2) ne le régularise
+      -- pas, et J2 (vente bien comptée) n'est pas rendu incertain pour cette raison
       or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and k.details ->> 'transition' in ('retour', 'annule', 'litige', 'livre')
+                   and (k.details ->> 'transition' <> 'livre' or to_char(k.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date)
                    and not exists (select 1 from public.gls_benefice_evenements t where t.cmd_id = k.cmd_id and t.cree_at >= k.cree_at
-                                     and t.nature = case when k.details ->> 'transition' = 'livre' then 'livre' else 'retour' end));
+                                     and t.nature = case when k.details ->> 'transition' = 'livre' then 'livre' else 'retour' end
+                                     and (k.details ->> 'transition' <> 'livre' or t.jour = (k.cree_at at time zone 'Europe/Paris')::date)));
   v_cyc := coalesce(v_cyc, '{}');
   -- (avis Codex sur 82ea965, 2) MÊME périmètre pour les marques et leur comptage : une commande « #TEST… » marquée (comptée, sans
   -- exception de préfixe) est absente des lignes de la 045 → sa ligne est AJOUTÉE, hors bilan (montant « — », jamais compté) ;
