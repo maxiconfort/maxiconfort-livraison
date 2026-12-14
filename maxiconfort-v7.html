@@ -6380,6 +6380,16 @@ function dropChargerListeMatin(tid) {
 // v7.5.212 : BÉNÉFICE DU JOUR (administrateur seulement ; la base refuse toute autre session) — page Encaissements.
 // Par commande livrée : prix TTC ÷ (1 + TVA) × (1 − taux de charges) − coût d'achat HT ; coût inconnu = « incomplet », jamais 0.
 var dropBenef = { date: '', corps: null, achats: null, at: 0, enCours: false };
+// Migration 046 : RAISONS d'un bénéfice PARTIEL (en-tête simplifié et détail disent la même chose, texte brut à échapper)
+function dropPartielRaisons(b) {
+  var r = [];
+  if (b.reglage_manquant || b.reglage_gls_manquant || b.commandes_incompletes) r.push('une part n\'est pas calculée (réglage manquant ou coût inconnu)');
+  if (b.gls_alertes_ouvertes) r.push(b.gls_alertes_ouvertes + ' alerte(s) du suivi GLS ouverte(s)');
+  if (b.gls_pannes_sans_alerte) r.push(b.gls_pannes_sans_alerte + ' panne(s) du suivi GLS sans alerte');
+  if (b.gls_valeurs_regularisation) r.push(b.gls_valeurs_regularisation + ' livraison(s) GLS aux valeurs de régularisation');
+  if (b.gls_cycles_incertains) r.push(b.gls_cycles_incertains + ' cycle(s) GLS incertain(s)');
+  return r.length ? r.join(' ; ') : 'une part n\'est pas calculée (réglage manquant ou coût inconnu)';
+}
 function dropBeneficeHtmlDe(b) {
   if (!b) return '<div style="font-size:13px;color:var(--t3)">Chargement…</div>';
   if (!b.ok) return '<div style="font-size:13px;color:var(--t3)">' + dropEchap(DROP_ERREURS[b.erreur] || 'Bénéfice indisponible (migration 044 pas encore appliquée ?)') + '</div>';
@@ -6389,13 +6399,17 @@ function dropBeneficeHtmlDe(b) {
   if (b.reglage_manquant) h += '<div style="font-size:12px;font-weight:700;color:var(--orange)">Taux de charges non renseigné (page Dropshipping, Réglages) : bénéfice non calculé.</div>';
   h += '<div style="font-size:12px;color:var(--t2)">' + b.commandes_comptees + ' commande(s) comptée(s)' + (b.commandes_incompletes ? ' · <strong style="color:var(--orange)">' + b.commandes_incompletes + ' incomplète(s) (coût inconnu), non comptée(s)</strong>' : '') +
     ((b.province_non_calculee || []).length ? ' · ' + b.province_non_calculee.length + ' province (GLS) non calculée(s)' : '') + '</div>';
+  if (b.benefice_partiel) h += '<div style="font-size:12px;font-weight:700;color:var(--orange)">⚠️ Bénéfice PARTIEL : ' + dropEchap(dropPartielRaisons(b)) + '</div>';
   // v7.5.213 (045) : commandes GLS du jour (livraison confirmée par le suivi, ou retour / litige appris ce jour : bénéfice négatif)
   var cmds = (b.commandes || []).concat((b.gls || []).map(function(g) { return Object.assign({}, g, { note_gls: g.gls === 'retour' ? ' (GLS, retour)' : ' (GLS)' }); }));
   // (PR 34, 6e avis, 3) la lecture n'écrit rien : les livraisons GLS aux valeurs manquantes se régularisent par ce bouton (administrateur, journalisé)
   if ((b.gls || []).some(function(g) { return g.benefice == null; })) h += '<button class="btn btn-sm" style="margin-top:8px" onclick="dropGlsRegulariser()">Régulariser les livraisons GLS incomplètes</button>';
   if (cmds.length) h += '<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:8px"><tr style="text-align:left;color:var(--t3)"><th>Commande</th><th>Vente HT</th><th>Coût HT</th><th>Bénéfice</th></tr>' +
     cmds.map(function(c) {
-      return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a>' + (c.note_gls ? '<small>' + dropEchap(c.note_gls) + '</small>' : '') + '</td><td>' + dropEur(c.vente_ht) + '</td><td>' +
+      return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a>' + (c.note_gls ? '<small>' + dropEchap(c.note_gls) + '</small>' : '') +
+        // migration 046 : livraison de secours / reprise (valeurs de régularisation) et cycle incertain, dits sur la ligne
+        (c.valeurs_regularisation ? '<div><small style="color:var(--orange)">Livraison de secours ou reprise : valeurs de régularisation (valeurs actuelles, pas celles du jour de la livraison)</small></div>' : '') +
+        (c.cycle_incertain ? '<div><small style="color:var(--orange)">Cycle incertain : une panne du suivi GLS a touché cette commande (une livraison ou un retour a pu manquer) — montant non sûr</small></div>' : '') + '</td><td>' + dropEur(c.vente_ht) + '</td><td>' +
         (c.cout_inconnu ? '<span style="color:var(--orange)">' + c.cout_inconnu + ' inconnu(s)</span>' : dropEur(c.cout_ht)) + '</td><td>' + (c.benefice == null ? '—' : dropEur(c.benefice)) + (ETAT[c.etat] || '') + '</td></tr>';
     }).join('') + '</table>';
   return h;
@@ -6524,7 +6538,7 @@ function encSimpleHtmlDe(b, blocs, jour) {
       (b.benefice == null ? 'non calculé' : eur(b.benefice)) + '</div>' +
       '<div style="font-size:14px;color:var(--t2);margin-top:4px">' + (b.charges_ht != null ? 'charges déduites : ' + eur(b.charges_ht) + ' · ' : '') +
       (b.livraisons || 0) + ' livraison' + ((b.livraisons || 0) > 1 ? 's' : '') + '</div>';
-    if (b.benefice_partiel && b.benefice != null) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">⚠️ Bénéfice PARTIEL : une part n\'est pas calculée (réglage manquant ou coût inconnu)</div>';
+    if (b.benefice_partiel && b.benefice != null) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">⚠️ Bénéfice PARTIEL : ' + dropEchap(dropPartielRaisons(b)) + '</div>';
     if (b.reglage_manquant) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Taux de charges non renseigné (page Dropshipping, Réglages)</div>';
     if (b.reglage_gls_manquant && (b.gls || []).length) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Réglages GLS (taux de charges GLS, coût par colis) non renseignés (page Dropshipping, Réglages)</div>';
     if (b.commandes_incompletes) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">' + b.commandes_incompletes + ' commande(s) au coût inconnu ou au réglage manquant, non comptée(s) — voir le détail</div>';

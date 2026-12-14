@@ -251,6 +251,33 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   test('fournisseur par défaut : UNE seule demande à la base (une transaction), plus de double écriture', bac._envois.length === 1 && rpcVers(bac._envois[0]) === 'liv_fournisseur_par_defaut'
     && bac._envois[0].body.p_prix_id === 5, bac._envois.map((e) => e.url));
 
+  console.log('\n11. Migration 046 (revue Codex sur e0ba846) : marqueurs de régularisation et cycle incertain AFFICHÉS dans le détail GLS');
+  const G = (champs) => Object.assign({ cmd_id: '#G9', gls: 'livre', vente_ht: 100, cout_ht: 55, cout_inconnu: 0, benefice: 28, etat: 'complet' }, champs || {});
+  const Bj = (gls, champs) => Object.assign({ ok: true, benefice: 28, commandes_comptees: 1, commandes: [], gls, province_non_calculee: [] }, champs || {});
+  const MENTIONS = /régularisation|secours|reprise|incertain|PARTIEL/i;
+  const hOrd = p.dropBeneficeHtmlDe(Bj([G()]));
+  test('ligne GLS ordinaire : aucune mention de régularisation, secours, cycle incertain ni PARTIEL (rien en trop)', !MENTIONS.test(hOrd), hOrd);
+  const hReg = p.dropBeneficeHtmlDe(Bj([G({ valeurs_regularisation: true })], { benefice_partiel: true, gls_valeurs_regularisation: 1 }));
+  test('ligne aux valeurs de régularisation : « livraison de secours ou reprise » et « valeurs actuelles, pas celles du jour »',
+    /Livraison de secours ou reprise/.test(hReg) && /valeurs de régularisation/.test(hReg) && /valeurs actuelles, pas celles du jour/.test(hReg) && !/Cycle incertain/.test(hReg), hReg);
+  const hCyc = p.dropBeneficeHtmlDe(Bj([G({ cycle_incertain: true })], { benefice_partiel: true, gls_cycles_incertains: 1 }));
+  test('ligne au cycle incertain : « Cycle incertain » expliqué, sans mention de régularisation',
+    /Cycle incertain/.test(hCyc) && /livraison ou (un )?retour/.test(hCyc) && !/valeurs de régularisation/.test(hCyc), hCyc);
+  const hDeux = p.dropBeneficeHtmlDe(Bj([G({ valeurs_regularisation: true, cycle_incertain: true }), G({ cmd_id: '#G10' })], { benefice_partiel: true, gls_valeurs_regularisation: 1, gls_cycles_incertains: 1 }));
+  const lignes = hDeux.split('<tr').slice(2);
+  test('combinaison : les deux mentions sur la ligne concernée, AUCUNE sur la ligne ordinaire voisine',
+    lignes.length === 2 && /valeurs de régularisation/.test(lignes[0]) && /Cycle incertain/.test(lignes[0]) && !MENTIONS.test(lignes[1]), lignes);
+  const hEch = p.dropBeneficeHtmlDe(Bj([G({ cmd_id: '#<b>X', cycle_incertain: true })], { benefice_partiel: true, gls_cycles_incertains: 1 }));
+  test('mentions et identifiant échappés (aucune balise injectée)', !/<b>X/.test(hEch) && /&lt;b&gt;X/.test(hEch), hEch);
+  test('détail : un bénéfice PARTIEL dû au suivi GLS est annoncé dans le détail, avec sa raison',
+    /PARTIEL/.test(hCyc) && /cycle\(s\) GLS incertain/.test(hCyc) && /PARTIEL/.test(hReg) && /valeurs de régularisation/.test(hReg) && !/PARTIEL/.test(hOrd));
+  const hEnt = p.encSimpleHtmlDe({ ok: true, benefice: 28, benefice_partiel: true, livraisons: 1, gls_cycles_incertains: 1, gls_alertes_ouvertes: 0 }, [], '2026-12-03');
+  test('en-tête simplifié : PARTIEL avec la VRAIE raison (cycle GLS incertain), plus « réglage manquant ou coût inconnu » à tort',
+    /Bénéfice PARTIEL/.test(hEnt) && /cycle\(s\) GLS incertain/.test(hEnt) && !/réglage manquant ou coût inconnu/.test(hEnt), hEnt);
+  const hEnt2 = p.encSimpleHtmlDe({ ok: true, benefice: 28, benefice_partiel: true, livraisons: 1, gls_alertes_ouvertes: 2, gls_pannes_sans_alerte: 1, gls_valeurs_regularisation: 1 }, [], '2026-12-03');
+  test('en-tête simplifié : alertes ouvertes, pannes sans alerte et valeurs de régularisation nommées',
+    /2 alerte\(s\) du suivi GLS/.test(hEnt2) && /1 panne\(s\) du suivi GLS sans alerte/.test(hEnt2) && /1 livraison\(s\) GLS aux valeurs de régularisation/.test(hEnt2), hEnt2);
+
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ÉCHEC DU BANC :', e && e.stack || e); process.exit(1); });
