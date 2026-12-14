@@ -140,6 +140,11 @@ console.log("Avis Codex PR 50 sur 03b8428 : arret conserve, et remplacement de l
   vm.runInContext('autoPlanifierTournee', bB)(c0, '2026-12-16'); // l appelant tient encore l ancien objet (date 16)
   test("objet passe ancien (16) mais courant a la nouvelle date (18) : le SAV suit sa date courante", tC.stops.length === 0 && tD.stops.length === 1, { tC: tC.stops.length, tD: tD.stops.length }); }
 
+console.log("Invariant de l appli : l ajout MANUEL a une tournee aligne la date de la commande sur celle de la tournee (v7.5.62)");
+{ const ajout = extraireFonction('async function suiviValiderAjoutTournee');
+  test("ajout manuel : la date de la commande est alignee sur la tournee cible (c.date = date)", ajout.indexOf('c.date = date;') >= 0);
+  test("ajout manuel : la commande est retiree des AUTRES tournees (hors arrets livres)", ajout.indexOf("autre.stops.filter(function(s){ return !(s.cmdId === c.id && s.statut !== 'livré'); })") >= 0); }
+
 console.log("savCreer EXECUTE avec reponses simulees de la base");
 function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
   const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
