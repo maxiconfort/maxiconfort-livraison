@@ -6234,6 +6234,20 @@ function dropMontant(txt, lib) {
   if (m > DROP_MONTANT_MAX) return { ok: false, erreur: 'Montant trop élevé (' + DROP_MONTANT_MAX + ' € au plus)' };
   return { ok: true, montant: Math.round(m * 100) / 100 };
 }
+// v7.5.217 (avis Codex sur d0dd8d2, point 1) : montant « payé » d'un achat fournisseur = la DÉPENSE RÉELLEMENT ENREGISTRÉE (celle
+// déduite de la caisse si espèces) : ancien achat 041 = TTC saisi, nouveau (049) et automatique (048) = HT payé. Jamais le TTC
+// comptable (montant_paye_ttc). Source : depense_montant renvoyé par la base (049), sinon la dépense « drop-<achat> » / « auto-<achat> »
+// présente sur l'appareil ; sinon null (inconnu : rien n'est inventé). Achat sans dépense (depense_id vide) : null.
+function dropDepensePayee(a, achatId) {
+  if (!a || a.depense_id === null) return null;
+  var v = (a.depense_montant === null || a.depense_montant === undefined || a.depense_montant === '') ? NaN : Number(a.depense_montant);
+  if (isFinite(v) && v > 0) return Math.round(v * 100) / 100;
+  var id = achatId != null ? achatId : a.id;
+  if (id == null || typeof depenses === 'undefined' || !Array.isArray(depenses)) return null;
+  var d = depenses.find(function(x) { return x && (x.id === 'drop-' + id || x.id === 'auto-' + id); });
+  var m = d ? Number(d.montant) : NaN;
+  return (isFinite(m) && m > 0) ? Math.round(m * 100) / 100 : null;
+}
 function dropEcart(prevu, paye) { return Math.round(((parseFloat(paye) || 0) - (parseFloat(prevu) || 0)) * 100) / 100; }
 // v7.5.201 — DÉCISION DE BORHEN CORRIGÉE (27/11 ~00h55) : « caisse TTC, marge HT ». Le fournisseur facture toujours TTC :
 // le livreur paie et saisit le TTC ; le coût HT (marge) = HT de la facture s'il est saisi, sinon TTC ÷ (1 + TVA). Mêmes
@@ -7238,7 +7252,12 @@ function dropEnlevementHtml(t, s, i) {
       '<div style="font-size:16px;font-weight:900;margin:4px 0">' + dropEchap(f.nom || 'Fournisseur') + '</div>' +
       '<div style="font-size:13px;color:var(--t2)">' + dropEchap(f.adresse || '') + '</div>' +
       '<div style="font-size:14px;margin:8px 0"><strong>' + dropEchap(p.libelle) + '</strong> · à payer <strong>' + dropEur(a.prix_prevu_ht) + ' (HT)</strong> <small>(' + dropEur(a.prix_prevu_ttc != null ? a.prix_prevu_ttc : dropTtc(a.prix_prevu_ht, p.tva_pct)) + ' TTC, comptabilité)</small></div>' +
-      (paye ? '<div style="font-weight:800;color:var(--gd)">✅ Enlevé et payé : ' + dropEur(a.montant_paye_ttc != null ? a.montant_paye_ttc : a.montant_paye_ht) + ' payés (' + (a.mode === 'cb' ? 'CB' : 'espèces') + ')' + (a.ticket ? '' : ' — ⚠️ photo du ticket manquante') + '</div>'
+      (paye ? '<div style="font-weight:800;color:var(--gd)">✅ Enlevé et payé' + (function() {
+        // v7.5.217 (avis Codex sur d0dd8d2) : montant payé = dépense réellement enregistrée ; TTC = information comptable
+        var mp = dropDepensePayee(a, a.id), ttc = a.montant_paye_ttc != null ? ' <small>(' + dropEur(a.montant_paye_ttc) + ' TTC comptable)</small>' : '';
+        if (mp != null) return ' : ' + dropEur(mp) + ' payés (' + (a.mode === 'cb' ? 'CB, hors caisse' : 'espèces') + ')' + ttc;
+        return ' — ' + (a.depense_id === null ? 'sans dépense de caisse' : 'dépense de caisse introuvable') + ', à vérifier au bureau' + ttc;
+      })() + (a.ticket ? '' : ' — ⚠️ photo du ticket manquante') + '</div>'
             : '<div style="display:flex;gap:8px"><a href="https://waze.com/ul?q=' + encodeURIComponent(f.adresse || '') + '" target="_blank" style="flex:1;padding:14px;border-radius:12px;background:#1FCECA;color:#000;font-weight:900;text-align:center;text-decoration:none">Waze</a>' +
               '<button type="button" onclick="dropOuvrirEnlevement(\'' + dropEchap(s.cmdId) + '\',' + p.id + ')" style="flex:2;padding:14px;border-radius:12px;border:none;background:var(--green);color:var(--sur-vert);font-size:16px;font-weight:900;font-family:var(--font)">✅ Enlevé et payé</button></div>') +
       '</div>';
@@ -7596,7 +7615,13 @@ function dropPiecesAdminHtml(m, prevu, auto) {
     }
     return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || '')) ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>'))) +
       (p.source === 'tampon' ? ' · lot du stock tampon' : '') +
-      (p.montant_paye_ht != null ? ' · payé <strong>' + dropEur(p.montant_paye_ttc != null ? p.montant_paye_ttc : p.montant_paye_ht) + '</strong> (caisse, ' + (p.mode === 'cb' ? 'CB' : 'espèces') + ') · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
+      // v7.5.217 (avis Codex sur d0dd8d2) : « payé » = dépense réellement enregistrée (achat_id, depense_id, depense_montant de la 049) ;
+      // le TTC n'est qu'une information comptable ; sans dépense connue : rien d'inventé
+      (p.montant_paye_ht != null ? ' · payé ' + (function() {
+        var mp = dropDepensePayee(p, p.achat_id);
+        return mp != null ? '<strong>' + dropEur(mp) + '</strong> (' + (p.mode === 'cb' ? 'CB, hors caisse' : 'caisse, espèces') + ')'
+          : '<strong>?</strong> (<span style="color:var(--orange)">' + (p.depense_id === null ? 'sans dépense de caisse' : 'dépense de caisse introuvable') + '</span>)';
+      })() + (p.montant_paye_ttc != null ? ' · TTC comptable ' + dropEur(p.montant_paye_ttc) : '') + ' · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
       (p.paye_at ? ' · ' + new Date(p.paye_at).toLocaleString('fr-FR') : '') +
       (p.ticket_path ? ' · <a href="#" onclick="dropVoirTicket(\'' + dropEchap(p.ticket_path) + '\');return false">🧾 ticket</a>' : (p.provenance === 'fournisseur' && p.montant_paye_ht != null ? ' · ⚠️ pas de photo' : '')) +
       (p.livraison ? ' · ' + (p.livraison === 'livree' ? '✅ livrée' : '✖ non livrée') : '') +

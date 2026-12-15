@@ -98,6 +98,132 @@ begin
     'piece', interne.l041_piece_json(p.id));
 end $$;
 
+
+-- <049-AFFICHAGE-DEBUT>
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- Affichage (avis Codex sur d0dd8d2) : le « payé » d'un achat est la DÉPENSE RÉELLEMENT ENREGISTRÉE (déduite de la caisse si espèces),
+-- jamais le TTC comptable. Les deux fonctions de la 041 qui décrivent les achats sont redéfinies À L'IDENTIQUE, avec en plus :
+--   interne.l041_piece_json (écran du livreur) : achat.depense_id, achat.depense_montant ;
+--   interne.l041_marge (fiche commande, détail de tournée) : achat_id, depense_id, depense_montant par pièce.
+-- Lecture seule (aucune écriture) ; copie exacte de la 041 vérifiée par outils/test-049-pglite.js.
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+create or replace function interne.l041_piece_json(p_piece bigint) returns jsonb
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare p record; c record; v_prix boolean := public.session_role() in ('admin', 'livreur'); j jsonb; v_tva numeric := interne.l041_tva();
+begin
+  select * into p from public.commande_pieces where id = p_piece;
+  select id, livreur into c from public.commandes where id = p.cmd_id;
+  j := jsonb_build_object('id', p.id, 'cmd_id', p.cmd_id, 'ligne_idx', p.ligne_idx, 'piece_idx', p.piece_idx,
+    'produit_id', p.produit_id, 'libelle', p.libelle, 'composant_de', p.composant_de, 'provenance', p.provenance,
+    'origine', p.origine, 'fournisseur_id', p.fournisseur_id,
+    'fournisseur', (select jsonb_build_object('id', f.id, 'nom', f.nom, 'adresse', f.adresse, 'telephone', f.telephone)
+                      from public.fournisseurs f where f.id = p.fournisseur_id),
+    'stock_camion_id', p.stock_camion_id, 'declare_par', p.declare_par, 'declare_at', p.declare_at,
+    'livraison', p.livraison, 'livraison_par', p.livraison_par, 'livraison_at', p.livraison_at, 'cycle', p.cycle,
+    'drop_actif', exists (select 1 from public.drop_produits d where d.produit_id = p.produit_id and d.actif),
+    'tampon', coalesce((select jsonb_agg(jsonb_build_object('fournisseur_id', t.fournisseur_id, 'nom', t.nom, 'restant', t.restant) order by t.nom)
+                from (select l.fournisseur_id, f.nom, sum(l.quantite_restante)::integer as restant from public.stock_tampon_lots l
+                        join public.fournisseurs f on f.id = l.fournisseur_id
+                       where l.produit_id = p.produit_id and l.quantite_restante > 0 group by l.fournisseur_id, f.nom) t), '[]'::jsonb),
+    'stock_bms', greatest(0, coalesce((select stock from public.produits x where x.id = p.produit_id), 0)
+                       - coalesce((select sum(quantite_restante) from public.stock_tampon_lots l where l.produit_id = p.produit_id), 0)),
+    'stock_depot', (select stock from public.produits x where x.id = p.produit_id));
+  if v_prix then
+    j := j || jsonb_build_object(
+      'tva_pct', v_tva,   -- v7.5.201 : caisse TTC (TTC attendu = HT × (1 + TVA))
+      'achat', (select jsonb_build_object('id', a.id, 'statut', a.statut, 'prix_prevu_ht', a.prix_prevu_ht,
+                  'prix_prevu_ttc', interne.l041_ttc(a.prix_prevu_ht, v_tva),
+                  'montant_paye_ht', a.montant_paye_ht, 'montant_paye_ttc', a.montant_paye_ttc, 'mode', a.mode, 'ticket', a.ticket_path is not null, 'paye_at', a.paye_at,
+                  'depense_id', a.depense_id, 'depense_montant', (select dx049.montant from public.depenses dx049 where dx049.id = a.depense_id))   -- 049 : dépense réellement enregistrée
+                  from public.achats_fournisseur a where a.id = p.achat_id),
+      'fournisseurs', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'nom', f.nom, 'adresse', f.adresse,
+                  'prix_prevu_ht', fp.prix_achat_ht, 'prix_prevu_ttc', interne.l041_ttc(fp.prix_achat_ht, v_tva)) order by fp.prix_achat_ht, f.id)
+                  from public.fournisseur_prix fp join public.fournisseurs f on f.id = fp.fournisseur_id
+                  where fp.produit_id = p.produit_id and fp.actif and f.actif
+                    and exists (select 1 from public.drop_produits d where d.produit_id = p.produit_id and d.actif)), '[]'::jsonb),
+      'camion', coalesce((select jsonb_agg(jsonb_build_object('id', sc.id, 'libelle', sc.produit_libelle,
+                  'charge_at', sc.charge_at, 'achete', sc.achat_id is not null, 'quantite', coalesce(sc.quantite, 1)) order by sc.charge_at, sc.id)
+                  from public.stock_camion sc
+                  where sc.status = 'en_camion' and coalesce(sc.quantite, 1) >= 1 and upper(coalesce(sc.livreur, '')) = upper(coalesce(c.livreur, ''))
+                    and (sc.produit_id = p.produit_id or (sc.produit_id is null and sc.produit_libelle = p.libelle))
+                    and (sc.utilise_par_piece is null or sc.utilise_par_piece = p.id)
+                    and (sc.achat_id is not null or sc.charge_at::timestamptz < date_trunc('day', now()))), '[]'::jsonb));
+  end if;
+  return j;
+end $$;
+
+create or replace function interne.l041_marge(p_cmd_id text) returns jsonb
+language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
+declare c record; v_tva numeric := coalesce(interne.l041_reglage('drop_tva_pct'), 20); v_gls numeric := interne.l041_reglage('drop_gls_cout_commande_ht');
+  v_pieces jsonb := '[]'::jsonb; p record; v_cout record; v_total numeric := 0; v_inconnu integer := 0; v_estime boolean := false;
+  v_c numeric; v_s text; v_fige boolean; d record; v_rev numeric; v_gls_c numeric; v_hb jsonb;
+  v_poids_tot numeric := 0; v_poids_liv numeric := 0; v_w numeric; v_n_tot integer := 0; v_n_liv integer := 0; v_vente_ht numeric; v_reconnue numeric;
+begin
+  select id, prix, statut, transporteur, date_livraison into c from public.commandes where id = p_cmd_id;
+  if not found then return null; end if;
+  if exists (select 1 from public.commande_pieces where cmd_id = c.id) then
+    for p in select q.*, f.nom as fournisseur_nom, a.prix_prevu_ht, a.montant_paye_ht, a.montant_paye_ttc, a.mode, a.ticket_path, a.paye_at, a.statut as achat_statut,
+                    a.depense_id as achat_depense_id, (select dx049.montant from public.depenses dx049 where dx049.id = a.depense_id) as depense_montant,   -- 049
+                    pc.cout_ht as cout_fige, pc.source as source_fige
+               from public.commande_pieces q
+               left join public.fournisseurs f on f.id = q.fournisseur_id
+               left join public.achats_fournisseur a on a.id = q.achat_id
+               left join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle   -- v7.5.201 : coût du cycle en cours
+              where q.cmd_id = c.id order by q.ligne_idx, q.piece_idx loop
+      v_fige := p.source_fige is not null;
+      if v_fige then v_c := p.cout_fige; v_s := p.source_fige;
+      else select * into v_cout from interne.l041_cout_piece(p.id); v_c := v_cout.cout; v_s := v_cout.source; end if;
+      -- v7.5.203 (avis chatgpt-review n° 3 sur 77441b6) : LIVRAISON PARTIELLE — part du prix de chaque pièce au prorata du prix
+      -- catalogue de son produit (parts égales si aucun prix connu) ; une pièce « pas livrée » n'est comptée ni en vente ni en coût
+      v_w := coalesce((select x.prix from public.produits x where x.id = p.produit_id and x.prix > 0), 0);
+      v_poids_tot := v_poids_tot + v_w; v_n_tot := v_n_tot + 1;
+      if coalesce(p.livraison, 'livree') = 'livree' then
+        v_poids_liv := v_poids_liv + v_w; v_n_liv := v_n_liv + 1;
+        if v_c is null then v_inconnu := v_inconnu + 1; else v_total := v_total + v_c; end if;
+        if not v_fige then v_estime := true; end if;
+      end if;
+      v_pieces := v_pieces || jsonb_build_array(jsonb_build_object('id', p.id, 'libelle', p.libelle, 'provenance', p.provenance,
+        'origine', p.origine, 'fournisseur', p.fournisseur_nom, 'prix_prevu_ht', p.prix_prevu_ht, 'montant_paye_ht', p.montant_paye_ht, 'montant_paye_ttc', p.montant_paye_ttc,
+        'mode', p.mode, 'ticket_path', p.ticket_path, 'paye_at', p.paye_at, 'achat_statut', p.achat_statut,
+        'achat_id', p.achat_id, 'depense_id', p.achat_depense_id, 'depense_montant', p.depense_montant,   -- 049 : dépense réellement enregistrée
+        'declare_par', p.declare_par, 'declare_at', p.declare_at, 'livraison', p.livraison, 'livraison_at', p.livraison_at,
+        'cout_ht', v_c, 'source', v_s, 'fige', v_fige));
+    end loop;
+  else
+    -- commande sans pièces (GLS, bureau, avant ce module) : coût ESTIMÉ au prix de revient actuel de chaque pièce théorique
+    v_estime := true;
+    -- v7.5.201 : quantités hors bornes : pas d'estimation tronquée, coût signalé inconnu
+    v_hb := interne.l041_hors_borne((select lignes from public.commandes where id = c.id), (select produit from public.commandes where id = c.id),
+                                    (select to_jsonb(qte) from public.commandes where id = c.id));
+    if v_hb is not null then v_inconnu := v_inconnu + 1;
+      v_pieces := jsonb_build_array(jsonb_build_object('libelle', 'quantité hors bornes', 'provenance', null, 'cout_ht', null, 'source', 'inconnu', 'fige', false, 'hors_borne', v_hb));
+    else
+    for d in select * from interne.l041_decomposer((select lignes from public.commandes where id = c.id), (select produit from public.commandes where id = c.id),
+                                                   (select to_jsonb(qte) from public.commandes where id = c.id)) loop
+      select prix_revient_ht into v_rev from public.produits_revient where produit_id = d.produit_id;
+      if v_rev is null then v_inconnu := v_inconnu + 1; else v_total := v_total + v_rev; end if;
+      v_pieces := v_pieces || jsonb_build_array(jsonb_build_object('libelle', d.libelle, 'provenance', null, 'cout_ht', v_rev,
+        'source', case when v_rev is null then 'inconnu' else 'revient' end, 'fige', false));
+      v_rev := null;
+    end loop;
+    end if;
+  end if;
+  v_gls_c := case when upper(coalesce(c.transporteur, '')) = 'GLS' then v_gls end;
+  v_vente_ht := interne.l041_ht(c.prix, v_tva);
+  -- vente RECONNUE = part des pièces effectivement livrées (toute la vente si la commande n'est pas découpée en pièces)
+  v_reconnue := case when v_n_tot = 0 then v_vente_ht
+                     when v_poids_tot > 0 then round(v_vente_ht * v_poids_liv / v_poids_tot, 2)
+                     else round(v_vente_ht * v_n_liv / v_n_tot, 2) end;
+  return jsonb_build_object('cmd_id', c.id, 'statut', c.statut, 'date_livraison', c.date_livraison, 'transporteur', c.transporteur,
+    'vente_ttc', coalesce(c.prix, 0), 'vente_ht_commande', v_vente_ht, 'vente_ht', v_reconnue,
+    'vente_non_reconnue_ht', round(v_vente_ht - v_reconnue, 2), 'livraison_partielle', v_n_liv < v_n_tot,
+    'pieces_livrees', v_n_liv, 'pieces_total', v_n_tot, 'cout_ht', round(v_total, 2),
+    'cout_inconnu', v_inconnu, 'cout_estime', v_estime,
+    'gls_ht', v_gls_c, 'gls_non_renseigne', upper(coalesce(c.transporteur, '')) = 'GLS' and v_gls is null,
+    'marge_ht', round(v_reconnue - v_total - coalesce(v_gls_c, 0), 2), 'pieces', v_pieces);
+end $$;
+-- <049-AFFICHAGE-FIN>
+
 -- Auto-contrôle : la fonction existe avec la signature de la 041 (appareils au cache ancien : même appel)
 do $$ begin
   if to_regprocedure('public.drop_enlever_payer(bigint, numeric, text, text, numeric)') is null then

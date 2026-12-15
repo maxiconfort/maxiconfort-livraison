@@ -252,6 +252,29 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
   }
 
   // ════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n4 ter. ÉCRAN DU LIVREUR APRÈS L\'ENLÈVEMENT : « PAYÉ » = DÉPENSE RÉELLEMENT ENREGISTRÉE (avis Codex sur d0dd8d2, point 1)');
+  {
+    const { bac } = nouveauBac({ reponse: () => ({ status: 200, json: { ok: true } }) });
+    bac.dropActif = true; bac.commandes = [{ id: '#P1', livreur: 'LIVREUR-TEST' }];
+    const arret = (achat) => { bac.dropPieces['#P1'] = { pieces: [PIECE(41, { cmd_id: '#P1', libelle: 'Lit fictif', provenance: 'fournisseur', fournisseur: { nom: 'Fournisseur fictif L' }, achat: Object.assign({ id: 41, statut: 'paye', prix_prevu_ht: 185, mode: 'especes', ticket: true }, achat) })] };
+      return bac.dropEnlevementHtml({ id: 'T-3' }, { cmdId: '#P1', client: 'Client fictif', statut: 'en-route' }, 0); };
+    let h = arret({ montant_paye_ht: 185, montant_paye_ttc: 222, depense_id: 'drop-41', depense_montant: 185 });
+    test('NOUVEL achat (185 payés, TTC comptable 222) : « Enlevé et payé : 185 € payés (espèces) », 222 seulement en TTC comptable', /Enlevé et payé : 185 € payés \(espèces\)/.test(h) && /222 € TTC comptable/.test(h) && !/222 € payés/.test(h), h);
+    h = arret({ montant_paye_ht: 165, montant_paye_ttc: 198, depense_id: 'drop-41', depense_montant: 198 });
+    test('ANCIEN achat (TTC 198 saisi = dépense) : « 198 € payés »', /Enlevé et payé : 198 € payés \(espèces\)/.test(h), h);
+    h = arret({ montant_paye_ht: 190, montant_paye_ttc: 228, depense_id: 'drop-41', depense_montant: 190, mode: 'cb' });
+    test('payé en CB : « 190 € payés (CB, hors caisse) »', /Enlevé et payé : 190 € payés \(CB, hors caisse\)/.test(h), h);
+    h = arret({ montant_paye_ht: 185, montant_paye_ttc: 222, depense_id: null, depense_montant: null });
+    test('achat SANS dépense : signalé, aucun montant payé inventé', /sans dépense de caisse/.test(h) && !/(185|222) € payés/.test(h), h);
+    h = arret({ montant_paye_ht: 185, montant_paye_ttc: 222, depense_id: 'drop-41' });
+    test('montant de la dépense absent (base sans la 049) et pas sur l\'appareil : « dépense de caisse introuvable », jamais 222 payés', /dépense de caisse introuvable/.test(h) && !/222 € payés/.test(h), h);
+    bac.depenses = [{ id: 'drop-41', montant: 185, modePaie: 'Espèces' }];
+    h = arret({ montant_paye_ht: 185, montant_paye_ttc: 222, depense_id: 'drop-41' });
+    test('… dépense « drop-<achat> » sur l\'appareil (ajoutée à l\'enlèvement) : 185 € payés', /Enlevé et payé : 185 € payés/.test(h), h);
+    test('code : plus aucun affichage de montant_paye_ttc comme montant payé (livreur, fiche admin)', !/payé : ' \+ dropEur\(a\.montant_paye_ttc/.test(CODE_DROP) && !/payé <strong>' \+ dropEur\(p\.montant_paye_ttc/.test(html));
+  }
+
+  // ════════════════════════════════════════════════════════════════════════════════════
   console.log('\n5. 3e PARE-FEU : LIVRAISON PIÈCE PAR PIÈCE, PUIS DÉDUCTION');
   {
     const { bac } = nouveauBac({ reponse: (url) => (/drop_pieces/.test(url) ? { status: 200, json: { ok: true, pieces: [] } } : { status: 200, json: { ok: true } }) });
@@ -299,8 +322,27 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
       commandes_cout_estime: 3, commandes_gls_non_renseigne: 0, detail: [{ cmd_id: '#D1', vente_ht: 600, cout_ht: 205, gls_ht: null, marge_ht: 395, cout_estime: false, provenances: { depot: 1, fournisseur: 1 } }] });
     test('bilan : ventes livrées HT, coût des produits, GLS, résultat, « sans les charges fixes »', /Ventes livrées HT/.test(h) && /2\s?300 €/.test(h) && /765 €/.test(h) && /12,50 €/.test(h) && /1\s?522,50 €/.test(h) && /Sans les charges fixes/.test(h), h.slice(0, 400));
     test('bilan : détail par commande (marge, provenance)', /395 €/.test(h) && /Dépôt — stock BMS ×1, À prendre chez le fournisseur ×1/.test(h));
-    const f = bac.dropPiecesAdminHtml({ ok: true, vente_ht: 600, cout_ht: 205, marge_ht: 395, pieces: [{ libelle: 'Matelas fictif', provenance: 'fournisseur', fournisseur: 'Fournisseur fictif A', montant_paye_ht: 165, montant_paye_ttc: 198, prix_prevu_ht: 160, mode: 'especes', paye_at: '2026-11-27T08:00:00Z', ticket_path: 'livreur-test/D1/t.jpg', livraison: 'livree', cout_ht: 165, fige: true }] });
-    test('fiche : provenance, fournisseur, prix payé, mode, heure, lien du ticket, coût, marge', /À prendre chez Fournisseur fictif A/.test(f) && /payé <strong>198 €<\/strong> \(caisse, espèces\) · coût <strong>165 € HT<\/strong> \(prévu 160 € HT\)/.test(f) && /dropVoirTicket\('livreur-test\/D1\/t\.jpg'\)/.test(f) && /marge 395 € HT/.test(f), f);
+    // ANCIEN achat (041, TTC saisi 198, HT de facture 165) : la dépense enregistrée (déduite de la caisse) est bien 198
+    const f = bac.dropPiecesAdminHtml({ ok: true, vente_ht: 600, cout_ht: 205, marge_ht: 395, pieces: [{ libelle: 'Matelas fictif', provenance: 'fournisseur', fournisseur: 'Fournisseur fictif A', achat_id: 31, depense_id: 'drop-31', depense_montant: 198, montant_paye_ht: 165, montant_paye_ttc: 198, prix_prevu_ht: 160, mode: 'especes', paye_at: '2026-11-27T08:00:00Z', ticket_path: 'livreur-test/D1/t.jpg', livraison: 'livree', cout_ht: 165, fige: true }] });
+    test('fiche, ANCIEN achat (dépense 198 = TTC saisi) : payé 198 (caisse, espèces), TTC comptable 198, coût 165 HT, ticket, marge', /À prendre chez Fournisseur fictif A/.test(f) && /payé <strong>198 €<\/strong> \(caisse, espèces\) · TTC comptable 198 € · coût <strong>165 € HT<\/strong> \(prévu 160 € HT\)/.test(f) && /dropVoirTicket\('livreur-test\/D1\/t\.jpg'\)/.test(f) && /marge 395 € HT/.test(f), f);
+    // v7.5.217 (avis Codex sur d0dd8d2, point 1) : le « payé » = la DÉPENSE RÉELLEMENT ENREGISTRÉE, jamais le TTC comptable
+    const P49 = (plus) => Object.assign({ libelle: 'Lit fictif', provenance: 'fournisseur', fournisseur: 'Fournisseur fictif L', achat_id: 32, depense_id: 'drop-32', depense_montant: 185, montant_paye_ht: 185, montant_paye_ttc: 222, prix_prevu_ht: 185, mode: 'especes', livraison: 'livree', cout_ht: 185, fige: true }, plus || {});
+    const fN = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49()] });
+    test('fiche, NOUVEL achat (049 : 185 payés, TTC comptable 222) : « payé 185 € (caisse) », 222 seulement en TTC comptable', /payé <strong>185 €<\/strong> \(caisse, espèces\) · TTC comptable 222 € · coût <strong>185 € HT<\/strong>/.test(fN) && !/payé <strong>222/.test(fN), fN);
+    const fA = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_id: 'auto-32', depense_montant: 185 })] });
+    test('fiche, achat AUTOMATIQUE (048, ou ancien régularisé) : payé 185', /payé <strong>185 €<\/strong> \(caisse, espèces\)/.test(fA) && !/payé <strong>222/.test(fA), fA);
+    const fC = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ mode: 'cb', depense_montant: 190, montant_paye_ht: 190, montant_paye_ttc: 228 })] });
+    test('fiche, payé en CB : « payé 190 € (CB, hors caisse) »', /payé <strong>190 €<\/strong> \(CB, hors caisse\) · TTC comptable 228 €/.test(fC), fC);
+    const fS = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_id: null, depense_montant: null })] });
+    test('fiche, achat SANS dépense de caisse : signalé, aucun montant « payé » inventé (ni 185 ni 222)', /sans dépense de caisse/.test(fS) && !/payé <strong>(185|222)/.test(fS), fS);
+    const fI = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: undefined })] });
+    test('fiche, base sans la 049 (montant de la dépense absent, dépense pas sur l\'appareil) : « dépense de caisse introuvable », pas 222', /dépense de caisse introuvable/.test(fI) && !/payé <strong>222/.test(fI), fI);
+    bac.depenses = [{ id: 'drop-32', montant: 185, modePaie: 'Espèces' }];
+    const fL = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: undefined })] });
+    test('fiche, montant absent mais dépense « drop-<achat> » présente sur l\'appareil : payé 185 (repli local)', /payé <strong>185 €<\/strong>/.test(fL), fL);
+    bac.depenses = [];
+    const fM = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: 'abc' })] });
+    test('fiche, montant de dépense mal formé : jamais affiché comme payé', /dépense de caisse introuvable/.test(fM) && !/payé <strong>(abc|NaN|222)/.test(fM), fM);
     const pcs = { ok: true, vente_ht: 100, cout_ht: 0, marge_ht: 100, pieces: [{ libelle: 'Matelas A' }, { libelle: 'Sommier B' }, { libelle: 'Matelas A' }, { libelle: 'Article C' }] };
     const pr = [{ libelle: 'Matelas A', source: 'depot' }, { libelle: 'Sommier B', source: 'acheter', fournisseur: 'Fournisseur fictif' }, { libelle: 'Matelas A', source: 'camion' }];
     const hp = bac.dropPiecesAdminHtml(pcs, pr, true);

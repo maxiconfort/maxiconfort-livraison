@@ -99,6 +99,8 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const photo = async () => JSON.stringify({ a: await q(P, 'select id, statut, montant_paye_ht, montant_paye_ttc, tva_pct, mode, depense_id from public.achats_fournisseur order by id'),
     d: await q(P, 'select id, montant, comment, mode_paie, tournee_id from public.depenses order by id'), al: await q(P, 'select type, cle, message, montant from public.drop_alertes order by id') });
   const avant = await photo();
+  const defs = async () => (await q(P, "select string_agg(pg_get_functiondef(p.oid), E'\\n' order by p.proname) as d from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'interne' and p.proname in ('l041_piece_json', 'l041_marge')"))[0].d.replace(/\r/g, '');   // fins de ligne du fichier sans importance
+  const defs041 = await defs();
   for (let i = 1; i <= 2; i++) {
     let m049 = null; try { m049 = lireMigration('049_enlevement_paye_reel.sql'); } catch (e) { /* absente */ }
     const err = m049 === null ? 'fichier 049_enlevement_paye_reel.sql absent' : await appliquer('049', m049);
@@ -125,6 +127,22 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('… dépense 190 en CB, coût HT 190, TTC 228', n((await depense('#N2')).montant) === 190 && (await depense('#N2')).mode_paie === 'CB'
     && n((await achat('#N2')).montant_paye_ht) === 190 && n((await achat('#N2')).montant_paye_ttc) === 228);
 
+  console.log('\n3 bis. AFFICHAGE : LA BASE DONNE LA DÉPENSE RÉELLEMENT ENREGISTRÉE (avis Codex sur d0dd8d2, point 1)');
+  const achatLu = async (qui, id) => ((await rpc(qui, 'public.drop_pieces_lire($1)', [id])).pieces || [])[0];
+  let pl = await achatLu('livreur', '#N1');
+  test('écran du livreur (pièce) : achat.depense_id = drop-<achat>, achat.depense_montant = 185 (pas le TTC 222)', pl && pl.achat && pl.achat.depense_id === aN1.depense_id
+    && n(pl.achat.depense_montant) === 185 && n(pl.achat.montant_paye_ttc) === 222, pl && pl.achat);
+  pl = await achatLu('livreur', '#A0');
+  test('… ancien achat (TTC saisi) : depense_montant = 222', pl && n(pl.achat.depense_montant) === 222, pl && pl.achat);
+  pl = await achatLu('collab', '#N1');
+  test('collaboratrice : toujours AUCUN achat ni montant (droits de la 041 inchangés)', pl && pl.achat === undefined && pl.depense_montant === undefined, pl);
+  let mp = ((await rpc('admin', 'public.drop_marge_commande($1)', ['#N1'])).pieces || [])[0];
+  test('fiche commande / détail de tournée (marge) : achat_id, depense_id, depense_montant 185 par pièce', mp && n(mp.achat_id) === n(aN1.id) && mp.depense_id === aN1.depense_id && n(mp.depense_montant) === 185, mp);
+  mp = ((await rpc('admin', 'public.drop_marge_commande($1)', ['#A0'])).pieces || [])[0];
+  test('… ancien achat : depense_montant 222', mp && n(mp.depense_montant) === 222, mp);
+  mp = ((await rpc('admin', 'public.drop_marge_commande($1)', ['#N2'])).pieces || [])[0];
+  test('… payé en CB 190 : depense_montant 190, mode cb', mp && n(mp.depense_montant) === 190 && mp.mode === 'cb', mp);
+
   console.log('\n4. ANCIEN FORMAT ENCORE REÇU (téléphone en cache ancien, file hors ligne) : comportement de la 041 inchangé');
   const pV1 = await piece('#V1');
   r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pV1, 222, 'especes', null, null]);
@@ -145,10 +163,15 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   let retour = null; try { retour = lireRetour('049_enlevement_paye_reel_retour.sql'); } catch (e) { /* absent */ }
   let err = retour === null ? 'fichier de retour absent' : await appliquer('retour 049', retour);
   test('retour arrière exécuté tel quel', err === null, err);
+  test('retour arrière : fonctions d\'affichage de la 041 rétablies À L\'IDENTIQUE (définitions comparées)', (await defs()) === defs041);
+  pl = await achatLu('livreur', '#N1');
+  test('… après retour : plus de depense_montant (affichage de la 041)', pl && pl.achat && pl.achat.depense_montant === undefined, pl && pl.achat);
   r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [await piece('#R2'), 185, 'especes', null, 185]);
   test('après retour : règle de la 041 (TTC enregistré = 185, alerte d\'écart −37 comparée au TTC)', r.ok && n((await achat('#R2')).montant_paye_ttc) === 185 && n((await alerteEcart('#R2')).montant) === -37, r);
   err = await appliquer('049', lireMigration('049_enlevement_paye_reel.sql'));
   test('049 réappliquée après le retour', err === null, err);
+  pl = await achatLu('livreur', '#N1');
+  test('… réappliquée : depense_montant 185 de nouveau', pl && n(pl.achat.depense_montant) === 185);
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
