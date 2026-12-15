@@ -96,6 +96,11 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('livreur, SA commande : « absent » / « report » toujours acceptés', r.ok === true && r.ajoute === true && (await reports('#R1')).length === 3, r);
   await q(P, "update public.commandes set reports = reports - 2 where id = '#R1'");
   test('(maintenance du banc : entrée de contrôle retirée)', (await reports('#R1')).length === 2);
+  r = await ajouter('admin', '#R2', E('avec-avant', { avant: '2026-12-20' }));
+  test('date de la commande au moment du report (« avant », avis Codex sur a4c4d3c, point 1) : gardée par la base', r.ok === true && (await reports('#R2')).some((x) => x.id === 'avec-avant' && x.avant === '2026-12-20'), r);
+  r = await ajouter('admin', '#R2', E('avant-faux', { avant: '20/12/2026' }));
+  test('« avant » mal formé : refusé (entree_invalide)', r.ok === false && r.erreur === 'entree_invalide', r);
+  await q(P, "update public.commandes set reports = (select coalesce(jsonb_agg(x), '[]'::jsonb) from jsonb_array_elements(reports) x where x->>'id' <> 'avec-avant') where id = '#R2'");
   r = await ajouter('aucune', '#R1', E('sans-session'));
   test('sans session de l\'appli : refusé', r.ok === false && r.erreur === 'session_requise', r);
   for (const [nom, e] of [['type inconnu', E('t1', { type: 'autre' })], ['date mal formée', E('t2', { vers: '14/12/2026' })], ['sans identifiant', E('', {})], ['identifiant trop long', E('x'.repeat(200))]]) {
@@ -135,6 +140,29 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('création par une session avec une trace fournie : liste vide', e === null && JSON.stringify(await reports('#R3')) === '[]', e);
   await q(P, "update public.commandes set reports = '[{\"id\":\"m\",\"type\":\"date\"}]'::jsonb where id = '#R3'");
   test('maintenance (sans session de l\'appli) : non concernée', (await reports('#R3')).length === 1);
+  // avis Codex sur a4c4d3c, point 5 : « sans session » n'est une maintenance que pour un rôle de base EXPLICITEMENT autorisé
+  const fm = await un(P, "select to_regprocedure('interne.l050_maintenance(text, text, text)') is not null as f");
+  test('décision « maintenance » à part (interne.l050_maintenance), vérifiable', fm.f === true, fm);
+  if (fm.f) {
+    const dec = async (r, su, o) => (await un(P, 'select interne.l050_maintenance($1, $2, $3) as m', [r, su, o])).m;
+    test('maintenance : service_role, postgres, supabase_admin, propriétaire de la table (rôle posé) → autorisés',
+      (await dec('service_role', 'authenticator', 'postgres')) && (await dec('postgres', 'postgres', 'postgres')) && (await dec('supabase_admin', 'x', 'postgres')) && (await dec('proprio_x', 'x', 'proprio_x')));
+    test('maintenance : aucun rôle posé, connexion directe postgres / propriétaire (éditeur SQL) → autorisée', (await dec('none', 'postgres', 'proprio_x')) && (await dec('', 'proprio_x', 'proprio_x')));
+    test('PAS une maintenance : anon, authenticated, authenticator, rôle inconnu, valeurs vides ou nulles',
+      !(await dec('anon', 'authenticator', 'postgres')) && !(await dec('authenticated', 'authenticator', 'postgres')) && !(await dec('none', 'authenticator', 'postgres'))
+      && !(await dec('autre_role', 'autre_role', 'postgres')) && !(await dec(null, null, null)) && !(await dec('none', '', 'postgres')));
+  }
+  await db.exec("reset role; create role l50_autre nologin bypassrls; grant usage on schema public to l50_autre; grant select, update on public.commandes to l50_autre; grant execute on all functions in schema public to l50_autre;");
+  const avantAutre = JSON.stringify(await reports('#R1'));
+  await db.exec("reset role"); await db.query("select set_config('l41i.session_role', '', false), set_config('l41i.session_livreur', '', false)");
+  await db.exec('set role l50_autre'); e = null;
+  try { await db.query("update public.commandes set reports = '[]'::jsonb where id = '#R1'"); } catch (x) { e = String(x.message); }
+  await db.exec('reset role');
+  test('rôle de base NON autorisé, sans session de l\'appli (accès direct) : la trace n\'est ni vidée ni modifiée', e === null && JSON.stringify(await reports('#R1')) === avantAutre, e);
+  await db.exec('set role service_role'); e = null;
+  try { await db.query("update public.commandes set reports = reports where id = '#R1'"); } catch (x) { e = String(x.message); }
+  await db.exec('reset role');
+  test('service_role (programmes serveur) : écriture possible (non concernée)', e === null, e);
   const lus = await q('admin', "select id from public.commandes where reports <> '[]'::jsonb order by id");
   test('requête de l\'appli (commandes qui ont une trace) : seulement celles-là', lus.map((x) => x.id).join() === '#R1,#R2,#R3', lus);
 

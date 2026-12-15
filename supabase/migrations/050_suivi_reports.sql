@@ -15,9 +15,13 @@
 --    l'appli seulement (admin, collaboratrice, livreur — le livreur pour SES commandes et SEULEMENT des entrées « report » /
 --    « absent » : un changement de date (type « date ») relève du bureau, refusé « interdit » pour un livreur) ; forme contrôlée ;
 --    report vers une date qui n'est pas après la date d'origine refusé « date_passee » ; 200 entrées au plus par commande. La ligne est verrouillée le temps de l'ajout (deux appareils en même temps : les deux entrées sont gardées).
--- 3. Déclencheur commandes_reports_garde : une écriture ORDINAIRE d'une session de l'appli (enregistrement de la fiche, ancienne
---    version en cache…) ne peut ni modifier ni vider la colonne (valeur précédente remise ; création = liste vide). Les programmes
---    serveur et la maintenance (sans session de l'appli) ne sont pas concernés.
+-- 3. Déclencheur commandes_reports_garde : une écriture ORDINAIRE (session de l'appli : enregistrement de la fiche, ancienne
+--    version en cache… ; ou requête SANS session venant de anon / authenticated) ne peut ni modifier ni vider la colonne (valeur
+--    précédente remise ; création = liste vide). Seuls sont non concernés (avis Codex sur a4c4d3c, point 5 ; même règle que la 038b) :
+--    les programmes serveur (rôle service_role) et la maintenance d'un rôle de base EXPLICITEMENT autorisé (postgres, supabase_admin,
+--    propriétaire de la table commandes), posé par set role ou connexion directe — décision interne.l050_maintenance, vérifiée par
+--    l'auto-contrôle. Une entrée peut porter « avant » (date de la commande au moment du report, AAAA-MM-JJ, avis Codex sur a4c4d3c,
+--    point 1) : elle distingue une date déjà en place d'une date décidée APRÈS le report.
 -- L'appli n'envoie jamais cette colonne dans l'enregistrement ordinaire et ne la lit pas dans le chargement principal (requête à
 -- part : select=id,reports&reports=neq.[]). Aucune notification (SMS, mail, Telegram) : les alertes sont à l'écran.
 -- Aucune donnée réelle dans ce fichier (dépôt public).
@@ -32,16 +36,34 @@
 --   -- (seule la colonne reports est concernée ; serveur et maintenance non concernés). Retrait COMPLET, seulement si les traces
 --   -- doivent disparaître aussi (irréversible, décision de Borhen) :
 --   --   drop trigger if exists commandes_reports_garde on public.commandes; drop function if exists interne.l050_reports_garde();
+--   --   drop function if exists interne.l050_maintenance(text, text, text);
 --   --   alter table public.commandes drop column if exists reports;
 
 alter table public.commandes add column if not exists reports jsonb not null default '[]'::jsonb;
+
+-- Maintenance autorisée (fonction pure) : p_role = current_setting('role') (« anon », « authenticated », « service_role » avec
+-- PostgREST ; « none » sans set role — une fonction SECURITY DEFINER change current_user mais PAS ce réglage), p_session_user =
+-- session_user (« authenticator » pour PostgREST), p_proprio = propriétaire de public.commandes. Liste BLANCHE seulement.
+create or replace function interne.l050_maintenance(p_role text, p_session_user text, p_proprio text)
+returns boolean language sql immutable as $$
+  select coalesce(p_role, '') in ('service_role', 'postgres', 'supabase_admin')
+      or (coalesce(p_role, '') <> '' and p_role = coalesce(p_proprio, ''))
+      or ( coalesce(p_role, 'none') in ('none', '')
+           and coalesce(p_session_user, '') <> ''
+           and (p_session_user in ('postgres', 'supabase_admin') or p_session_user = coalesce(p_proprio, '')) );
+$$;
+revoke all on function interne.l050_maintenance(text, text, text) from public, anon, authenticated;
 
 -- Garde de la colonne : seule public.ajouter_report l'écrit (paramètre local à sa transaction)
 create or replace function interne.l050_reports_garde() returns trigger
 language plpgsql security definer set search_path = public, pg_catalog as $$
 begin
   if coalesce(current_setting('l050.ajout', true), '') = '1' then return new; end if;
-  if public.session_role() is null then return new; end if;   -- serveur, maintenance : non concernés
+  -- sans session de l'appli : seuls le serveur et la maintenance d'un rôle de base autorisé écrivent la colonne
+  if public.session_role() is null and interne.l050_maintenance(current_setting('role', true), session_user::text,
+       (select r.rolname::text from pg_class k join pg_roles r on r.oid = k.relowner where k.oid = 'public.commandes'::regclass)) then
+    return new;
+  end if;
   if tg_op = 'INSERT' then
     new.reports := '[]'::jsonb;
   else
@@ -60,7 +82,7 @@ language plpgsql security definer set search_path = public, pg_catalog as $$
 declare
   v_role text := public.session_role();
   v_liv  text := public.session_livreur();
-  v_id text; v_type text; v_de text; v_vers text; v_quand text; v_tournee text; v_nom text;
+  v_id text; v_type text; v_de text; v_vers text; v_quand text; v_tournee text; v_nom text; v_avant text;
   v_liste jsonb; v_livreur text; v_e jsonb;
 begin
   if v_role is null or v_role not in ('admin', 'collab', 'livreur') then
@@ -75,11 +97,13 @@ begin
   v_vers    := nullif(p_entree->>'vers', '');
   v_quand   := coalesce(p_entree->>'quand', '');
   v_tournee := nullif(p_entree->>'tournee', '');
+  v_avant   := nullif(p_entree->>'avant', '');
   v_nom     := case when jsonb_typeof(p_entree->'par') = 'object' then coalesce(p_entree->'par'->>'nom', '') else '' end;
   if v_id is null or length(v_id) = 0 or length(v_id) > 160
      or v_type is null or v_type not in ('report', 'absent', 'date')
      or (v_de is not null and v_de !~ '^\d{4}-\d{2}-\d{2}$')
      or (v_vers is not null and v_vers !~ '^\d{4}-\d{2}-\d{2}$')
+     or (v_avant is not null and v_avant !~ '^\d{4}-\d{2}-\d{2}$')
      or length(v_quand) > 40 or (v_tournee is not null and length(v_tournee) > 60) then
     return json_build_object('ok', false, 'erreur', 'entree_invalide');
   end if;
@@ -105,7 +129,7 @@ begin
   end if;
   if jsonb_array_length(v_liste) >= 200 then return json_build_object('ok', false, 'erreur', 'trop_d_entrees'); end if;
 
-  v_e := jsonb_build_object('id', v_id, 'type', v_type, 'de', v_de, 'vers', v_vers, 'quand', v_quand, 'tournee', v_tournee,
+  v_e := jsonb_build_object('id', v_id, 'type', v_type, 'de', v_de, 'vers', v_vers, 'quand', v_quand, 'tournee', v_tournee, 'avant', v_avant,
            'par', jsonb_build_object('role', v_role, 'nom', case when v_role = 'livreur' then v_liv else left(v_nom, 60) end),
            'recu', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
   perform set_config('l050.ajout', '1', true);
@@ -134,6 +158,12 @@ begin
   end if;
   if position('v_type = ''date'' and v_role not in (''admin'', ''collab'')' in pg_get_functiondef('public.ajouter_report(text, jsonb)'::regprocedure)) = 0 then
     raise exception '050 : public.ajouter_report ne réserve pas le changement de date au bureau (ancienne version en place ?)';
+  end if;
+  if to_regprocedure('interne.l050_maintenance(text, text, text)') is null
+     or interne.l050_maintenance('anon', 'authenticator', 'postgres') or interne.l050_maintenance('authenticated', 'authenticator', 'postgres')
+     or interne.l050_maintenance('none', 'authenticator', 'postgres') or not interne.l050_maintenance('service_role', 'authenticator', 'postgres')
+     or position('l050_maintenance' in pg_get_functiondef('interne.l050_reports_garde()'::regprocedure)) = 0 then
+    raise exception '050 : la garde de la colonne laisse passer une écriture sans session non autorisée (ancienne version en place ?)';
   end if;
   if has_function_privilege('authenticated', 'public.ajouter_report(text, jsonb)', 'execute') then
     raise exception '050 : public.ajouter_report ne doit pas être exécutable par authenticated';

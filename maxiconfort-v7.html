@@ -10704,6 +10704,14 @@ function rptDernierReport(traces) { var r = null; rptNettoyer(traces).forEach(fu
 // distinctes ; une date de commande dans le FUTUR n'est plus jamais, à elle seule, tenue pour fixée (report anticipé : prévue le 20,
 // reportée depuis la tournée du 20 sans nouvelle date = « à fixer »). origineTournee (facultatif) = date de la tournée la plus récente
 // où l'arrêt de cette commande est « reporté » / « absent » (rptOrigineTournees), utilisée quand aucune trace de report n'existe.
+// Date de la commande au moment du report R : « avant » (noté depuis v7.5.219), sinon dernière date consignée avant R, sinon null
+function rptDateAvant(tr, R) {
+  if (!R) return null;
+  if (rptDateOk(R.avant)) return R.avant;
+  var d = null, liste = rptNettoyer(tr);
+  for (var k = 0; k < liste.length; k++) { var x = liste[k]; if (x === R || x.id === R.id) break; if (x.type === 'date') d = x; }
+  return d && rptDateOk(d.vers) ? d.vers : null;
+}
 function rptEtat(c, traces, aujourdhui, maintenantMs, origineTournee) {
   if (!c) return null;
   var tr = rptNettoyer(traces), R = rptDernierReport(tr);
@@ -10714,7 +10722,11 @@ function rptEtat(c, traces, aujourdhui, maintenantMs, origineTournee) {
   // (point D, retour 2) « après » = position dans la liste triée (heures égales : ordre d'ajout gardé), pas une comparaison stricte d'heures
   var confirmee = function(apresR) { var d = null, vu = !apresR; tr.forEach(function(x) { if (x === apresR) { vu = true; return; } if (vu && x.type === 'date') d = x; }); return !!(d && dateOk && d.vers === c.date); };
   if (R) {
-    var fixee = dateOk && ((rptDateOk(R.de) && c.date > R.de) || confirmee(R));
+    // v7.5.219 (avis Codex sur a4c4d3c, point 1) : une date de commande postérieure à l'origine n'est « fixée » que si elle a été
+    // décidée APRÈS ce report : jamais si c'était DÉJÀ la date de la commande au moment du report (rptDateAvant : « avant » noté
+    // dans l'entrée, sinon dernière date consignée avant le report ; inconnue = ancienne trace, règle d'avant gardée).
+    var avantR = rptDateAvant(tr, R);
+    var fixee = dateOk && (confirmee(R) || (rptDateOk(R.de) && c.date > R.de && c.date !== avantR));
     if (fixee) e.dateRetenue = c.date; else e.proposee = R.vers || null;
     if (fini) return e;
     if (!fixee) { var ms = Date.parse(R.quand || ''); e.niveau = (!isNaN(ms) && maintenantMs - ms >= RPT_RELANCE_MS) ? 'a_fixer_24h' : 'a_fixer'; }
@@ -10807,7 +10819,7 @@ function rptDestination(tr, R, c) {
     derniere = null; // nouveau report du même jour : décision précédente dépassée
   }
   if (derniere) return rptDateOk(derniere.vers) ? derniere.vers : null;
-  if (c && rptDateOk(c.date) && rptDateOk(R.de) && c.date > R.de) return c.date;
+  if (c && rptDateOk(c.date) && rptDateOk(R.de) && c.date > R.de && c.date !== rptDateAvant(liste, R)) return c.date; // point 1 (retour 4)
   return null;
 }
 // Report parti de la tournée t (par son identifiant, sinon par sa date) : le dernier
@@ -10938,6 +10950,22 @@ function rptSessionPeutEnvoyer(x) {
   if (pr === 'livreur') return r === 'livreur' && String(x.e.par.nom || '').toUpperCase() === String((typeof livNom !== 'undefined' && livNom) || '').toUpperCase();
   return true;
 }
+// « Commande introuvable » (point 4, retour 4) : compteur gardé dans l'entrée de la file ({ n, premier }). PREUVE FIABLE de la
+// suppression = au moins RPT_INTROUV_MIN réponses, sur au moins RPT_INTROUV_MS, ET un chargement complet des commandes réussi APRÈS
+// la première (_chargeToutLuA), la commande restant absente de l'appareil et de la file. Renvoie true = à retirer.
+var RPT_INTROUV_MIN = 3, RPT_INTROUV_MS = 24 * 3600 * 1000;
+function rptIntrouvableNoter(x) {
+  var maint = Date.now(), l = rptAttente(), it = null;
+  l.forEach(function(y) { if (y.cmd === x.cmd && y.e.id === x.e.id) it = y; });
+  if (!it) return false;
+  var iv = (it.introuv && typeof it.introuv === 'object') ? it.introuv : {};
+  var n = (Number(iv.n) || 0) + 1, premier = Number(iv.premier) || maint;
+  it.introuv = { n: n, premier: premier };
+  var charge = (typeof _chargeToutLuA !== 'undefined') ? Number(_chargeToutLuA) || 0 : 0;
+  var prouve = n >= RPT_INTROUV_MIN && maint - premier >= RPT_INTROUV_MS && charge > premier;
+  if (!prouve) rptAttenteEcrire(l);
+  return prouve;
+}
 // Commande encore connue de cet appareil (liste chargée ou file hors ligne)
 function rptCommandeConnue(cmdId) {
   if (rptStatutEnFile(cmdId)) return true;
@@ -11025,7 +11053,8 @@ function rptEnvoyer(_serie) {
         console.warn('[reports] refusé par la base :', x.cmd, j.erreur);
         // v7.5.219 (revue d'angles morts, retour 3) : commande SUPPRIMÉE (inconnue de la base, plus sur cet appareil ni dans la file
         // hors ligne) : trace sans objet, retirée sans message ; commande créée hors ligne (encore en file) : gardée, renvoyée après
-        if (j.erreur === 'commande_introuvable' && !rptCommandeConnue(x.cmd)) { rptAttenteEcrire(sansCelle()); delete RPT_ECHECS[cle(x)]; continue; }
+        // v7.5.219 (avis Codex sur a4c4d3c, point 4) : retirée seulement sur PREUVE FIABLE (rptIntrouvableProuve) ; sinon gardée
+        if (j.erreur === 'commande_introuvable' && !rptCommandeConnue(x.cmd) && rptIntrouvableNoter(x)) { rptAttenteEcrire(sansCelle()); delete RPT_ECHECS[cle(x)]; console.warn('[reports] commande supprimée (preuve fiable) : trace retirée', x.cmd); continue; }
         echec(x, rptRaisonEchec(j.erreur, 0));
         if (j.erreur === 'session_requise') { arret = true; break; } // les suivantes échoueraient pareil : renvoyées après la reconnexion
       }
@@ -11088,11 +11117,16 @@ function rptDepuisLigne(r) {
   rptMemoriser(r.id, r.reports); RPT_COLONNE = true;
 }
 // Raccordements : report du livreur (fenêtre « Livraison reportée » / « Client absent »)
-function rptApresReportLivreur(t, s, c, statut, date) {
+// res = résultat de l'enregistrement du statut (v7.5.219, avis Codex sur a4c4d3c, point 3 : même contrôle que le bureau ;
+// { leve: true } = promesse rejetée → inscrit seulement si la commande attend dans la file). Toujours lié (envoyé après l'acceptation).
+function rptApresReportLivreur(t, s, c, statut, date, res) {
   if (!t || !s || !s.cmdId) return;
+  if (!rptLienEnregistrement(s.cmdId, res === undefined ? null : res)) return;
   var type = statut === 'absent' ? 'absent' : 'report';
   var de = rptDateOk(t.date) ? t.date : (c && rptDateOk(c.date) ? c.date : null), vers = rptDateOk(date) ? date : null;
-  rptNoter(s.cmdId, rptCreer(type, de, vers, rptPar(), null, t.id, rptIdAction(s.cmdId, rptIdLivreur(s.cmdId, t.id, type, de, vers))), { lie: true }); // point B : envoyée après l'acceptation du statut
+  var e = rptCreer(type, de, vers, rptPar(), null, t.id, rptIdAction(s.cmdId, rptIdLivreur(s.cmdId, t.id, type, de, vers)));
+  if (c && rptDateOk(c.date)) e.avant = c.date; // point 1 (retour 4) : date de la commande au moment du report
+  rptNoter(s.cmdId, e, { lie: true }); // point B : envoyée après l'acceptation du statut
 }
 // v7.5.219 (avis Codex sur 2867452, points 1 et 2) : trace du BUREAU liée au RÉSULTAT RÉEL de l'enregistrement de la commande
 // (res = réponse de sbSaveCommande ; { leve: true } = l'enregistrement a levé une erreur). Renvoie null = ne rien inscrire,
@@ -11111,12 +11145,24 @@ function rptApresStatutBureau(c, ancien, st, res) {
   var lien = rptLienEnregistrement(c.id, res); if (!lien) return;
   var tid = null;
   try { (typeof tournees !== 'undefined' && Array.isArray(tournees) ? tournees : []).some(function(t) { if (t && t.date === c.date && Array.isArray(t.stops) && t.stops.some(function(s) { return s && s.cmdId === c.id; })) { tid = t.id; return true; } return false; }); } catch (e) {}
-  rptNoter(c.id, rptCreer('report', c.date, null, rptPar(), null, tid), lien);
+  var e = rptCreer('report', c.date, null, rptPar(), null, tid);
+  if (rptDateOk(c.date)) e.avant = c.date; // point 1 (retour 4)
+  rptNoter(c.id, e, lien);
 }
 // Changement de la date de livraison (fiche, ajout à une tournée du Suivi) ; une première date posée n'est pas un changement
 function rptApresChangementDate(cmdId, ancienne, nouvelle, res) {
   if (typeof role !== 'undefined' && role === 'livreur') return; // changement de date = bureau seulement (avis Codex sur 2710884, point 5 ; la base le refuse aussi)
-  if (!cmdId || String(ancienne || '') === String(nouvelle || '')) return;
+  // v7.5.219 (avis Codex sur a4c4d3c, point 2) : « Fixer la date » arme une CONFIRMATION pour cette commande (RPT_FIXER), consommée
+  // au premier enregistrement de cette commande : date identique = trace « date confirmée » (de = vers) ; sans elle, rien
+  var confirmer = !!cmdId && RPT_FIXER === cmdId;
+  if (confirmer) RPT_FIXER = null;
+  if (!cmdId) return;
+  if (String(ancienne || '') === String(nouvelle || '')) {
+    if (!confirmer || !rptDateOk(nouvelle)) return;
+    var lienC = rptLienEnregistrement(cmdId, res); if (!lienC) return;
+    rptNoter(cmdId, rptCreer('date', nouvelle, nouvelle, rptPar(), null, null), lienC);
+    return;
+  }
   var lien = rptLienEnregistrement(cmdId, res); if (!lien) return;
   if (!rptDateOk(ancienne)) {
     // v7.5.219 (avis Codex sur 6132f34, point D) : PREMIÈRE date posée sur une commande reportée (report sans date initiale) :
@@ -11131,9 +11177,11 @@ function rptApresChangementDate(cmdId, ancienne, nouvelle, res) {
   rptNoter(cmdId, rptCreer('date', ancienne, nouvelle, rptPar(), null, null), lien);
 }
 // « Fixer la date » : la modification habituelle de la commande (même chemin : SMS de tournée, tournée de la nouvelle date, trace)
+var RPT_FIXER = null; // commande dont la date est à CONFIRMER au prochain enregistrement (point 2, retour 4)
 function rptFixerDate(cmdId) {
   if (typeof ouvrirEditionCommande !== 'function') return;
-  ouvrirEditionCommande(cmdId);
+  ouvrirEditionCommande(cmdId); // désarme toute confirmation précédente…
+  RPT_FIXER = cmdId || null;    // … puis arme celle-ci
   try { setTimeout(function() { var d = document.getElementById('f-date'); if (d && d.focus) d.focus(); }, 200); } catch (e) {}
 }
 // Écrans
@@ -13617,6 +13665,7 @@ function openNewCmd() {
 // ÉDITION COMMANDE EXISTANTE
 // ════════════════════════════════════════
 function ouvrirEditionCommande(id) {
+  try { if (typeof RPT_FIXER !== 'undefined') RPT_FIXER = null; } catch (e) {} // v7.5.219 : ouverture ordinaire = aucune confirmation de date armée
   const c = commandes.find(x => x.id === id);
   if (!c) return;
   // v7.1 : Admin peut modifier même les commandes livrées (correction d'erreur)
@@ -15836,8 +15885,9 @@ function lvValiderReport() {
   // 14/12/2026 (suivi des reports) : trace durable sur la commande (date facultative : vide = « à fixer » par le bureau).
   // v7.5.219 (avis Codex sur 2710884, point 4) : notée seulement si le statut n'est PAS refusé définitivement par la base
   // (hors ligne / en file d'attente = pas un refus : trace gardée, elle partira avec le statut)
-  var _rptNoter = function(res) { if (res && res.ok === false && res.definitif) return; if (typeof rptApresReportLivreur === 'function') { try { rptApresReportLivreur(t, s, c, statutRt, v.date); } catch(e) { console.warn('[reports] livreur :', e && e.message); } } };
-  if (_pSt && typeof _pSt.then === 'function') _pSt.then(_rptNoter, function() { _rptNoter(null); }); else _rptNoter(null);
+  var _rptNoter = function(res) { if (res && res.ok === false && res.definitif) return; if (typeof rptApresReportLivreur === 'function') { try { rptApresReportLivreur(t, s, c, statutRt, v.date, res); } catch(e) { console.warn('[reports] livreur :', e && e.message); } } };
+  // v7.5.219 (avis Codex sur a4c4d3c, point 3) : promesse REJETÉE = { leve: true } (trace seulement si la commande attend dans la file)
+  if (_pSt && typeof _pSt.then === 'function') _pSt.then(_rptNoter, function() { _rptNoter({ leve: true }); }); else _rptNoter(null);
 }
 // v7.5.130 : « Client absent » ouvre la même fenêtre (date facultative) ; valider = confirmation.
 function lvAbsent(tid, idx) { lvReporter(tid, idx, 'absent'); }
