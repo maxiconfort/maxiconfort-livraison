@@ -20,7 +20,9 @@
 --    précédente remise ; création = liste vide). Seuls sont non concernés (avis Codex sur a4c4d3c, point 5 ; même règle que la 038b) :
 --    les programmes serveur (rôle service_role) et la maintenance d'un rôle de base EXPLICITEMENT autorisé (postgres, supabase_admin,
 --    propriétaire de la table commandes), posé par set role ou connexion directe — décision interne.l050_maintenance, vérifiée par
---    l'auto-contrôle. Une entrée peut porter « avant » (date de la commande au moment du report, AAAA-MM-JJ, avis Codex sur a4c4d3c,
+--    l'auto-contrôle. Chaque entrée ajoutée reçoit « ordre » (numéro posé par la base : suivant de la commande, ligne verrouillée),
+--    qui ordonne les traces indépendamment des horloges des appareils (avis chatgpt-review sur 3e1e014, point 2 ; l'appli trie
+--    d'abord par lui, puis les entrées sans ordre par heure). Une entrée peut porter « avant » (date de la commande au moment du report, AAAA-MM-JJ, avis Codex sur a4c4d3c,
 --    point 1) : elle distingue une date déjà en place d'une date décidée APRÈS le report.
 -- L'appli n'envoie jamais cette colonne dans l'enregistrement ordinaire et ne la lit pas dans le chargement principal (requête à
 -- part : select=id,reports&reports=neq.[]). Aucune notification (SMS, mail, Telegram) : les alertes sont à l'écran.
@@ -82,7 +84,7 @@ language plpgsql security definer set search_path = public, pg_catalog as $$
 declare
   v_role text := public.session_role();
   v_liv  text := public.session_livreur();
-  v_id text; v_type text; v_de text; v_vers text; v_quand text; v_tournee text; v_nom text; v_avant text;
+  v_id text; v_type text; v_de text; v_vers text; v_quand text; v_tournee text; v_nom text; v_avant text; v_ordre int;
   v_liste jsonb; v_livreur text; v_e jsonb;
 begin
   if v_role is null or v_role not in ('admin', 'collab', 'livreur') then
@@ -128,8 +130,12 @@ begin
     return json_build_object('ok', true, 'ajoute', false, 'reports', v_liste);   -- rejeu : rien en double
   end if;
   if jsonb_array_length(v_liste) >= 200 then return json_build_object('ok', false, 'erreur', 'trop_d_entrees'); end if;
+  -- Numéro d'ordre posé PAR LA BASE (avis chatgpt-review sur 3e1e014, retour 5, point 2) : suivant de la commande (ligne verrouillée
+  -- ci-dessus : deux appareils ne peuvent pas recevoir le même), indépendant des horloges des appareils ; un ordre fourni est ignoré.
+  select coalesce(max((x->>'ordre')::int), 0) + 1 into v_ordre
+    from jsonb_array_elements(v_liste) x where jsonb_typeof(x->'ordre') = 'number' and (x->>'ordre') ~ '^\d{1,9}$';
 
-  v_e := jsonb_build_object('id', v_id, 'type', v_type, 'de', v_de, 'vers', v_vers, 'quand', v_quand, 'tournee', v_tournee, 'avant', v_avant,
+  v_e := jsonb_build_object('id', v_id, 'type', v_type, 'de', v_de, 'vers', v_vers, 'quand', v_quand, 'tournee', v_tournee, 'avant', v_avant, 'ordre', v_ordre,
            'par', jsonb_build_object('role', v_role, 'nom', case when v_role = 'livreur' then v_liv else left(v_nom, 60) end),
            'recu', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
   perform set_config('l050.ajout', '1', true);
@@ -155,6 +161,9 @@ begin
   end if;
   if not exists (select 1 from pg_trigger where tgname = 'commandes_reports_garde' and tgrelid = 'public.commandes'::regclass and not tgisinternal) then
     raise exception '050 : déclencheur commandes_reports_garde absent';
+  end if;
+  if position('''ordre'', v_ordre' in pg_get_functiondef('public.ajouter_report(text, jsonb)'::regprocedure)) = 0 then
+    raise exception '050 : public.ajouter_report ne pose pas le numéro d''ordre de la base (ancienne version en place ?)';
   end if;
   if position('v_type = ''date'' and v_role not in (''admin'', ''collab'')' in pg_get_functiondef('public.ajouter_report(text, jsonb)'::regprocedure)) = 0 then
     raise exception '050 : public.ajouter_report ne réserve pas le changement de date au bureau (ancienne version en place ?)';

@@ -121,6 +121,23 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   // deux appareils l'un après l'autre (concurrence simulée : une seule connexion dans pglite ; la ligne est verrouillée par for update)
   await ajouter('admin', '#R2', E('c2')); await ajouter('livreurB', '#R2', E('c3'));
   test('deux appareils ajoutent chacun une entrée : les deux sont gardées', (await reports('#R2')).map((x) => x.id).join() === 'c1,c2,c3');
+  // retour 5 (avis chatgpt-review sur 3e1e014, point 2) : ordre attribué PAR LA BASE à l'insertion, indépendant des horloges
+  test('ordre de la base : 1, 2, 3 dans l\'ordre réel d\'arrivée', (await reports('#R2')).map((x) => x.ordre).join() === '1,2,3', (await reports('#R2')).map((x) => x.ordre));
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values ('#R5', 'Client fictif', '[]'::jsonb, 10, 'Livreur-A', 'RANOU', 'reporté', '2026-12-12')");
+  await ajouter('admin', '#R5', E('o1', { type: 'date', vers: '2026-12-14', quand: '2026-12-12T19:00:00.000Z', tournee: null }));
+  await ajouter('livreur', '#R5', E('o2', { quand: '2026-12-12T18:00:00.000Z' })); // livreur en retard d'horloge
+  test('deux appareils aux horloges différentes : report arrivé APRÈS la confirmation numéroté après (2), malgré son heure antérieure', (await reports('#R5')).map((x) => x.id + ':' + x.ordre).join() === 'o1:1,o2:2', await reports('#R5'));
+  await ajouter('livreur', '#R5', E('o2'));
+  test('rejeu d\'une entrée déjà présente : aucun numéro consommé', (await reports('#R5')).length === 2);
+  await ajouter('admin', '#R5', E('o3', { ordre: 1, quand: '2000-01-01T00:00:00.000Z' }));
+  const o3 = (await reports('#R5')).find((x) => x.id === 'o3');
+  test('ordre fourni par l\'appareil (ou heure très ancienne) : ignoré, la base pose le suivant (3)', o3 && o3.ordre === 3, o3);
+  await q(P, "update public.commandes set reports = reports - 0 where id = '#R5'");
+  await ajouter('admin', '#R5', E('o4'));
+  test('après retrait d\'une entrée par la maintenance : numéro suivant = plus grand + 1 (jamais de doublon)', (await reports('#R5')).find((x) => x.id === 'o4').ordre === 4);
+  await q(P, "update public.commandes set reports = '[{\"id\":\"vieux\",\"type\":\"report\"}]'::jsonb where id = '#R5'");
+  await ajouter('admin', '#R5', E('o5'));
+  test('ancienne trace sans ordre : la suivante reçoit 1 (repli de l\'appli : sans ordre = après, par heure)', (await reports('#R5')).find((x) => x.id === 'o5').ordre === 1);
   const ua = await un(P, "select updated_at from public.commandes where id = '#R2'");
   test('date de mise à jour de la commande posée (temps réel des autres appareils)', !!ua.updated_at);
   test('statut et date de livraison NON modifiés par l\'ajout', (await un(P, "select statut, date_livraison from public.commandes where id = '#R1'")).statut === 'reporté'
@@ -164,7 +181,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await db.exec('reset role');
   test('service_role (programmes serveur) : écriture possible (non concernée)', e === null, e);
   const lus = await q('admin', "select id from public.commandes where reports <> '[]'::jsonb order by id");
-  test('requête de l\'appli (commandes qui ont une trace) : seulement celles-là', lus.map((x) => x.id).join() === '#R1,#R2,#R3', lus);
+  test('requête de l\'appli (commandes qui ont une trace) : seulement celles-là', lus.map((x) => x.id).join() === '#R1,#R2,#R3,#R5', lus);
 
   // =========================================================================================================================
   console.log('\n4. DROITS ET LIMITE');

@@ -10671,7 +10671,21 @@ function rptEntreeValide(e) {
 function rptNettoyer(liste) {
   var vus = {}, r = [];
   (Array.isArray(liste) ? liste : []).forEach(function(e) { if (rptEntreeValide(e) && !vus[e.id]) { vus[e.id] = true; r.push(e); } });
-  r.sort(function(a, b) { return String(a.quand || '').localeCompare(String(b.quand || '')); });
+  // v7.5.219 (avis chatgpt-review sur 3e1e014, retour 5, point 2) : ORDRE FIABLE. Les entrées numérotées par la base à l'insertion
+  // (« ordre », 050 : suivant de la commande, ligne verrouillée) passent d'abord, dans cet ordre, indépendant des horloges des
+  // appareils ; les entrées sans ordre (appareil pas encore envoyées, appli sans la 050, anciennes traces) viennent ensuite, triées
+  // par heure de l'appareil puis ordre d'arrivée (une entrée en attente sera ajoutée APRÈS par la base). Sans aucun ordre : comme avant.
+  var ord = function(e) { var o = e && e.ordre; return (typeof o === 'number' && isFinite(o) && o > 0 && Math.floor(o) === o) ? o : 0; };
+  r.forEach(function(e, k) { e.__k = k; });
+  r.sort(function(a, b) {
+    var oa = ord(a), ob = ord(b);
+    if (oa && ob && oa !== ob) return oa - ob;
+    if (oa && !ob) return -1;
+    if (!oa && ob) return 1;
+    var q = String(a.quand || '').localeCompare(String(b.quand || ''));
+    return q || (a.__k - b.__k);
+  });
+  r.forEach(function(e) { delete e.__k; });
   return r;
 }
 // Base d'abord (ses entrées portent le rôle vérifié par la base), puis celles de l'appareil pas encore envoyées
@@ -10955,9 +10969,12 @@ function rptSessionPeutEnvoyer(x) {
   if (pr === 'livreur') return r === 'livreur' && String(x.e.par.nom || '').toUpperCase() === String((typeof livNom !== 'undefined' && livNom) || '').toUpperCase();
   return true;
 }
-// « Commande introuvable » (point 4, retour 4) : compteur gardé dans l'entrée de la file ({ n, premier }). PREUVE FIABLE de la
-// suppression = au moins RPT_INTROUV_MIN réponses, sur au moins RPT_INTROUV_MS, ET un chargement complet des commandes réussi APRÈS
-// la première (_chargeToutLuA), la commande restant absente de l'appareil et de la file. Renvoie true = à retirer.
+// « Commande introuvable » : compteur gardé dans l'entrée de la file ({ n, premier, dernier, misDeCote }).
+// v7.5.219 (avis chatgpt-review sur 3e1e014, retour 5, point 1) : une trace n'est JAMAIS supprimée automatiquement pour ce motif.
+// Quand la commande semble supprimée (au moins RPT_INTROUV_MIN réponses, sur au moins RPT_INTROUV_MS, un chargement complet des
+// commandes réussi APRÈS la première réponse, commande absente de l'appareil et de la file), l'entrée est MISE DE CÔTÉ : gardée,
+// renvoyée au plus une fois par RPT_INTROUV_MS (plus de renvoi en boucle), et SIGNALÉE au bureau (tableau de bord : « report non
+// enregistré : commande introuvable » ; fiche : raison de l'échec) pour décision humaine. Sans cette preuve : renvoi normal.
 var RPT_INTROUV_MIN = 3, RPT_INTROUV_MS = 24 * 3600 * 1000;
 function rptIntrouvableNoter(x) {
   var maint = Date.now(), l = rptAttente(), it = null;
@@ -10965,11 +10982,31 @@ function rptIntrouvableNoter(x) {
   if (!it) return false;
   var iv = (it.introuv && typeof it.introuv === 'object') ? it.introuv : {};
   var n = (Number(iv.n) || 0) + 1, premier = Number(iv.premier) || maint;
-  it.introuv = { n: n, premier: premier };
   var charge = (typeof _chargeToutLuA !== 'undefined') ? Number(_chargeToutLuA) || 0 : 0;
-  var prouve = n >= RPT_INTROUV_MIN && maint - premier >= RPT_INTROUV_MS && charge > premier;
-  if (!prouve) rptAttenteEcrire(l);
-  return prouve;
+  var deCote = !!iv.misDeCote || (n >= RPT_INTROUV_MIN && maint - premier >= RPT_INTROUV_MS && charge > premier);
+  it.introuv = { n: n, premier: premier, dernier: maint, misDeCote: deCote };
+  rptAttenteEcrire(l);
+  return deCote;
+}
+// Entrée mise de côté : renvoyée seulement si le dernier essai date d'au moins RPT_INTROUV_MS
+function rptIntrouvableEnPause(x) {
+  var iv = x && x.introuv;
+  if (!iv || !iv.misDeCote) return false;
+  if (rptCommandeConnue(x.cmd)) return false; // la commande est revenue sur l'appareil (ou en file) : renvoi normal
+  var d = Number(iv.dernier) || 0;
+  return Date.now() - d < RPT_INTROUV_MS;
+}
+var RPT_RAISON_INTROUV = 'commande introuvable dans la base : report NON enregistré, gardé sur cet appareil — à vérifier par le bureau';
+function rptIntrouvables() { return rptAttente().filter(function(x) { return x.introuv && x.introuv.misDeCote; }); }
+// Signalement au bureau (pur) : liste des reports gardés faute de commande dans la base
+function rptIntrouvablesHtml(liste) {
+  var l = Array.isArray(liste) ? liste : [];
+  if (!l.length) return '';
+  var ids = []; l.forEach(function(x) { if (ids.indexOf(x.cmd) < 0) ids.push(x.cmd); });
+  return '<div class="rpt-introuvables" style="background:#FFF4E5;border:2px solid #DD6B20;border-radius:14px;padding:12px;margin-bottom:10px">'
+    + '<div style="font-size:14px;font-weight:900;color:#9C4221">⚠️ ' + l.length + ' report(s) non enregistré(s) : commande introuvable dans la base</div>'
+    + '<div style="font-size:12px;color:#9C4221;margin:4px 0">Gardés sur cet appareil (jamais effacés). Commande supprimée ou erreur de numéro : à vérifier.</div>'
+    + '<div style="font-size:13px;font-weight:800">' + ids.map(function(id) { return rptEsc(id); }).join(', ') + '</div></div>';
 }
 // Commande encore connue de cet appareil (liste chargée ou file hors ligne)
 function rptCommandeConnue(cmdId) {
@@ -11035,6 +11072,7 @@ function rptEnvoyer(_serie) {
         var x = l[i], r, txt = '', j = null;
         serie.tentes[cle(x)] = true;
         if (x.lie && rptStatutRefuse(x.cmd)) { rptStatutRefuseDiffere(x.cmd); continue; } // statut refusé : jamais envoyée (toute session)
+        if (rptIntrouvableEnPause(x)) continue; // retour 5 : mise de côté (commande introuvable) : au plus un essai par 24 h
         if (!rptSessionPeutEnvoyer(x)) continue; // point 7 (retour 3) : rôle ou livreur différent : DIFFÉRÉE, jamais supprimée
         if (x.lie) {
           if (rptStatutEnFile(x.cmd)) continue;                                      // statut pas encore accepté : gardée
@@ -11059,7 +11097,8 @@ function rptEnvoyer(_serie) {
         // v7.5.219 (revue d'angles morts, retour 3) : commande SUPPRIMÉE (inconnue de la base, plus sur cet appareil ni dans la file
         // hors ligne) : trace sans objet, retirée sans message ; commande créée hors ligne (encore en file) : gardée, renvoyée après
         // v7.5.219 (avis Codex sur a4c4d3c, point 4) : retirée seulement sur PREUVE FIABLE (rptIntrouvableProuve) ; sinon gardée
-        if (j.erreur === 'commande_introuvable' && !rptCommandeConnue(x.cmd) && rptIntrouvableNoter(x)) { rptAttenteEcrire(sansCelle()); delete RPT_ECHECS[cle(x)]; console.warn('[reports] commande supprimée (preuve fiable) : trace retirée', x.cmd); continue; }
+        // v7.5.219 (retour 5) : jamais supprimée ; mise de côté et signalée (rptIntrouvableNoter), sans message répété
+        if (j.erreur === 'commande_introuvable' && !rptCommandeConnue(x.cmd) && rptIntrouvableNoter(x)) { RPT_ECHECS[cle(x)] = RPT_RAISON_INTROUV; continue; }
         echec(x, rptRaisonEchec(j.erreur, 0));
         if (j.erreur === 'session_requise') { arret = true; break; } // les suivantes échoueraient pareil : renvoyées après la reconnexion
       }
@@ -11221,7 +11260,8 @@ function rptFichePage(c) {
   try { var att = {}; rptAttente().forEach(function(x) { if (c && x.cmd === c.id) att[x.e.id] = true; });
     return rptFicheHtml(c, rptTraces(c.id), rptJour(), Date.now(), { attente: att, echecs: rptEchecsDe(c.id), origine: rptOrigineTournees(c.id), colonneAbsente: RPT_COLONNE === false && Object.keys(att).length > 0 }); } catch (e) { return ''; }
 }
-function rptEchecsDe(cmdId) { var o = {}; Object.keys(RPT_ECHECS).forEach(function(k) { if (k.indexOf(cmdId + '|') === 0) o[k.slice(cmdId.length + 1)] = RPT_ECHECS[k]; }); return o; }
+function rptEchecsDe(cmdId) { var o = {}; Object.keys(RPT_ECHECS).forEach(function(k) { if (k.indexOf(cmdId + '|') === 0) o[k.slice(cmdId.length + 1)] = RPT_ECHECS[k]; });
+  rptIntrouvables().forEach(function(x) { if (x.cmd === cmdId) o[x.e.id] = RPT_RAISON_INTROUV; }); return o; } // retour 5 : signalement durable (survit au rechargement)
 function rptListeBadgePage(c) {
   try { if (!c || !c.id || (typeof role !== 'undefined' && role === 'livreur')) return ''; return rptListeBadge(c, rptTraces(c.id), rptJour(), Date.now(), rptOrigineTournees(c.id)); } catch (e) { return ''; }
 }
@@ -11230,7 +11270,7 @@ function renderDashReports() {
   if (!box) return;
   if (typeof role === 'undefined' || (role !== 'admin' && role !== 'collab')) { box.style.display = 'none'; box.innerHTML = ''; return; }
   var h = '';
-  try { h = rptAlertesHtml(rptAlertes(typeof commandes !== 'undefined' ? commandes : [], rptTraces, rptJour(), Date.now(), rptOrigineTournees), role); } catch (e) { console.warn('renderDashReports:', e && e.message); }
+  try { h = rptIntrouvablesHtml(rptIntrouvables()) + rptAlertesHtml(rptAlertes(typeof commandes !== 'undefined' ? commandes : [], rptTraces, rptJour(), Date.now(), rptOrigineTournees), role); } catch (e) { console.warn('renderDashReports:', e && e.message); }
   box.innerHTML = h;
   box.style.display = h ? 'block' : 'none';
 }
