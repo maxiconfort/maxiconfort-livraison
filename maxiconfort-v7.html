@@ -7635,6 +7635,8 @@ function dropPrevuLib(l) {
   if (l.source === 'a_regulariser') return null;
   return null;
 }
+// v7.5.220 : statut CLAIREMENT non livré (liste fermée) ; tout autre statut (absent, inattendu, livré, annulé, reporté, absent) = prudence
+function dropStatutNonLivre(st) { return /^(en[-_ ]attente|en[-_ ]cours|en[-_ ]route|pr[ée]par[ée]e?|urgent)$/i.test(String(st || '').trim()); }
 function dropPiecesAdminHtml(m, prevu, auto) {
   if (!m || !m.ok) return '';
   var _pr = (prevu || []).slice();
@@ -7644,7 +7646,7 @@ function dropPiecesAdminHtml(m, prevu, auto) {
       var _k = _pr.findIndex(function(l) { return l && l.libelle === p.libelle; });
       if (_k >= 0) { var _l = _pr.splice(_k, 1)[0]; if (!p.provenance) _lib = dropPrevuLib(_l); }
     }
-    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || '')) ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>'))) +
+    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || '')) ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : (!p.livraison && dropStatutNonLivre(m.statut) ? '<span style="color:var(--t2)">provenance : sera déclarée à la livraison</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>')))) +
       (p.source === 'tampon' ? ' · lot du stock tampon' : '') +
       // v7.5.217 (avis Codex sur d0dd8d2) : « payé » = dépense réellement enregistrée (achat_id, depense_id, depense_montant de la 049) ;
       // le TTC n'est qu'une information comptable ; sans dépense connue : rien d'inventé
