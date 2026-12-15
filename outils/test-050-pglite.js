@@ -90,6 +90,12 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('collaboratrice : ajout accepté', r.ok && (await reports('#R2')).length === 1);
   r = await ajouter('livreurB', '#R1', E('autre'));
   test('livreur sur la commande d\'un AUTRE livreur : refusé, rien ajouté', r.ok === false && r.erreur === 'interdit' && (await reports('#R1')).length === 2, r);
+  r = await ajouter('livreur', '#R1', E('lv-date', { type: 'date', de: '2026-12-12', vers: '2026-12-15', tournee: null }));
+  test('livreur, SA commande, changement de DATE (réservé au bureau, avis Codex sur 2710884, point 5) : refusé « interdit », rien ajouté', r.ok === false && r.erreur === 'interdit' && (await reports('#R1')).length === 2, r);
+  r = await ajouter('livreur', '#R1', E('lv-absent', { type: 'absent', vers: '2026-12-16' }));
+  test('livreur, SA commande : « absent » / « report » toujours acceptés', r.ok === true && r.ajoute === true && (await reports('#R1')).length === 3, r);
+  await q(P, "update public.commandes set reports = reports - 2 where id = '#R1'");
+  test('(maintenance du banc : entrée de contrôle retirée)', (await reports('#R1')).length === 2);
   r = await ajouter('aucune', '#R1', E('sans-session'));
   test('sans session de l\'appli : refusé', r.ok === false && r.erreur === 'session_requise', r);
   for (const [nom, e] of [['type inconnu', E('t1', { type: 'autre' })], ['date mal formée', E('t2', { vers: '14/12/2026' })], ['sans identifiant', E('', {})], ['identifiant trop long', E('x'.repeat(200))]]) {

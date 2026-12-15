@@ -12,8 +12,9 @@
 --      par: { role (posé PAR LA BASE d'après la session), nom }, quand (heure de l'appareil), tournee | null, recu (heure de la base) }.
 -- 2. public.ajouter_report(p_cmd, p_entree) : AJOUT SEUL, rejouable. Une entrée dont l'identifiant est déjà présent n'est jamais
 --    ajoutée une deuxième fois (réponse « ajoute: false ») : la file hors ligne de l'appli peut la renvoyer sans doublon. Sessions de
---    l'appli seulement (admin, collaboratrice, livreur — le livreur pour SES commandes) ; forme contrôlée ; 200 entrées au plus par
---    commande. La ligne est verrouillée le temps de l'ajout (deux appareils en même temps : les deux entrées sont gardées).
+--    l'appli seulement (admin, collaboratrice, livreur — le livreur pour SES commandes et SEULEMENT des entrées « report » /
+--    « absent » : un changement de date (type « date ») relève du bureau, refusé « interdit » pour un livreur) ; forme contrôlée ;
+--    report vers une date qui n'est pas après la date d'origine refusé « date_passee » ; 200 entrées au plus par commande. La ligne est verrouillée le temps de l'ajout (deux appareils en même temps : les deux entrées sont gardées).
 -- 3. Déclencheur commandes_reports_garde : une écriture ORDINAIRE d'une session de l'appli (enregistrement de la fiche, ancienne
 --    version en cache…) ne peut ni modifier ni vider la colonne (valeur précédente remise ; création = liste vide). Les programmes
 --    serveur et la maintenance (sans session de l'appli) ne sont pas concernés.
@@ -84,6 +85,10 @@ begin
   if v_type in ('report', 'absent') and v_de is not null and v_vers is not null and v_vers <= v_de then
     return json_build_object('ok', false, 'erreur', 'date_passee');
   end if;
+  -- Changement de date (type 'date') : réservé à l'administrateur et aux collaboratrices (avis Codex sur 2710884, point 5)
+  if v_type = 'date' and v_role not in ('admin', 'collab') then
+    return json_build_object('ok', false, 'erreur', 'interdit');
+  end if;
 
   select coalesce(c.reports, '[]'::jsonb), c.livreur into v_liste, v_livreur
     from public.commandes c where c.id = p_cmd for update;
@@ -123,6 +128,9 @@ begin
   end if;
   if not exists (select 1 from pg_trigger where tgname = 'commandes_reports_garde' and tgrelid = 'public.commandes'::regclass and not tgisinternal) then
     raise exception '050 : déclencheur commandes_reports_garde absent';
+  end if;
+  if position('v_type = ''date'' and v_role not in (''admin'', ''collab'')' in pg_get_functiondef('public.ajouter_report(text, jsonb)'::regprocedure)) = 0 then
+    raise exception '050 : public.ajouter_report ne réserve pas le changement de date au bureau (ancienne version en place ?)';
   end if;
   if has_function_privilege('authenticated', 'public.ajouter_report(text, jsonb)', 'execute') then
     raise exception '050 : public.ajouter_report ne doit pas être exécutable par authenticated';

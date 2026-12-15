@@ -45,7 +45,12 @@ function fausseBase() {
       }
       if (/\/rest\/v1\/commandes\?select=id,reports/.test(url)) {
         if (this.etat === 'absente') return rep(400, { code: '42703', message: 'column commandes.reports does not exist' });
-        return rep(200, Object.keys(this.reports).filter((k) => this.reports[k].length).map((k) => ({ id: k, reports: this.reports[k] })));
+        // comme PostgREST : au plus maxLignes lignes par réponse (limite du serveur), pages par limit / offset
+        const toutes = Object.keys(this.reports).filter((k) => this.reports[k].length).sort().map((k) => ({ id: k, reports: this.reports[k] }));
+        const lim = Math.min(+((url.match(/[?&]limit=(\d+)/) || [])[1] || 1e9), this.maxLignes || 1e9), off = +((url.match(/[?&]offset=(\d+)/) || [])[1] || 0);
+        this.pagesLues = (this.pagesLues || 0) + 1;
+        if (this.pannePage && off >= this.pannePage) return rep(503, { message: 'indisponible' });
+        return rep(200, toutes.slice(off, off + lim));
       }
       return rep(200, {});
     } };
@@ -75,7 +80,10 @@ function bacLivreur(base) {
   for (const f of ['function lvReporter(tid, idx, statut)', 'function lvFermerReport()', 'function lvValiderReport()', 'function lvAbsent(tid, idx)']) vm.runInContext(extraireFonction(f), r.bac);
   vm.runInContext('var lvReportCible = null;', r.bac);
   r.bac._setLvSt = [];
-  r.bac.setLvSt = (tid, idx, st) => { const t = r.bac.tournees.find((x) => x.id === tid); const s = t.stops[idx]; s.statut = st; const c = r.bac.commandes.find((x) => x.id === s.cmdId); if (c) c.statut = st; r.bac._setLvSt.push([tid, idx, st]); };
+  // setLvSt simulé : rend, comme la page, la promesse du résultat de sbSaveCommande (_resStatut ; refus définitif = _syncRefus posé)
+  r.bac._resStatut = { ok: true };
+  r.bac.setLvSt = (tid, idx, st) => { const t = r.bac.tournees.find((x) => x.id === tid); const s = t.stops[idx]; s.statut = st; const c = r.bac.commandes.find((x) => x.id === s.cmdId); if (c) c.statut = st; r.bac._setLvSt.push([tid, idx, st]);
+    const res = r.bac._resStatut; if (c && res && res.ok === false && res.definitif) c._syncRefus = { status: 400, message: 'refus' }; return c ? Promise.resolve(res) : undefined; };
   return r;
 }
 const CMD = (plus) => Object.assign({ id: '#9001', client: 'Client fictif', statut: 'en-route', date: '2026-12-12', instr: '', transporteur: 'RANOU', livreur: 'RANOU', updatedAt: '' }, plus || {});
@@ -119,16 +127,16 @@ const H = (iso) => Date.parse(iso);
       bac.tournees[0].stops[0].reportAu === '2026-12-14' && /Report demandé par le client au 2026-12-14/.test(bac.commandes[0].instr) && bac._setLvSt.length === 1 && bac._setLvSt[0][2] === 'reporté' && bac.commandes[0].date === '2026-12-12');
     test('enregistrée dans la base (fonction ajouter_report), plus rien en attente sur l\'appareil', (base.reports['#9001'] || []).length === 1 && bac.rptAttente().length === 0 && bac.RPT_COLONNE === true);
     // double validation (double clic, ou le livreur revalide la même chose) : aucune entrée en double
-    bac.lvReporter('T12', 0, 'reporté'); els['report-date'].value = '2026-12-14'; bac.lvValiderReport(); await bac.rptEnvoyer(); await attendre();
+    bac.lvReporter('T12', 0, 'reporté'); els['report-date'].value = '2026-12-14'; bac.lvValiderReport(); await attendre(); await bac.rptEnvoyer(); await attendre();
     test('même report validé deux fois : toujours UNE entrée (même identifiant, la base ne double rien)', base.reports['#9001'].length === 1 && bac.rptTraces('#9001').length === 1);
     // report SANS date
-    bac.lvReporter('T12', 1, 'reporté'); els['report-date'].value = ''; bac.lvValiderReport(); await bac.rptEnvoyer(); await attendre();
+    bac.lvReporter('T12', 1, 'reporté'); els['report-date'].value = ''; bac.lvValiderReport(); await attendre(); await bac.rptEnvoyer(); await attendre();
     const t2 = bac.rptTraces('#9002');
     test('report SANS date (facultative, comme avant) : entrée « report » avec nouvelle date = null (à fixer)', t2.length === 1 && t2[0].vers === null && t2[0].de === '2026-12-12', t2);
     test('sans date : instructions de la commande NON modifiées (comme avant)', bac.commandes[1].instr === '');
     // client absent
     bac.commandes.push(CMD({ id: '#9003' })); bac.tournees[0].stops.push(ARRET('#9003', { num: 3 }));
-    bac.lvAbsent('T12', 2); els['report-date'].value = ''; bac.lvValiderReport(); await bac.rptEnvoyer(); await attendre();
+    bac.lvAbsent('T12', 2); els['report-date'].value = ''; bac.lvValiderReport(); await attendre(); await bac.rptEnvoyer(); await attendre();
     const t3 = bac.rptTraces('#9003');
     test('client absent : entrée « absent » (à replanifier comme un report)', t3.length === 1 && t3[0].type === 'absent' && t3[0].vers === null, t3);
     // date invalide : rien
@@ -198,8 +206,8 @@ const H = (iso) => Date.parse(iso);
     test('ANCIENNE commande « reporté » SANS trace, date passée : signalée à fixer (relance), marquée sans trace', e.niveau === 'a_fixer_24h' && e.sansTrace === true, e);
     e = p.rptEtat(CMD({ statut: 'absent', date: '', updatedAt: '' }), undefined, AUJ, MAINT);
     test('commande « absent » sans date ni trace ni heure : « à fixer », sans erreur', e.niveau === 'a_fixer');
-    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-20' }), [], AUJ, MAINT);
-    test('« reporté » sans trace mais date future : rien à signaler', e.niveau === null);
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-20' }), [], AUJ, MAINT, '2026-12-12');
+    test('« reporté » sans trace, reporté le 12 (tournée), date de la commande au 20 : date fixée, rien à signaler', e.niveau === null && e.dateRetenue === '2026-12-20', e);
     e = p.rptEtat(CMD({ statut: 'en-attente' }), null, AUJ, MAINT);
     test('commande ordinaire sans trace : rien, sans erreur', e.niveau === null && e.nb === 0);
     test('état d\'une commande absente : null', p.rptEtat(null, [], AUJ, MAINT) === null);
@@ -290,8 +298,9 @@ const H = (iso) => Date.parse(iso);
     test('même entrée notée deux fois hors ligne : une seule ligne dans la file', bac.rptAttente().length <= 1);
     await bac.rptEnvoyer();
     base.refus = 'commande_introuvable'; bac.rptNoter('#9999', bac.rptCreer('date', '2026-12-01', '2026-12-02', { role: 'admin' }, '2026-12-01T00:00:00Z')); await bac.rptEnvoyer();
-    test('refus définitif de la base (commande inconnue) : retirée de la file, pas de boucle', bac.rptAttente().length === 0);
-    base.refus = null;
+    test('commande introuvable (peut-être pas encore synchronisée) : entrée GARDÉE pour renvoi (avis Codex sur 2710884, point 1)', bac.rptAttente().length === 1);
+    base.refus = null; await bac.rptEnvoyer();
+    test('commande enfin connue de la base : l\'entrée gardée part, file vidée', bac.rptAttente().length === 0 && (base.reports['#9999'] || []).length === 1);
     // lecture : traces des autres appareils
     base.reports['#9100'] = [{ id: 'z', type: 'report', de: '2026-12-12', vers: null, quand: '2026-12-12T18:00:00Z', par: { role: 'livreur', nom: 'RANOU' } }];
     await bac.rptCharger(true);
@@ -402,6 +411,91 @@ const H = (iso) => Date.parse(iso);
     test('version v7.5.219 (CACHE_VERSION et 1re ligne de l\'en-tête du service worker)', /const CACHE_VERSION = 'maxiconfort-v7-5-219';/.test(sw) && /^\/\/ v7\.5\.219 - [^\n]*report/im.test(sw));
     const doc = fs.readFileSync(path.join(racine, 'CLAUDE.md'), 'utf8');
     test('CLAUDE.md : section « Suivi des reports (v7.5.219 », migration 050 NON appliquée', /## Suivi des reports \(v7\.5\.219/.test(doc) && /050_suivi_reports\.sql/.test(doc) && /NON appliquée/i.test(doc));
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n10. AVIS CODEX SUR 2710884 (5 réserves) : file gardée, report anticipé, lecture paginée, statut refusé, date réservée au bureau');
+  {
+    // ── point 1 : seuls les VRAIS refus définitifs retirent une entrée de la file ──
+    const { bac: p } = nouveauBac();
+    test('point 1 : classement des réponses (rptClasserRefus) présent', typeof p.rptClasserRefus === 'function');
+    if (typeof p.rptClasserRefus === 'function') {
+      test('point 1 : définitifs = entree_invalide, interdit, trop_d_entrees, date_passee', ['entree_invalide', 'interdit', 'trop_d_entrees', 'date_passee'].every((x) => p.rptClasserRefus(x) === 'definitif'));
+      test('point 1 : à réessayer = session_requise, commande_introuvable, inconnu, vide', ['session_requise', 'commande_introuvable', 'autre_chose', '', undefined, null].every((x) => p.rptClasserRefus(x) === 'reessayer'));
+    }
+    const base = fausseBase(); base.etat = 'ok';
+    const { bac, mem } = nouveauBac({ role: 'livreur', livNom: 'RANOU', base });
+    bac.commandes = [CMD()];
+    base.refus = 'session_requise';
+    bac.rptNoter('#9001', bac.rptCreer('report', '2026-12-12', null, { role: 'livreur' }, '2026-12-12T18:00:00Z', 'T12')); await bac.rptEnvoyer(); await attendre();
+    test('point 1 : session expirée (session_requise, HTTP 200) : entrée GARDÉE sur le téléphone', bac.rptAttente().length === 1);
+    test('point 1 : échec SIGNALÉ (fiche : « non enregistrée », raison) et message à l\'écran', /session/i.test(JSON.stringify(bac.RPT_ECHECS || {})) && bac._toasts.some((t) => /report/i.test(t[0]) && /session|reconnect/i.test(t[0]))
+      && /non enregistr/i.test(bac.rptFichePage(bac.commandes[0])), bac._toasts);
+    base.refus = null; await bac.rptEnvoyer(); await attendre();
+    test('point 1 : reconnexion : l\'entrée part, file vidée, signalement retiré', bac.rptAttente().length === 0 && (base.reports['#9001'] || []).length === 1 && !Object.keys(bac.RPT_ECHECS || {}).length);
+    base.refus = 'interdit'; bac._toasts.length = 0;
+    bac.rptNoter('#9001', bac.rptCreer('report', '2026-12-13', null, { role: 'livreur' }, '2026-12-13T18:00:00Z', 'T13')); await bac.rptEnvoyer(); await attendre();
+    test('point 1 : refus DÉFINITIF (interdit) : entrée retirée ET signalée (message d\'erreur)', bac.rptAttente().length === 0 && bac._toasts.some((t) => t[1] === 'err' && /report/i.test(t[0])));
+    base.refus = null;
+    const b500 = fausseBase(); b500.etat = 'ok';
+    const B5 = nouveauBac({ role: 'admin', base: b500 });
+    B5.base.repondre = function(url) { this.appels++; return { ok: false, status: 500, text: async () => '{"message":"erreur"}', json: async () => ({}) }; };
+    B5.bac.rptNoter('#9001', B5.bac.rptCreer('date', '2026-12-12', '2026-12-14', { role: 'admin' }, '2026-12-12T18:00:00Z')); await B5.bac.rptEnvoyer(); await attendre();
+    test('point 1 : erreur du serveur (HTTP 500) : entrée gardée et signalée', B5.bac.rptAttente().length === 1 && Object.keys(B5.bac.RPT_ECHECS || {}).length === 1);
+
+    // ── point 2 : report anticipé (date d'origine FUTURE) sans trace ──
+    const AUJ = '2026-12-12', MAINT = H('2026-12-12T20:00:00Z');
+    let e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-20' }), [], AUJ, MAINT, '2026-12-20');
+    test('point 2 : prévue le 20 (futur), reportée depuis la tournée du 20, sans nouvelle date : « à fixer »', e.niveau === 'a_fixer' && !e.dateRetenue && e.origine === '2026-12-20', e);
+    e = p.rptEtat(CMD({ statut: 'absent', date: '2026-12-20' }), [], AUJ, MAINT);
+    test('point 2 : reportée, date future, origine inconnue (ni trace ni tournée) : « à fixer » par prudence', e.niveau === 'a_fixer' && !e.dateRetenue, e);
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-22' }), [{ id: 'd', type: 'date', de: '2026-12-20', vers: '2026-12-22', quand: '2026-12-12T19:00:00Z' }], AUJ, MAINT, '2026-12-20');
+    test('point 2 : sans trace de report mais date CONFIRMÉE par le bureau (trace « date » = date de la commande) : fixée', e.niveau === null && e.dateRetenue === '2026-12-22', e);
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-20' }), [{ id: 'r', type: 'report', de: '2026-12-20', vers: null, tournee: 'T20', quand: '2026-12-12T18:00:00Z' }], AUJ, MAINT);
+    test('point 2 : avec trace, report anticipé (origine 20 = date de la commande) : « à fixer »', e.niveau === 'a_fixer', e);
+    e = p.rptEtat(CMD({ statut: 'reporté', date: '2026-12-20' }), [{ id: 'r', type: 'report', de: null, vers: null, tournee: null, quand: '2026-12-12T18:00:00Z' }], AUJ, MAINT);
+    test('point 2 : trace sans date d\'origine et aucune date confirmée : « à fixer » (jamais tenue pour fixée)', e.niveau === 'a_fixer', e);
+    {
+      const { bac: b, els } = nouveauBac({ role: 'collab' });
+      b.commandes = [CMD({ id: '#F', statut: 'reporté', date: '2026-12-20', updatedAt: new Date().toISOString() })];
+      b.tournees = [TOURNEE('T20', '2026-12-20', [ARRET('#F', { statut: 'reporté' })])];
+      b.renderDashReports();
+      test('point 2 : tableau de bord : report anticipé (tournée future) signalé « sans date »', els['dash-reports'].style.display === 'block' && /sans date/.test(els['dash-reports'].innerHTML));
+      test('point 2 : date d\'origine lue dans les tournées (rptOrigineTournees)', typeof b.rptOrigineTournees === 'function' && b.rptOrigineTournees('#F') === '2026-12-20');
+    }
+
+    // ── point 3 : lecture paginée, remplacement seulement après lecture COMPLÈTE ──
+    const bp = fausseBase(); bp.etat = 'ok'; bp.maxLignes = 2;
+    for (let i = 1; i <= 5; i++) bp.reports['#P' + i] = [{ id: 'p' + i, type: 'report', de: '2026-12-12', vers: null, quand: '2026-12-12T18:00:00Z' }];
+    const P3 = nouveauBac({ role: 'admin', base: bp });
+    P3.bac.RPT_PAGE = 2;
+    await P3.bac.rptCharger(true); await attendre();
+    test('point 3 : au-delà de la limite de lignes du serveur, TOUTES les pages sont lues (5 commandes sur 3 pages)', [1, 2, 3, 4, 5].every((i) => P3.bac.rptTraces('#P' + i).length === 1) && bp.pagesLues >= 3, { pages: bp.pagesLues });
+    test('point 3 : pages demandées triées par identifiant (limit / offset stables)', P3.envois.filter((x) => /select=id,reports/.test(x.url)).every((x) => /order=id/.test(x.url) && /limit=\d+/.test(x.url) && /offset=\d+/.test(x.url)));
+    bp.reports['#P6'] = [{ id: 'p6', type: 'report', de: '2026-12-12', vers: null, quand: '2026-12-12T18:00:00Z' }]; bp.pannePage = 2;
+    await P3.bac.rptCharger(true); await attendre();
+    test('point 3 : panne au milieu de la lecture : ancienne mémoire GARDÉE entière (rien effacé, rien à moitié)', [1, 2, 3, 4, 5].every((i) => P3.bac.rptTraces('#P' + i).length === 1) && P3.bac.rptTraces('#P6').length === 0 && P3.bac.RPT_COLONNE === true);
+    bp.pannePage = 0; await P3.bac.rptCharger(true); await attendre();
+    test('point 3 : lecture suivante complète : la nouvelle trace arrive', P3.bac.rptTraces('#P6').length === 1);
+
+    // ── point 4 : trace du livreur liée au statut ACCEPTÉ ──
+    const b4 = fausseBase(); b4.etat = 'ok';
+    const L4 = bacLivreur(b4);
+    L4.bac.commandes = [CMD(), CMD({ id: '#9002' })]; L4.bac.tournees = [TOURNEE('T12', '2026-12-12', [ARRET('#9001'), ARRET('#9002', { num: 2 })])];
+    L4.bac._resStatut = { ok: false, definitif: true, status: 400 };
+    L4.bac.lvReporter('T12', 0, 'reporté'); L4.els['report-date'].value = ''; L4.bac.lvValiderReport(); await attendre(); await L4.bac.rptEnvoyer(); await attendre();
+    const al4 = L4.bac.rptAlertes(L4.bac.commandes, L4.bac.rptTraces, '2026-12-12', H('2026-12-12T20:00:00Z'));
+    test('point 4 : statut « reporté » REFUSÉ par la base : aucune trace, aucune alerte', L4.bac.rptTraces('#9001').length === 0 && L4.bac.rptAttente().length === 0 && !(b4.reports['#9001'] || []).length
+      && !al4.relance.length && !al4.aFixer.length, { traces: L4.bac.rptTraces('#9001'), al: al4.aFixer.length });
+    L4.bac._resStatut = { ok: false, definitif: false, reseau: true };
+    L4.bac.lvReporter('T12', 1, 'reporté'); L4.els['report-date'].value = ''; L4.bac.lvValiderReport(); await attendre(); await L4.bac.rptEnvoyer(); await attendre();
+    test('point 4 : statut gardé en attente (hors ligne, pas un refus) : la trace est notée', L4.bac.rptTraces('#9002').length === 1);
+    test('point 4 : setLvSt rend le résultat de l\'enregistrement du statut (promesse de sbSaveCommande)', /return _pLv;/.test(extraireFonction('function setLvSt(tid, idx, st, _annOk)')));
+
+    // ── point 5 (côté appli) : un livreur ne consigne jamais de changement de date ──
+    const L5 = nouveauBac({ role: 'livreur', livNom: 'RANOU' });
+    L5.bac.rptApresChangementDate('#9001', '2026-12-12', '2026-12-14');
+    test('point 5 : appli : aucun changement de date consigné depuis une session livreur', L5.bac.rptAttente().length === 0);
   }
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
