@@ -1,22 +1,22 @@
-// Banc de test RÉEL de la migration 046 courte (bénéfice GLS) sur une base PostgreSQL JETABLE, EN MÉMOIRE (@electric-sql/pglite
+// Banc de test RÉEL de la migration 047 courte (bénéfice GLS) sur une base PostgreSQL JETABLE, EN MÉMOIRE (@electric-sql/pglite
 // 0.2.17 : rien n'est écrit sur le disque, aucune connexion à la vraie base).
 // Partie A : 045 SEULE — chaque cas de fonctionnement normal relevé en relecture est joué ; le chiffre faux est montré (ou le
-// défaut dit « non reproduit ») ; les deux défauts de panne visés sont montrés. Partie B : 046 appliquée (deux fois), mêmes cas.
-// Usage : node outils/test-046-pglite.js   (SAUTER_PGLITE=1 : « SAUTÉ », ne vaut jamais preuve)
+// défaut dit « non reproduit ») ; les deux défauts de panne visés sont montrés. Partie B : 047 appliquée (deux fois), mêmes cas.
+// Usage : node outils/test-047-pglite.js   (SAUTER_PGLITE=1 : « SAUTÉ », ne vaut jamais preuve)
 // VALEURS FICTIVES uniquement (dépôt PUBLIC) : aucun client, aucun fournisseur, aucun prix ni taux réel.
 const fs = require('fs'), path = require('path');
 const racine = path.join(__dirname, '..');
 let PGlite;
 try { ({ PGlite } = require('@electric-sql/pglite')); } catch (e) {
-  if (process.env.SAUTER_PGLITE === '1') { console.log('BANC 046 SAUTÉ VOLONTAIREMENT (SAUTER_PGLITE=1) : la 046 n\'a PAS été testée.'); process.exit(0); }
-  console.error('ÉCHEC DU BANC 046 : dépendance @electric-sql/pglite absente — rien n\'a été testé.'); process.exit(2);
+  if (process.env.SAUTER_PGLITE === '1') { console.log('BANC 047 SAUTÉ VOLONTAIREMENT (SAUTER_PGLITE=1) : la 047 n\'a PAS été testée.'); process.exit(0); }
+  console.error('ÉCHEC DU BANC 047 : dépendance @electric-sql/pglite absente — rien n\'a été testé.'); process.exit(2);
 }
 const lireMigration = (n) => fs.readFileSync(path.join(racine, 'supabase', 'migrations', n), 'utf8');
 let ok = 0, ko = 0;
 const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (det !== undefined ? ' — ' + JSON.stringify(det) : '')); } };
 const src = fs.readFileSync(path.join(__dirname, 'test-041-integration-pglite.js'), 'utf8');
 const i0 = src.indexOf('// RELEVÉ de la vraie base'), i1 = src.indexOf('(async () => {');
-if (i0 < 0 || i1 < i0) { console.error('ÉCHEC DU BANC 046 : relevé du banc d\'intégration introuvable.'); process.exit(2); }
+if (i0 < 0 || i1 < i0) { console.error('ÉCHEC DU BANC 047 : relevé du banc d\'intégration introuvable.'); process.exit(2); }
 const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { RELEVE, SQL_ROLES, SQL_BASE };')();
 
 (async () => {
@@ -165,15 +165,15 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const B045 = await jour();
 
   // =========================================================================================================================
-  console.log('\nB. 046 APPLIQUÉE (deux fois)');
+  console.log('\nB. 047 APPLIQUÉE (deux fois)');
   let err = null;
-  await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
-  test('046 appliquée deux fois telle quelle (auto-contrôle passé)', err === null, err);
-  const lignes046 = lireMigration('046_gls_court.sql').split('\n').filter((l) => l.trim() && !/^\s*--/.test(l)).length;
+  await contexte(P); try { await db.exec(lireMigration('047_gls_court.sql')); await db.exec(lireMigration('047_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  test('047 appliquée deux fois telle quelle (auto-contrôle passé)', err === null, err);
+  const lignes047 = lireMigration('047_gls_court.sql').split('\n').filter((l) => l.trim() && !/^\s*--/.test(l)).length;
   // plafond relevé de 200 à 240 (avis Codex sur 65bcab4 : triple panne refusée, jours de livraison signalés, marque « secours »),
   // puis à 260 (avis Codex sur da9317e : cycle incertain durable, retrait sans livraison inscrite tracé), puis à 270 (avis Codex
   // sur eeb4e92 : déclencheur posant la marque « secours » à la création, gardé après le retour arrière)
-  test('046 courte : ' + lignes046 + ' lignes de SQL hors commentaires (< 270)', lignes046 < 270);
+  test('047 courte : ' + lignes047 + ' lignes de SQL hors commentaires (< 270)', lignes047 < 270);
   B = await jour();
   const memes = ['benefice', 'charges_ht', 'livraisons', 'commandes_comptees', 'commandes_incompletes', 'ventes_ht_comptees', 'couts_ht_comptes'].every((k) => JSON.stringify(B[k]) === JSON.stringify(B045[k]));
   test('bénéfice du jour : mêmes montants que la 045 (rien recalculé), alertes ouvertes : #N9 (livrée à la main) et #N2 (livrée puis retour), repérées à l’application', memes && B.gls_alertes_ouvertes === 2 && (await alerteOuverte('#N9')) && (await alerteOuverte('#N2')) && B.benefice_partiel === true, { b: B.benefice, n: B.gls_alertes_ouvertes });
@@ -211,7 +211,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await cmd('#C1', [{ produitId: 'cof', qte: 1 }], 120); await livreGls('#C1');
   test('livraison d\'un coffre : 2 colis comptés (100 × 0,95 − 30 − 24 = 41)', (await ev('#C1'))[0].colis === 2 && Number((await ev('#C1'))[0].benefice) === 41, await ev('#C1'));
 
-  console.log('\nB bis. 046 — PANNES : jamais d\'alerte fermée ni de chiffre faux présenté comme sûr');
+  console.log('\nB bis. 047 — PANNES : jamais d\'alerte fermée ni de chiffre faux présenté comme sûr');
   // P1 rejoué : retrait perdu
   await cmd('#P4', [{ produitId: 'pb', qte: 1 }], 120); await livreGls('#P4');
   await panne('#P4', 'retour'); await maj('#P4', "gls_livraison_etat = 'retour'"); await finPanne('#P4');
@@ -354,7 +354,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   B = await jour();
   test('alertes vues par l\'administrateur : gls_alertes_ouvertes = 0', B.gls_alertes_ouvertes === 0, B.gls_alertes_ouvertes);
 
-  console.log('\nB ter. 046 — avis Codex sur 65bcab4 (triple panne, jour de livraison, valeurs de régularisation)');
+  console.log('\nB ter. 047 — avis Codex sur 65bcab4 (triple panne, jour de livraison, valeurs de régularisation)');
   // 1. TRIPLE PANNE : événement (et secours), alerte ET journal refusés → la mise à jour doit échouer, jamais de « livré » silencieux
   await contexte(P); await db.exec(`create function public.test_panne_tout() returns trigger language plpgsql as $$ begin
     if coalesce(new.cmd_id, '') in ('#T1', '#T2', '#T3') then raise exception 'base en panne'; end if; return new; end $$;
@@ -457,7 +457,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const marques = (await q(P, "select string_agg(distinct cmd_id, ',' order by cmd_id) as l from public.gls_benefice_evenements where secours"))[0].l;
   test('seules les livraisons de secours et les reprises sont marquées « secours »', marques === '#P5,#P6,#P7,#T5,#T8,#TEST-T7', marques);   // #P6 #P7 #T8 : reprises ; #P5 #T5 #TEST-T7 : secours (#P9 : relivraison refusée puis refaite, avis Codex sur 2824a9e)
 
-  console.log('\nB quater. 046 — avis Codex sur da9317e : une relivraison de secours ne masque pas une livraison et un retour perdus');
+  console.log('\nB quater. 047 — avis Codex sur da9317e : une relivraison de secours ne masque pas une livraison et un retour perdus');
   // jour J1 : livraison perdue (événement en panne ; alerte et journal écrits) ; J2 : retour (aucune livraison inscrite) ;
   // J3 : relivraison dont le calcul, l'alerte ET le journal échouent, secours écrit (acceptée) ; « Reprendre » refuse ;
   // « Régulariser » ; alerte vue. J1 et J2 ne doivent jamais redevenir « sûrs ».
@@ -501,7 +501,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     J12.benefice_partiel === false && J12.gls_cycles_incertains === 0 && (await nb("public.drop_journal where action = 'gls_suivi_retrait_incertain' and cmd_id = '#T12'")) === 0,
     { p: J12.benefice_partiel, n: J12.gls_cycles_incertains });
 
-  console.log('\nB quinquies. 046 — avis Codex sur 2824a9e : une alerte SEULE n\'est pas durable (vue, elle ne dit plus rien)');
+  console.log('\nB quinquies. 047 — avis Codex sur 2824a9e : une alerte SEULE n\'est pas durable (vue, elle ne dit plus rien)');
   // J1 : écriture de la livraison (et du secours) en échec, journal en échec, alerte écrite ; J2 : retour sans livraison inscrite,
   // trace en échec ; alerte vue. Exigé : une trace DURABLE (journal ou secours) de ce cycle, sinon la mise à jour est REFUSÉE.
   await contexte(P); await db.exec(`create function public.test_panne_j14() returns trigger language plpgsql as $$ begin
@@ -532,7 +532,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('… refaite ensuite : trace « retrait incertain » écrite', (await nb("public.drop_journal where cmd_id = '#T13' and action = 'gls_suivi_retrait_incertain'")) === 1);
   await voir('#T13');
 
-  console.log('\nB sexies. 046 — avis Codex sur 2469ff8 : chaque panne a sa propre preuve d\'alerte ; reprise sans date fiable');
+  console.log('\nB sexies. 047 — avis Codex sur 2469ff8 : chaque panne a sa propre preuve d\'alerte ; reprise sans date fiable');
   // 1. panne 1 journalisée, son ALERTE en échec ; panne 2 plus tard qui rouvre l'alerte (date postérieure) ; alerte vue :
   //    le jour de la panne 1 reste PARTIEL (l'alerte redatée ne prouve pas qu'elle signalait la panne 1)
   await contexte(P); await db.exec(`create function public.test_panne_a15() returns trigger language plpgsql as $$ begin
@@ -562,7 +562,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T16')).length === 0 && (await alerteOuverte('#T16')), { rp, e: await ev('#T16') });
   await voir('#T16');
 
-  console.log('\nB septies. 046 — avis Codex sur 6853f01 : le RETOUR repris est daté au jour réel tracé, sinon reprise refusée');
+  console.log('\nB septies. 047 — avis Codex sur 6853f01 : le RETOUR repris est daté au jour réel tracé, sinon reprise refusée');
   // J1 livraison perdue (journalisée), J2 retour (trace « retrait incertain » datée), J3 « Reprendre » ; alerte vue ensuite
   await cmd('#T17', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T17'); await livreGls('#T17'); await finPanne('#T17');
   await dater('#T17', 'gls_suivi_erreur', '2010-01-01 12:00 Europe/Paris');
@@ -577,7 +577,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     rp.ok === true && rp.retour === true && e17 === 'livre:2010-01-01,retour:2010-01-02', { rp, e17 });
   test('… alerte vue : J1, J2 et J3 jamais affichés complets', K.every((B) => B.gls_alertes_ouvertes === 0 && B.benefice_partiel === true),
     K.map((B) => B.benefice_partiel));
-  // retour SANS trace datée (écrit avant la 046 ou sans trace) : jour réel du retour inconnu → reprise REFUSÉE
+  // retour SANS trace datée (écrit avant la 047 ou sans trace) : jour réel du retour inconnu → reprise REFUSÉE
   await cmd('#T18', [{ produitId: 'pa', qte: 1 }], 120); await panne('#T18'); await livreGls('#T18'); await finPanne('#T18');
   await contexte(P); await db.exec('alter table public.commandes disable trigger commandes_gls_045'); await db.exec('reset role');
   await maj('#T18', "gls_livraison_etat = 'retour', statut = 'en-route'");
@@ -587,7 +587,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T18')).length === 0 && (await alerteOuverte('#T18')), { rp, e: await ev('#T18') });
   await voir('#T18');
 
-  console.log('\nB octies. 046 — avis Codex sur c234086 : la reprise est datée par l\'erreur de la LIVRAISON, pas par la première erreur');
+  console.log('\nB octies. 047 — avis Codex sur c234086 : la reprise est datée par l\'erreur de la LIVRAISON, pas par la première erreur');
   const daterDernier = async (id, action, d) => { await contexte(P); await db.exec('alter table public.drop_journal disable trigger drop_journal_fige'); await db.exec('reset role');
     await q(P, 'update public.drop_journal set cree_at = $3::timestamptz where id = (select max(id) from public.drop_journal where cmd_id = $1 and action = $2)', [id, action, d]);
     await contexte(P); await db.exec('alter table public.drop_journal enable trigger drop_journal_fige'); await db.exec('reset role'); };
@@ -625,7 +625,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     rp.ok === false && rp.erreur === 'date_inconnue' && (await ev('#T21')).length === 0 && (await alerteOuverte('#T21')), { rp, e: await ev('#T21') });
   await voir('#T20'); await voir('#T21');
 
-  console.log('\nB nonies. 046 — avis Codex sur 509a01f : retrait en échec non corrigé ; marque de régularisation par ÉVÉNEMENT');
+  console.log('\nB nonies. 047 — avis Codex sur 509a01f : retrait en échec non corrigé ; marque de régularisation par ÉVÉNEMENT');
   // 1. livraison inscrite, RETOUR en échec (journal + alerte), alerte VUE avant toute correction : le bénéfice ne redevient jamais complet
   await cmd('#T25', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#T25');
   await panne('#T25', 'retour'); errT = null; try { await maj('#T25', "gls_livraison_etat = 'retour'"); } catch (e) { errT = e.message; } await finPanne('#T25');
@@ -659,7 +659,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('secours régularisé, retour, relivraison NORMALE le même jour : secours et son retrait marqués, nouvelle livraison NON marquée',
     l24.join(',') === 'livre:true,retour:true,livre:false' && J24.gls_valeurs_regularisation === 1 && J24.benefice_partiel === true, { l24, n: J24.gls_valeurs_regularisation });
 
-  console.log('\nB nonies bis. 046 — avis Codex sur 6e01320 : livraison perdue (livraison ET secours en échec, alerte et journal écrits), alerte VUE');
+  console.log('\nB nonies bis. 047 — avis Codex sur 6e01320 : livraison perdue (livraison ET secours en échec, alerte et journal écrits), alerte VUE');
   // la livraison et son secours ne s'écrivent pas ; l'alerte et le journal oui : mise à jour acceptée. Une fois l'alerte vue, le jour
   // ne doit JAMAIS redevenir complet tant qu'aucune livraison n'est inscrite après la panne (critère sur l'état réel, pas l'alerte)
   const livraisonPerdue = async (id, d) => { await cmd(id, [{ produitId: 'pa', qte: 1 }], 120); await panne(id);
@@ -779,7 +779,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('témoin sans panne : jour complet, aucun cycle incertain', J31.benefice_partiel === false && J31.gls_cycles_incertains === 0 && (J31.gls || []).some((x) => x.cmd_id === '#T31' && x.benefice !== null && x.cycle_incertain !== true),
     { p: J31.benefice_partiel, n: J31.gls_cycles_incertains, l: (J31.gls || []).filter((x) => x.cmd_id === '#T31') });
 
-  console.log('\nB decies. 046 — avis Codex sur 8b16235 : « Reprendre » seulement sur UN cycle établi ; « livrées » avant le 01/12 signalées');
+  console.log('\nB decies. 047 — avis Codex sur 8b16235 : « Reprendre » seulement sur UN cycle établi ; « livrées » avant le 01/12 signalées');
   // 1. DEUX cycles perdus (livraison J1, retour J2, relivraison J3, retour J4 ; tout en panne) : la reprise inscrirait une seule
   //    livraison (J1) et un seul retour (J4), mauvaises dates → REFUSÉE (cycle_a_verifier), rien inscrit, alerte gardée
   const cyclePerdu = async (id, j1, j2) => { await livreGls(id); await daterDernier(id, 'gls_suivi_erreur', j1);
@@ -815,7 +815,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await cmd('#R3', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#R3'); await maj('#R3', "gls_livraison_etat = 'retour', statut = 'en-route'"); await maj('#R3', "statut = 'livré'");
   await q(P, "delete from public.drop_alertes where cle = 'gls_suivi:#R3'");
   await q(P, "update public.commandes set updated_at = '2026-12-02' where id = '#R3'");
-  err = null; await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  err = null; await contexte(P); try { await db.exec(lireMigration('047_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
   test('application : « livrée » à la main après un retour (état GLS « retour ») repérée, aucun événement inventé',
     err === null && (await alerteOuverte('#R3')) && (await ev('#R3')).map((x) => x.nature).join(',') === 'livre,retour', err);
   await voir('#R3');
@@ -826,10 +826,10 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('application : « livrée » sans suivi, dernière modification AVANT le 01/12 → signalée aussi (date incertaine), aucun événement inventé',
     err === null && (await alerteOuverte('#R2')) && /avant le 01\/12/.test(msgR2) && (await ev('#R2')).length === 0, { err, msgR2 });
   await voir('#R1'); await voir('#R2');
-  await contexte(P); await db.exec(lireMigration('046_gls_court.sql')); await db.exec('reset role');
+  await contexte(P); await db.exec(lireMigration('047_gls_court.sql')); await db.exec('reset role');
   test('réapplication : une alerte déjà vue n\'est pas rouverte', !(await alerteOuverte('#R1')));
 
-  console.log('\nB undecies. 046 — avis Codex sur 82ea965 : coût figé vide relu au prix actuel marqué ; commandes « #TEST… » dites sur leur ligne');
+  console.log('\nB undecies. 047 — avis Codex sur 82ea965 : coût figé vide relu au prix actuel marqué ; commandes « #TEST… » dites sur leur ligne');
   const jourDe = (d) => rpc('admin', 'public.liv_benefice_jour($1)', [d]);
   const ligneDe = (B, id, nature) => (B.gls || []).find((x) => x.cmd_id === id && (!nature || x.gls === nature)) || {};
   const relu = async (id) => (await nb("public.gls_benefice_evenements where cmd_id = $1 and nature = 'livre' and cout_relu", [id]).catch((e) => e.message));
@@ -864,7 +864,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('coût figé vide complété par « Régulariser » au prix actuel (100 × 0,95 − 5 − 12 = 78) : jour PARTIEL, ligne marquée « coût relu », marque durable',
     Number((await ev('#N13'))[0].benefice) === 78 && J.benefice_partiel === true && J.gls_couts_relus === 1 && ligneDe(J, '#N13').cout_relu === true && (await relu('#N13')) === 1,
     { p: J.benefice_partiel, l: ligneDe(J, '#N13'), m: await relu('#N13') });
-  test('livraison inscrite sous la 045 (N1) puis complétée au prix actuel sous la 046 : ligne marquée « coût relu » aussi',
+  test('livraison inscrite sous la 045 (N1) puis complétée au prix actuel sous la 047 : ligne marquée « coût relu » aussi',
     ligneDe(await jour(), '#N1').cout_relu === true && (await relu('#N1')) === 1, ligneDe(await jour(), '#N1'));
   // (avis Codex sur 000d05d) UN jour avec les DEUX types : un secours régularisé (#N14) et un coût relu dès la livraison (#N15) ;
   // chacun porte SA mention (et seulement la sienne), compteurs séparés, jour PARTIEL
@@ -902,13 +902,13 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   B = await jourDe('2005-01-01');
   test('« #TEST… » du jour déjà marqué (#TEST-T7) : sa ligne porte la mention', ligneDe(B, '#TEST-T7').valeurs_regularisation === true, ligneDe(B, '#TEST-T7'));
 
-  console.log('\nC. RETOUR ARRIÈRE : fichier supabase/retours/046_gls_court_retour.sql exécuté TEL QUEL, puis réapplication');
+  console.log('\nC. RETOUR ARRIÈRE : fichier supabase/retours/047_gls_court_retour.sql exécuté TEL QUEL, puis réapplication');
   const lf = (t) => t.split('\r').join('');
   const m45 = lf(lireMigration('045_encaissements_gls.sql'));
-  const retour = lf(fs.readFileSync(path.join(racine, 'supabase', 'retours', '046_gls_court_retour.sql'), 'utf8'));
+  const retour = lf(fs.readFileSync(path.join(racine, 'supabase', 'retours', '047_gls_court_retour.sql'), 'utf8'));
   const blocs = retour.split(/\n(?=create or replace function )/).slice(1).map((t) => t.split('\ncommit;')[0].trim());
   test('retour arrière : ses 4 fonctions sont la copie exacte de la 045', blocs.length === 4 && blocs.every((t) => m45.includes(t)), blocs.length);
-  // (avis Codex sur eeb4e92) livraison de SECOURS créée sous la 046, AVANT le retour arrière
+  // (avis Codex sur eeb4e92) livraison de SECOURS créée sous la 047, AVANT le retour arrière
   const secoursDe = async (id) => { await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'' + id + '\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
     await livreGls(id); await contexte(P); await db.exec(srcIns); await db.exec('reset role'); };
   await cmd('#T22', [{ produitId: 'pa', qte: 1 }], 120); await secoursDe('#T22');
@@ -916,8 +916,8 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   B = await jour();
   rp = await rpc('admin', 'public.liv_gls_reprendre($1)', ['#P4']);
   test('retour arrière joué : bénéfice, reprise et suivi GLS de la 045 rétablis', err === null && B.ok && B.gls_alertes_ouvertes === undefined && rp.deja === true
-    && (await nb("pg_proc where proname = 'l045_gls_suivi' and position('046' in prosrc) > 0")) === 0, { err, rp });
-  // livraison de secours écrite par la 045 (avant la 046) : marquée « secours » à l'application
+    && (await nb("pg_proc where proname = 'l045_gls_suivi' and position('047' in prosrc) > 0")) === 0, { err, rp });
+  // livraison de secours écrite par la 045 (avant la 047) : marquée « secours » à l'application
   await cmd('#T6', [{ produitId: 'pa', qte: 1 }], 120);
   await contexte(P); await db.exec(srcIns.replace(/\nbegin\r?\n/, '\nbegin\n  if p_cmd = \'#T6\' then perform interne.test_casse(); end if;\n')); await db.exec('reset role');
   await livreGls('#T6');
@@ -934,18 +934,18 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await contexte(P); await db.exec('drop trigger test_journal_perdu on public.drop_journal'); await db.exec('reset role');
   const reg2223 = (await ev('#T22'))[0].benefice !== null && (await ev('#T23'))[0].benefice !== null
     && (await nb("public.drop_journal where cmd_id = '#T23' and action = 'gls_benefice_complete'")) === 0;
-  err = null; await contexte(P); try { await db.exec(lireMigration('046_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
-  test('046 réappliquée après le retour arrière', err === null && (await jour()).gls_alertes_ouvertes !== undefined, err);
-  test('livraison de secours écrite AVANT la 046 : marquée « secours » à l\'application', (await nb("public.gls_benefice_evenements where secours and cmd_id = '#T6'").catch((e) => e.message)) === 1);
+  err = null; await contexte(P); try { await db.exec(lireMigration('047_gls_court.sql')); } catch (e) { err = e.message; } finally { await db.exec('reset role'); }
+  test('047 réappliquée après le retour arrière', err === null && (await jour()).gls_alertes_ouvertes !== undefined, err);
+  test('livraison de secours écrite AVANT la 047 : marquée « secours » à l\'application', (await nb("public.gls_benefice_evenements where secours and cmd_id = '#T6'").catch((e) => e.message)) === 1);
   for (const [id, d] of [['#T22', '2012-01-01'], ['#T23', '2012-01-02']]) {
     for (const id2 of ['#T22', '#T23', '#T6']) await voir(id2);
     const Bx = await rpc('admin', 'public.liv_benefice_jour($1)', [d]);
     const lx = (Bx.gls || []).find((x) => x.cmd_id === id) || {};
-    test('secours ' + (id === '#T22' ? 'créé sous la 046' : 'créé sous la 045, journal de régularisation introuvable') + ', retour à la 045, régularisé sous la 045, 046 réappliquée : toujours « secours », jour PARTIEL, jamais complet',
+    test('secours ' + (id === '#T22' ? 'créé sous la 047' : 'créé sous la 045, journal de régularisation introuvable') + ', retour à la 045, régularisé sous la 045, 047 réappliquée : toujours « secours », jour PARTIEL, jamais complet',
       reg2223 && (await nb("public.gls_benefice_evenements where secours and cmd_id = $1", [id])) === 1 && Bx.benefice_partiel === true && lx.valeurs_regularisation === true,
       { reg2223, p: Bx.benefice_partiel, lx });
   }
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
-})().catch((e) => { console.error('ÉCHEC DU BANC 046 :', e && e.stack || e); process.exit(1); });
+})().catch((e) => { console.error('ÉCHEC DU BANC 047 :', e && e.stack || e); process.exit(1); });

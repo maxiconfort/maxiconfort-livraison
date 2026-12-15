@@ -290,7 +290,7 @@ const rpcVers = (env) => (String(env.url).match(/\/rpc\/([a-z_]+)/) || [])[1];
   test('fournisseur par défaut : UNE seule demande à la base (une transaction), plus de double écriture', bac._envois.length === 1 && rpcVers(bac._envois[0]) === 'liv_fournisseur_par_defaut'
     && bac._envois[0].body.p_prix_id === 5, bac._envois.map((e) => e.url));
 
-  console.log('\n11. Migration 046 (revue Codex sur e0ba846) : marqueurs de régularisation et cycle incertain AFFICHÉS dans le détail GLS');
+  console.log('\n11. Migration 047 (revue Codex sur e0ba846) : marqueurs de régularisation et cycle incertain AFFICHÉS dans le détail GLS');
   const G = (champs) => Object.assign({ cmd_id: '#G9', gls: 'livre', vente_ht: 100, cout_ht: 55, cout_inconnu: 0, benefice: 28, etat: 'complet' }, champs || {});
   const Bj = (gls, champs) => Object.assign({ ok: true, benefice: 28, commandes_comptees: 1, commandes: [], gls, province_non_calculee: [] }, champs || {});
   const MENTIONS = /régularisation|secours|reprise|incertain|PARTIEL/i;

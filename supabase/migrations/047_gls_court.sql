@@ -1,4 +1,4 @@
--- 046 (07/12/2026) : BÉNÉFICE GLS, CORRECTIF COURT. La 045 est appliquée et n'est pas modifiée : trois de ses fonctions sont
+-- 047 (07/12/2026) : BÉNÉFICE GLS, CORRECTIF COURT. La 045 est appliquée et n'est pas modifiée : trois de ses fonctions sont
 -- remplacées, ainsi que la fonction du déclencheur GLS (même nom, même signature), et liv_benefice_jour est enveloppée.
 --
 -- 0. COLIS DES LITS COFFRES : 2 colis seuls, 3 avec matelas (la 045 en comptait 1 et 2 : bénéfice trop haut d'un colis). Les
@@ -63,14 +63,14 @@
 --       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Une panne que seule
 --       l'alerte pourrait signaler (journal et secours en panne) est refusée (b) : jamais de cycle sans trace durable.
 --
--- RETOUR ARRIÈRE : exécuter tel quel supabase/retours/046_gls_court_retour.sql (complet ; aucune donnée supprimée).
+-- RETOUR ARRIÈRE : exécuter tel quel supabase/retours/047_gls_court_retour.sql (complet ; aucune donnée supprimée).
 
 begin;
 
 do $$ begin
   if to_regprocedure('interne.l045_cout_piece(bigint)') is null or to_regprocedure('public.liv_gls_reprendre(text)') is null
      or (to_regprocedure('public.liv_benefice_jour(text)') is null and to_regprocedure('interne.l045_benefice_jour(text)') is null) then
-    raise exception 'Contrôle 046 : migration 045 absente — l''appliquer d''abord. Migration annulée.'; end if; end $$;
+    raise exception 'Contrôle 047 : migration 045 absente — l''appliquer d''abord. Migration annulée.'; end if; end $$;
 
 -- 0. NOMBRE DE COLIS : la règle 045 (1 par article, 2 par ensemble) ; un lit coffre (fiche de catégorie « Lit coffre », seule
 --    ou composant d'un ensemble) compte UN colis de plus : coffre seul = 2, coffre + matelas = 3.
@@ -114,33 +114,33 @@ begin
       if f.montant_paye_ht is distinct from f.cout_ht then cout := f.montant_paye_ht; source := 'achat_corrige'; return; end if;
     end if;
     if f.cout_ht is not null or f.source is distinct from 'inconnu' then cout := f.cout_ht; source := f.source; return; end if;
-    -- 046 : coût figé VIDE de source « inconnu » seulement : relu ci-dessous à sa source actuelle
+    -- 047 : coût figé VIDE de source « inconnu » seulement : relu ci-dessous à sa source actuelle
   end if;
   select * into v from interne.l041_cout_piece(p_piece); cout := v.cout; source := v.source;
 end $$;
 revoke all on function interne.l045_cout_piece(bigint) from public, anon, authenticated;
 
 -- 2 e. livraison notée en SECOURS ou inscrite par « Reprendre » (valeurs du jour de la reprise, pas de la livraison) : marquage
---      durable ; celles écrites avant la 046 sont repérées (vente vide, complément ou reprise retrouvés au journal)
+--      durable ; celles écrites avant la 047 sont repérées (vente vide, complément ou reprise retrouvés au journal)
 alter table public.gls_benefice_evenements add column if not exists secours boolean not null default false, add column if not exists cout_relu boolean not null default false;
 update public.gls_benefice_evenements e set secours = true
  where e.nature = 'livre' and not e.secours
    and (e.vente_ttc is null or exists (select 1 from public.drop_journal j where j.details ->> 'evenement' = e.id::text
           and (j.action = 'gls_suivi_repris' or (j.action = 'gls_benefice_complete' and j.details -> 'avant' ->> 'vente_ttc' is null))));
 -- (avis Codex sur eeb4e92) marque posée À LA CRÉATION par la base elle-même : toute livraison inscrite SANS vente (secours, 045 ou
--- 046) est marquée « secours ». Ce déclencheur RESTE après le retour arrière : un secours créé sous la 045 puis régularisé avant
+-- 047) est marquée « secours ». Ce déclencheur RESTE après le retour arrière : un secours créé sous la 045 puis régularisé avant
 -- la réapplication garde sa marque, même si le journal de la régularisation est introuvable. Une vente inconnue au calcul est
 -- marquée aussi (incertaine : jour PARTIEL, jamais un faux « complet »).
 -- (avis Codex sur 82ea965, 1) même déclencheur, à l'écriture ET à la régularisation : une pièce au coût figé VIDE (041, source
 -- « inconnu ») comptée au prix ACTUEL (1.) n'a pas le coût connu à la livraison → marque DURABLE cout_relu (jamais levée) : ses
 -- jours restent PARTIELS et la ligne porte cout_relu (pas valeurs_regularisation : ni secours ni reprise), même après relecture
-create or replace function interne.l046_secours_marque() returns trigger language plpgsql as $$
+create or replace function interne.l047_secours_marque() returns trigger language plpgsql as $$
 begin if tg_op = 'INSERT' and new.nature = 'livre' and new.vente_ttc is null then new.secours := true; end if;
   new.cout_relu := new.cout_relu or exists (select 1 from jsonb_array_elements(coalesce(new.couts_pieces, '[]')) x join public.commande_pieces q on q.id = (x ->> 'piece_id')::bigint
     join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle where x ->> 'cout' is not null and pc.cout_ht is null and pc.source = 'inconnu'); return new; end $$;
-revoke all on function interne.l046_secours_marque() from public, anon, authenticated;
+revoke all on function interne.l047_secours_marque() from public, anon, authenticated;
 drop trigger if exists gls_secours_marque on public.gls_benefice_evenements;
-create trigger gls_secours_marque before insert or update on public.gls_benefice_evenements for each row execute function interne.l046_secours_marque();
+create trigger gls_secours_marque before insert or update on public.gls_benefice_evenements for each row execute function interne.l047_secours_marque();
 
 -- 2 a. REPRISE : n'écrit que ce que la 045 savait écrire, et ne ferme l'alerte que sur une certitude ; la livraison inscrite est
 --      marquée « secours » (valeurs actuelles) : ses jours restent PARTIELS même une fois l'alerte vue
@@ -206,7 +206,7 @@ declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
   v_du boolean := (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)) or coalesce(new.statut, '') in ('annulé', 'annule');
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
-  -- 046 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
+  -- 047 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
   if coalesce(new.statut, '') = 'livré' and coalesce(old.statut, '') <> 'livré' and coalesce(new.gls_livraison_etat, '') <> 'livre' then
     begin
       if (select nature from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1) is distinct from 'livre' then  -- dernier événement : après un retour, signalé aussi
@@ -220,7 +220,7 @@ begin
       begin
         perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', 'livrée à la main : ' || v_err, 'alerte', false, 'transition', 'livre_main'));
       exception when others then   -- ni alerte ni journal : jamais de « livré » silencieux, la mise à jour est refusée
-        raise exception '046 : « livrée à la main » de % impossible à signaler (%) — mise à jour refusée, à refaire', new.id, v_err;
+        raise exception '047 : « livrée à la main » de % impossible à signaler (%) — mise à jour refusée, à refaire', new.id, v_err;
       end;
     end;
   end if;
@@ -243,7 +243,7 @@ begin
       if v_der.nature = 'livre' then
         insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
         values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
-      -- 046 (avis Codex sur da9317e) : retrait sans livraison inscrite APRÈS une panne du suivi : la livraison a pu être perdue ; le
+      -- 047 (avis Codex sur da9317e) : retrait sans livraison inscrite APRÈS une panne du suivi : la livraison a pu être perdue ; le
       -- jour du retrait est tracé (cycle incertain). Trace impossible : mise à jour REFUSÉE plus bas (avis Codex sur 2824a9e).
       elsif exists (select 1 from public.drop_journal where action = 'gls_suivi_erreur' and cmd_id = new.id)
             or exists (select 1 from public.drop_alertes where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id) then
@@ -255,14 +255,14 @@ begin
     end if;
   exception when others then
     v_err := left(sqlerrm, 200);
-    begin   -- 046 : l'ALERTE d'abord, dans son propre bloc (le journal peut être en panne), rouverte même au message identique
+    begin   -- 047 : l'ALERTE d'abord, dans son propre bloc (le journal peut être en panne), rouverte même au message identique
       perform interne.l041_alerte('a_regulariser', 'gls_suivi:' || new.id, new.id, null, null,
         'À régulariser : suivi GLS de ' || new.id || ' non calculé (' || v_err || ') — livraison enregistrée ; bouton « Reprendre »', null);
       update public.drop_alertes set vue_at = null, vue_par = null, cree_at = now()
        where type = 'a_regulariser' and cle = 'gls_suivi:' || new.id;   -- redatée à CHAQUE panne signalée, ouverte ou non
       -- l'alerte n'est PAS un signal durable (une fois vue, elle ne dit plus rien) : seuls le journal ou le secours comptent
       v_alerte := true;
-    exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
+    exception when others then raise warning '047 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin   -- (avis Codex sur 2469ff8) CHAQUE panne dit si SA propre alerte a été écrite : jamais déduit de la date de l'alerte
       -- (avis Codex sur 506493a) livraison confirmée avec un retrait DÛ (annulée, litige ouvert) : la panne est AUSSI une panne de
@@ -272,7 +272,7 @@ begin
         case when coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' then 'livre' when coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour' then 'retour'
              when coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule') then 'annule' when coalesce(new.litige_statut, '') is distinct from coalesce(old.litige_statut, '') then 'litige' else 'autre' end));
       v_signale := true;
-    exception when others then raise warning '046 : trace du suivi GLS de % impossible (%)', new.id, v_err;
+    exception when others then raise warning '047 : trace du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin
       if coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre'
@@ -291,11 +291,11 @@ begin
     -- AUCUNE TRACE DURABLE (ni journal, ni livraison de secours ; l'alerte seule ne suffit pas) : valider la mise à jour
     -- cacherait une vente ou un retour une fois l'alerte vue → refusée (alerte comprise), à refaire
     if not v_signale then
-      raise exception '046 : panne du suivi GLS de % impossible à tracer durablement (%) — mise à jour refusée, à refaire', new.id, v_err;
+      raise exception '047 : panne du suivi GLS de % impossible à tracer durablement (%) — mise à jour refusée, à refaire', new.id, v_err;
     end if;
   end;
   if v_trace is not null then
-    raise exception '046 : retrait sans livraison inscrite de % impossible à tracer (%) — mise à jour refusée, à refaire', new.id, v_trace;
+    raise exception '047 : retrait sans livraison inscrite de % impossible à tracer (%) — mise à jour refusée, à refaire', new.id, v_trace;
   end if;
   return null;
 end $$;
@@ -392,13 +392,13 @@ select 'a_regulariser', 'gls_suivi:' || c.id, c.id, 'À vérifier : ' || c.id ||
 
 -- Auto-contrôle (rien n'est écrit)
 do $$ begin
-  if position('046' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  if position('047' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_cout_piece')) = 0 then
-    raise exception 'Auto-contrôle 046 : coût figé vide non relu. Migration annulée.'; end if;
-  if position('046' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    raise exception 'Auto-contrôle 047 : coût figé vide non relu. Migration annulée.'; end if;
+  if position('047' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0
      or to_regprocedure('interne.l045_benefice_jour(text)') is null then
-    raise exception 'Auto-contrôle 046 : alerte ou bénéfice du jour non branchés. Migration annulée.'; end if;
+    raise exception 'Auto-contrôle 047 : alerte ou bénéfice du jour non branchés. Migration annulée.'; end if;
   if position('v_signale' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0
      or position('valeurs_regularisation' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -407,6 +407,6 @@ do $$ begin
        where n.nspname = 'public' and p.proname = 'liv_benefice_jour')) = 0
      or position('gls_suivi_retrait_incertain' in (select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'interne' and p.proname = 'l045_gls_suivi')) = 0 then
-    raise exception 'Auto-contrôle 046 : triple panne ou valeurs de régularisation non branchées. Migration annulée.'; end if; end $$;
+    raise exception 'Auto-contrôle 047 : triple panne ou valeurs de régularisation non branchées. Migration annulée.'; end if; end $$;
 
 commit;
