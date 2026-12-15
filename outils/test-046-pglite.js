@@ -630,12 +630,16 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await cmd('#T25', [{ produitId: 'pa', qte: 1 }], 120); await livreGls('#T25');
   await panne('#T25', 'retour'); errT = null; try { await maj('#T25', "gls_livraison_etat = 'retour'"); } catch (e) { errT = e.message; } await finPanne('#T25');
   await q(P, "update public.gls_benefice_evenements set jour = '2013-02-01' where cmd_id = '#T25'");
+  // (avis Codex sur ae64256) CHANGEMENT : seul le jour de la PANNE du retrait est incertain (le retrait y manque) ; l'ancien test
+  // plaçait la panne à un autre jour que la livraison et tenait la livraison pour incertaine. Panne datée ici le même jour (J1).
+  await daterDernier('#T25', 'gls_suivi_erreur', '2013-02-01 12:00 Europe/Paris');
   await voir('#T25');
   const J25 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2013-02-01']);
-  test('retour en échec après une livraison inscrite, alerte VUE sans correction : jour de la livraison toujours PARTIEL (cycle incertain)',
+  test('retour en échec après une livraison inscrite, alerte VUE sans correction : jour de la panne toujours PARTIEL (cycle incertain)',
     errT === null && (await ev('#T25')).length === 1 && J25.gls_alertes_ouvertes === 0 && J25.benefice_partiel === true && J25.gls_cycles_incertains === 1,
     { errT, p: J25.benefice_partiel, n: J25.gls_cycles_incertains });
   await maj('#T25', "gls_livraison_etat = 'en_transit'"); await maj('#T25', "gls_livraison_etat = 'retour'");   // retour corrigé (refait par gls-sync)
+  await q(P, "update public.gls_benefice_evenements set jour = '2013-02-01' where cmd_id = '#T25' and nature = 'retour'");   // inscrit au jour de la panne
   const J25b = await rpc('admin', 'public.liv_benefice_jour($1)', ['2013-02-01']);
   test('… retour corrigé ensuite (retrait inscrit) : comportement normal, jour de la livraison plus marqué incertain',
     (await ev('#T25')).map((x) => x.nature).join(',') === 'livre,retour' && J25b.benefice_partiel === false && J25b.gls_cycles_incertains === 0,
@@ -692,6 +696,29 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('… date réelle régularisée (livraison inscrite au jour de la panne) : J1 plus incertain pour cette raison',
     M1b.benefice_partiel === false && M1b.gls_cycles_incertains === 0 && (M1b.gls || []).some((x) => x.cmd_id === '#T32' && x.cycle_incertain !== true),
     { p: M1b.benefice_partiel, n: M1b.gls_cycles_incertains });
+  // (avis Codex sur ae64256) MÊME règle pour un RETRAIT en échec (retour, annulation) : panne J1, retrait inscrit plus tard à J2 →
+  // J1 reste PARTIEL (le retrait y manque), J2 non partiel pour cette raison ; date corrigée à J1 → J1 plus incertain
+  for (const [id, j, set, refaire] of [['#T33', '2016-01-0', "gls_livraison_etat = 'retour'", ["gls_livraison_etat = 'en_transit'", "gls_livraison_etat = 'retour'"]],
+                                       ['#T34', '2016-02-0', "statut = 'annulé'", ["statut = 'en-route'", "statut = 'annulé'"]]]) {
+    await cmd(id, [{ produitId: 'pa', qte: 1 }], 120); await livreGls(id);
+    await q(P, 'update public.gls_benefice_evenements set jour = $2 where cmd_id = $1', [id, j + '1']);   // livraison J0, inscrite
+    await panne(id, 'retour'); errT = null; try { await maj(id, set); } catch (e) { errT = e.message; } await finPanne(id);
+    await daterDernier(id, 'gls_suivi_erreur', j + '2 12:00 Europe/Paris'); await voir(id);   // panne du retrait J1, alerte vue
+    const R1a = await rpc('admin', 'public.liv_benefice_jour($1)', [j + '2']);
+    for (const s of refaire) await maj(id, s);   // retrait refait par gls-sync plus tard
+    await q(P, "update public.gls_benefice_evenements set jour = $2 where cmd_id = $1 and nature = 'retour'", [id, j + '3']);   // inscrit à J2
+    const R1 = await rpc('admin', 'public.liv_benefice_jour($1)', [j + '2']), R2 = await rpc('admin', 'public.liv_benefice_jour($1)', [j + '3']);
+    const R0 = await rpc('admin', 'public.liv_benefice_jour($1)', [j + '1']);
+    const lr = (R2.gls || []).filter((x) => x.cmd_id === id);
+    test(id + ' retrait (' + set + ') en échec J1, alerte vue, retrait inscrit à J2 : J1 PARTIEL (1 cycle incertain), J2 NON partiel pour cette raison',
+      errT === null && R1a.benefice_partiel === true && R1a.gls_cycles_incertains === 1 && R1.benefice_partiel === true && R1.gls_cycles_incertains === 1
+      && R2.benefice_partiel === false && R2.gls_cycles_incertains === 0 && lr.length === 1 && lr[0].gls === 'retour' && lr[0].cycle_incertain !== true,
+      { errT, R1a: [R1a.benefice_partiel, R1a.gls_cycles_incertains], R1: [R1.benefice_partiel, R1.gls_cycles_incertains], R2: [R2.benefice_partiel, R2.gls_cycles_incertains], lr });
+    test('… ' + id + ' jour de la livraison (J0, vente bien inscrite) non partiel', R0.benefice_partiel === false && R0.gls_cycles_incertains === 0, [R0.benefice_partiel, R0.gls_cycles_incertains]);
+    await q(P, "update public.gls_benefice_evenements set jour = $2 where cmd_id = $1 and nature = 'retour'", [id, j + '2']);   // date réelle régularisée
+    const R1b = await rpc('admin', 'public.liv_benefice_jour($1)', [j + '2']);
+    test('… ' + id + ' date corrigée (retrait inscrit à J1) : J1 plus incertain', R1b.benefice_partiel === false && R1b.gls_cycles_incertains === 0, [R1b.benefice_partiel, R1b.gls_cycles_incertains]);
+  }
   // correction par « Reprendre » : livraison inscrite (plus « perdue ») mais aux valeurs du jour de la reprise → règle e : PARTIEL (secours)
   await livraisonPerdue('#T30', '2015-02-01 12:00 Europe/Paris'); await voir('#T30');
   const J30 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-02-01']);

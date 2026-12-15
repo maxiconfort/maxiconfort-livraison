@@ -56,7 +56,7 @@
 --       ses jours : événements, pannes journalisées, retraits incertains (gls_cycles_incertains, ligne cycle_incertain = vrai).
 --       Une LIVRAISON perdue (livraison et secours en échec, alerte et journal écrits) rend PARTIEL le jour de la panne, tant
 --       qu'aucune livraison n'est inscrite après la panne À CE JOUR-LÀ (alerte vue ou non) : une livraison réussie un autre jour
---       ne régularise pas le jour de la panne ; de même un retrait en échec tant qu'aucun retrait n'est inscrit après.
+--       ne régularise pas le jour de la panne ; de même un retrait en échec tant qu'aucun retrait n'est inscrit après la panne À CE JOUR-LÀ.
 --       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Une panne que seule
 --       l'alerte pourrait signaler (journal et secours en panne) est refusée (b) : jamais de cycle sans trace durable.
 --
@@ -337,17 +337,17 @@ begin
    where exists (select 1 from public.gls_benefice_evenements s where s.cmd_id = x.cmd_id and s.secours)
       or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_retrait_incertain')
       -- (avis Codex sur 509a01f) retrait (retour, annulation, litige) en échec, PAS ENCORE CORRIGÉ (aucun retrait inscrit depuis) :
-      -- incertain que l'alerte soit vue ou non ; redevient normal dès que le retrait est inscrit
+      -- incertain que l'alerte soit vue ou non ; redevient normal dès que le retrait est inscrit (au jour de la panne, voir plus bas)
       -- (avis Codex sur 6e01320) de même une LIVRAISON en échec (livraison et secours non écrits, alerte et journal écrits) : PARTIEL
       -- tant qu'aucune livraison n'est inscrite après la panne, alerte vue ou non (état réel, jamais l'alerte)
       -- (avis Codex sur c5747d1, 1) livraison perdue : seul le JOUR DE LA PANNE est incertain (la vente y manque), et il le reste tant
       -- qu'aucune livraison n'y est inscrite (« Reprendre » ou date corrigée) ; une livraison réussie un AUTRE jour (J2) ne le régularise
       -- pas, et J2 (vente bien comptée) n'est pas rendu incertain pour cette raison
+      -- (avis Codex sur ae64256) MÊME règle, une seule expression, pour un RETRAIT perdu (retour, annulation, litige) : seul le jour de
+      -- la panne J1 est incertain, tant qu'aucun retrait n'y est inscrit après elle ; un retrait inscrit à J2 ne régularise pas J1
       or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and k.details ->> 'transition' in ('retour', 'annule', 'litige', 'livre')
-                   and (k.details ->> 'transition' <> 'livre' or to_char(k.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date)
-                   and not exists (select 1 from public.gls_benefice_evenements t where t.cmd_id = k.cmd_id and t.cree_at >= k.cree_at
-                                     and t.nature = case when k.details ->> 'transition' = 'livre' then 'livre' else 'retour' end
-                                     and (k.details ->> 'transition' <> 'livre' or t.jour = (k.cree_at at time zone 'Europe/Paris')::date)));
+                   and to_char(k.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date and not exists (select 1 from public.gls_benefice_evenements t
+                     where t.cmd_id = k.cmd_id and t.cree_at >= k.cree_at and t.jour = p_date::date and t.nature = case when k.details ->> 'transition' = 'livre' then 'livre' else 'retour' end));
   v_cyc := coalesce(v_cyc, '{}');
   -- (avis Codex sur 82ea965, 2) MÊME périmètre pour les marques et leur comptage : une commande « #TEST… » marquée (comptée, sans
   -- exception de préfixe) est absente des lignes de la 045 → sa ligne est AJOUTÉE, hors bilan (montant « — », jamais compté) ;
