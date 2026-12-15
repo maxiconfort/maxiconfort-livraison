@@ -6186,6 +6186,8 @@ try {
 //      À prendre chez le fournisseur / Déjà dans le camion ;
 //   2. ENLÈVEMENT : un arrêt « Enlèvement » apparaît dans la tournée JUSTE AVANT le client (adresse du fournisseur, pièce, TTC
 //      attendu) ; « Enlevé et payé » : montant TTC payé (HT de la facture facultatif), Espèces ou CB, photo du ticket ;
+//      v7.5.217 (décision de Borhen du 15/12) : le livreur saisit le montant RÉELLEMENT payé (HT), pré-rempli au prix prévu HT,
+//      TTC affiché pour information seulement ; ce montant = dépense de la tournée ET coût HT (envoyé dans les deux paramètres) ;
 //      v7.5.201 — DÉCISION DE BORHEN CORRIGÉE (27/11 ~00h55) : CAISSE TTC, MARGE HT (la caisse du livreur compte le TTC
 //      payé ; la marge, le coût des pièces et le bilan du jour comptent le HT) ;
 //   3. LIVRAISON : pièce par pièce « Livrée » / « Pas livrée » ; « Livré » BLOQUÉ tant qu'une pièce n'a pas sa provenance.
@@ -7101,18 +7103,18 @@ function dropOuvrirEnlevement(cmdId, pieceId) {
   fond = document.createElement('div');
   fond.id = 'drop-enl-modal';
   fond.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9995;display:flex;align-items:center;justify-content:center;padding:14px';
-  // v7.5.201 (caisse TTC, marge HT) : prix prévu HT (saisi par l'administrateur) → TTC attendu affiché ; le livreur saisit
-  // le TTC réellement payé (c'est ce qui sort de sa caisse) ; le HT de la facture est facultatif
+  // v7.5.217 (décision de Borhen du 15/12, même règle que la migration 048) : le livreur saisit le montant RÉELLEMENT payé
+  // (prix du fournisseur HT, ex. 185 €) ; le champ est pré-rempli à ce montant, plus au TTC (222 €, qui l'incitait à taper 222).
+  // Le TTC n'est affiché qu'en information (comptabilité). Ce montant = dépense de la tournée (caisse) ET coût HT de l'article.
   var prevu = p.achat ? p.achat.prix_prevu_ht : '', tva = dropTva(p.tva_pct != null ? p.tva_pct : dropTvaDe(cmdId));
   var attendu = (p.achat && p.achat.prix_prevu_ttc != null) ? p.achat.prix_prevu_ttc : dropTtc(prevu, tva);
-  _dropEnl.tva = tva; _dropEnl.attendu = attendu;
+  var prevuNum = Math.round((parseFloat(prevu) || 0) * 100) / 100;
+  _dropEnl.tva = tva; _dropEnl.attendu = attendu; _dropEnl.prevu = prevuNum;
   fond.innerHTML = '<div style="background:var(--card);border-radius:16px;padding:18px;max-width:420px;width:100%;max-height:92vh;overflow:auto">' +
     '<div style="font-size:18px;font-weight:900;margin-bottom:4px">🏭 Enlevé et payé</div>' +
-    '<div style="font-size:14px;color:var(--t2);margin-bottom:12px">' + dropEchap(p.libelle) + ' · chez ' + dropEchap(p.fournisseur ? p.fournisseur.nom : '?') + '<br>À payer : <strong>' + dropEur(attendu) + ' TTC</strong> <small>(' + dropEur(prevu) + ' HT + TVA ' + tva + ' %)</small></div>' +
-    '<label style="font-size:13px;font-weight:700">Montant payé TTC (celui du ticket)</label>' +
-    '<input id="drop-enl-montant" type="text" inputmode="decimal" value="' + dropEchap(attendu) + '" style="width:100%;padding:14px;font-size:22px;font-weight:800;text-align:center;border:2px solid var(--brd2);border-radius:12px;background:var(--bg);color:var(--text);box-sizing:border-box;margin:6px 0 8px">' +
-    '<label style="font-size:12px;font-weight:700;color:var(--t2)">HT écrit sur la facture (facultatif)</label>' +
-    '<input id="drop-enl-ht" type="text" inputmode="decimal" placeholder="sinon calculé : TTC ÷ ' + (1 + tva / 100) + '" style="width:100%;padding:10px;font-size:15px;text-align:center;border:1px solid var(--brd2);border-radius:10px;background:var(--bg);color:var(--text);box-sizing:border-box;margin:4px 0 12px">' +
+    '<div style="font-size:14px;color:var(--t2);margin-bottom:12px">' + dropEchap(p.libelle) + ' · chez ' + dropEchap(p.fournisseur ? p.fournisseur.nom : '?') + '<br>À payer : <strong>' + dropEur(prevuNum) + ' (HT)</strong> <small>(pour information : ' + dropEur(attendu) + ' TTC, comptabilité)</small></div>' +
+    '<label style="font-size:13px;font-weight:700">Montant RÉELLEMENT payé (HT) — ce qui sort de votre caisse</label>' +
+    '<input id="drop-enl-montant" type="text" inputmode="decimal" value="' + (prevuNum > 0 ? dropEchap(prevuNum) : '') + '" style="width:100%;padding:14px;font-size:22px;font-weight:800;text-align:center;border:2px solid var(--brd2);border-radius:12px;background:var(--bg);color:var(--text);box-sizing:border-box;margin:6px 0 12px">' +
     '<div style="display:flex;gap:10px;margin-bottom:12px">' +
       '<button type="button" id="drop-enl-esp" onclick="dropEnlMode(\'especes\')" style="flex:1;padding:16px;border-radius:12px;border:2px solid var(--brd2);background:transparent;color:var(--text);font-size:16px;font-weight:800;font-family:var(--font)">💶 Espèces</button>' +
       '<button type="button" id="drop-enl-cb" onclick="dropEnlMode(\'cb\')" style="flex:1;padding:16px;border-radius:12px;border:2px solid var(--brd2);background:transparent;color:var(--text);font-size:16px;font-weight:800;font-family:var(--font)">💳 CB</button>' +
@@ -7160,14 +7162,8 @@ async function dropEnvoyerPhoto(chemin, blob) {
 async function dropValiderEnlevement() {
   if (!_dropEnl) return;
   var msg = document.getElementById('drop-enl-msg'), btn = document.getElementById('drop-enl-ok');
-  var m = dropMontant((document.getElementById('drop-enl-montant') || {}).value, 'le montant payé TTC');
+  var m = dropMontant((document.getElementById('drop-enl-montant') || {}).value, 'le montant réellement payé');
   if (!m.ok) { if (msg) msg.textContent = m.erreur; return; }
-  var htTxt = String((document.getElementById('drop-enl-ht') || {}).value || '').trim(), mht = null;
-  if (htTxt) {
-    var h = dropMontant(htTxt, 'le HT de la facture');
-    if (!h.ok || h.montant > m.montant) { if (msg) msg.textContent = 'HT de la facture invalide (au plus le TTC payé)'; return; }
-    mht = h.montant;
-  }
   if (!_dropEnl.mode) { if (msg) msg.textContent = 'Choisissez Espèces ou CB'; return; }
   if (!_dropEnl.photo) { if (msg) msg.textContent = 'Prenez la photo du ticket'; return; }
   var e = _dropEnl; if (btn) { btn.disabled = true; btn.textContent = 'Envoi…'; }
@@ -7175,10 +7171,12 @@ async function dropValiderEnlevement() {
   var chemin = dropCheminTicket(cmd.livreur || livNom || '', e.cmdId, e.piece.id);
   var photoOk = await dropEnvoyerPhoto(chemin, e.photo);
   if (!photoOk) toast('⚠️ Photo du ticket non envoyée : le bureau est prévenu (ticket à garder)', 'info');
-  var res = await dropPoser('enl:' + e.piece.id, 'drop_enlever_payer', { p_piece_id: e.piece.id, p_montant_ttc: m.montant, p_mode: e.mode, p_ticket_path: photoOk ? chemin : null, p_montant_ht: mht }, e.cmdId);
+  // v7.5.217 : montant RÉELLEMENT payé = dépense de la tournée (p_montant_ttc : c'est ce que la 041 met en dépense) ET coût HT
+  // (p_montant_ht ; sinon la base calculerait payé ÷ 1,20, l'erreur que corrige la 048 pour les achats automatiques)
+  var res = await dropPoser('enl:' + e.piece.id, 'drop_enlever_payer', { p_piece_id: e.piece.id, p_montant_ttc: m.montant, p_mode: e.mode, p_ticket_path: photoOk ? chemin : null, p_montant_ht: m.montant }, e.cmdId);
   dropFermerEnlevement();
-  var ec = dropEcart(e.attendu, m.montant);   // TTC payé − TTC attendu (comme la base)
-  if (res === 'ok') toast('✅ Enlevé et payé : ' + dropEur(m.montant) + ' TTC (' + (e.mode === 'cb' ? 'CB' : 'espèces') + ')' + (ec ? ' — écart ' + (ec > 0 ? '+' : '') + dropEur(ec) + ' signalé au bureau' : ''), 'ok');
+  var ec = e.prevu > 0 ? dropEcart(e.prevu, m.montant) : 0;   // payé − prix prévu HT
+  if (res === 'ok') toast('✅ Enlevé et payé : ' + dropEur(m.montant) + ' payés (' + (e.mode === 'cb' ? 'CB' : 'espèces') + ')' + (ec ? ' — écart ' + (ec > 0 ? '+' : '') + dropEur(ec) + ' avec le prix prévu (' + dropEur(e.prevu) + ' HT)' : ''), 'ok');
   else if (res === 'reessayer') toast('📵 Enregistré sur le téléphone : envoyé dès le retour du réseau', 'info');
   dropRafraichir();
 }
@@ -7203,7 +7201,7 @@ function dropSasLigneHtml(cmd, ligneIdx) {
       html += dropBtn('📦 Dépôt — stock tampon<br><small>' + dropEchap(t.nom) + ' · ' + t.restant + ' en stock</small>', p.provenance === 'tampon' && p.fournisseur_id === t.fournisseur_id, base + 'data-prov="tampon" data-f="' + t.fournisseur_id + '"', 'var(--green)');
     });
     (p.drop_actif ? (p.fournisseurs || []).slice(0, 3) : []).forEach(function(f) {
-      html += dropBtn('🏭 À prendre chez ' + dropEchap(f.nom) + '<br><small>' + dropEur(f.prix_prevu_ttc != null ? f.prix_prevu_ttc : dropTtc(f.prix_prevu_ht, p.tva_pct)) + ' TTC</small>', p.provenance === 'fournisseur' && p.fournisseur_id === f.id, base + 'data-prov="fournisseur" data-f="' + f.id + '"', 'var(--orange)');
+      html += dropBtn('🏭 À prendre chez ' + dropEchap(f.nom) + '<br><small>' + dropEur(f.prix_prevu_ht) + ' HT à payer (' + dropEur(f.prix_prevu_ttc != null ? f.prix_prevu_ttc : dropTtc(f.prix_prevu_ht, p.tva_pct)) + ' TTC)</small>', p.provenance === 'fournisseur' && p.fournisseur_id === f.id, base + 'data-prov="fournisseur" data-f="' + f.id + '"', 'var(--orange)');
     });
     var sc = (p.camion || [])[0];
     if (sc || p.provenance === 'camion') html += dropBtn('🚚 Déjà dans le camion', p.provenance === 'camion', base + 'data-prov="camion" data-sc="' + dropEchap(p.provenance === 'camion' ? p.stock_camion_id : sc.id) + '"', 'var(--blue)');
@@ -7221,8 +7219,8 @@ function dropEnlevementHtml(t, s, i) {
       '<div style="font-size:12px;font-weight:800;color:var(--orange);text-transform:uppercase">🏭 Enlèvement avant l\'arrêt ' + (i + 1) + ' (' + dropEchap(s.client) + ')</div>' +
       '<div style="font-size:16px;font-weight:900;margin:4px 0">' + dropEchap(f.nom || 'Fournisseur') + '</div>' +
       '<div style="font-size:13px;color:var(--t2)">' + dropEchap(f.adresse || '') + '</div>' +
-      '<div style="font-size:14px;margin:8px 0"><strong>' + dropEchap(p.libelle) + '</strong> · à payer <strong>' + dropEur(a.prix_prevu_ttc != null ? a.prix_prevu_ttc : dropTtc(a.prix_prevu_ht, p.tva_pct)) + ' TTC</strong> <small>(' + dropEur(a.prix_prevu_ht) + ' HT)</small></div>' +
-      (paye ? '<div style="font-weight:800;color:var(--gd)">✅ Enlevé et payé : ' + dropEur(a.montant_paye_ttc != null ? a.montant_paye_ttc : a.montant_paye_ht) + ' TTC (' + (a.mode === 'cb' ? 'CB' : 'espèces') + ')' + (a.ticket ? '' : ' — ⚠️ photo du ticket manquante') + '</div>'
+      '<div style="font-size:14px;margin:8px 0"><strong>' + dropEchap(p.libelle) + '</strong> · à payer <strong>' + dropEur(a.prix_prevu_ht) + ' (HT)</strong> <small>(' + dropEur(a.prix_prevu_ttc != null ? a.prix_prevu_ttc : dropTtc(a.prix_prevu_ht, p.tva_pct)) + ' TTC, comptabilité)</small></div>' +
+      (paye ? '<div style="font-weight:800;color:var(--gd)">✅ Enlevé et payé : ' + dropEur(a.montant_paye_ttc != null ? a.montant_paye_ttc : a.montant_paye_ht) + ' payés (' + (a.mode === 'cb' ? 'CB' : 'espèces') + ')' + (a.ticket ? '' : ' — ⚠️ photo du ticket manquante') + '</div>'
             : '<div style="display:flex;gap:8px"><a href="https://waze.com/ul?q=' + encodeURIComponent(f.adresse || '') + '" target="_blank" style="flex:1;padding:14px;border-radius:12px;background:#1FCECA;color:#000;font-weight:900;text-align:center;text-decoration:none">Waze</a>' +
               '<button type="button" onclick="dropOuvrirEnlevement(\'' + dropEchap(s.cmdId) + '\',' + p.id + ')" style="flex:2;padding:14px;border-radius:12px;border:none;background:var(--green);color:var(--sur-vert);font-size:16px;font-weight:900;font-family:var(--font)">✅ Enlevé et payé</button></div>') +
       '</div>';
@@ -7580,7 +7578,7 @@ function dropPiecesAdminHtml(m, prevu, auto) {
     }
     return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || '')) ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>'))) +
       (p.source === 'tampon' ? ' · lot du stock tampon' : '') +
-      (p.montant_paye_ht != null ? ' · payé <strong>' + dropEur(p.montant_paye_ttc != null ? p.montant_paye_ttc : p.montant_paye_ht) + ' TTC</strong> (caisse, ' + (p.mode === 'cb' ? 'CB' : 'espèces') + ') · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
+      (p.montant_paye_ht != null ? ' · payé <strong>' + dropEur(p.montant_paye_ttc != null ? p.montant_paye_ttc : p.montant_paye_ht) + '</strong> (caisse, ' + (p.mode === 'cb' ? 'CB' : 'espèces') + ') · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
       (p.paye_at ? ' · ' + new Date(p.paye_at).toLocaleString('fr-FR') : '') +
       (p.ticket_path ? ' · <a href="#" onclick="dropVoirTicket(\'' + dropEchap(p.ticket_path) + '\');return false">🧾 ticket</a>' : (p.provenance === 'fournisseur' && p.montant_paye_ht != null ? ' · ⚠️ pas de photo' : '')) +
       (p.livraison ? ' · ' + (p.livraison === 'livree' ? '✅ livrée' : '✖ non livrée') : '') +

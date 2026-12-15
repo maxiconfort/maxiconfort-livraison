@@ -132,8 +132,8 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     bac.dropPieces['#D1'] = { pieces: [PIECE(1, { drop_actif: true, fournisseurs: [{ id: 11, nom: 'Fournisseur fictif A', prix_prevu_ht: 160 }, { id: 12, nom: 'Fournisseur fictif B', prix_prevu_ht: 170 }], camion: [{ id: 'sc-1', achete: true }] }),
       PIECE(2, { piece_idx: 1, produit_id: 'p-s', libelle: 'Sommier fictif' })], at: Date.now() };
     const h = bac.dropSasLigneHtml({ id: '#D1' }, 0);
-    test('pièce activée : Dépôt + un bouton par fournisseur (TTC attendu : 160 HT → 192 TTC) + Déjà dans le camion', (h.match(/data-prov="depot"/g) || []).length === 2 && (h.match(/data-prov="fournisseur"/g) || []).length === 2
-      && /À prendre chez Fournisseur fictif A<br><small>192 € TTC/.test(h) && (h.match(/data-prov="camion"/g) || []).length === 1 && /data-sc="sc-1"/.test(h), h);
+    test('pièce activée : Dépôt + un bouton par fournisseur (v7.5.217 : montant à payer HT 160, TTC 192 en information) + Déjà dans le camion', (h.match(/data-prov="depot"/g) || []).length === 2 && (h.match(/data-prov="fournisseur"/g) || []).length === 2
+      && /À prendre chez Fournisseur fictif A<br><small>160 € HT à payer \(192 € TTC\)/.test(h) && (h.match(/data-prov="camion"/g) || []).length === 1 && /data-sc="sc-1"/.test(h), h);
     test('stock tampon : un bouton « Dépôt — stock tampon » par fournisseur qui en a (quantité, SANS prix)', (() => { bac.dropPieces['#D2'] = { pieces: [PIECE(5, { cmd_id: '#D2', tampon: [{ fournisseur_id: 21, nom: 'Fournisseur fictif T', restant: 4 }] })] }; const ht = bac.dropSasLigneHtml({ id: '#D2' }, 0); return /data-prov="tampon" data-f="21"/.test(ht) && /Dépôt — stock tampon<br><small>Fournisseur fictif T · 4 en stock/.test(ht) && /Dépôt — stock BMS/.test(ht); })());
     test('pièce non activée : pas de bouton fournisseur ; pas de camion sans pièce disponible', !/data-piece="2" data-prov="fournisseur"/.test(h) && !/data-piece="2" data-prov="camion"/.test(h));
     test('noms échappés (pas d\'injection)', bac.dropEchap('<img onerror=x>') === '&lt;img onerror=x&gt;');
@@ -173,25 +173,21 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
   {
     const { bac, els } = nouveauBac({ reponse: (url) => {
       if (/storage\/v1\/object\/drop-tickets/.test(url)) return { status: 200, json: { Key: 'x' } };
-      if (/drop_enlever_payer/.test(url)) return { status: 200, json: { ok: true, ecart: 6, depense: { id: 'drop-9', date: '2026-11-27', cat: 'Achat fournisseur', montant: 198, livreur: 'LIVREUR-TEST', modePaie: 'Espèces', tourneeId: 'T-1', comment: 'Dropshipping' } } };
+      if (/drop_enlever_payer/.test(url)) return { status: 200, json: { ok: true, ecart: -27, depense: { id: 'drop-9', date: '2026-11-27', cat: 'Achat fournisseur', montant: 165, livreur: 'LIVREUR-TEST', modePaie: 'Espèces', tourneeId: 'T-1', comment: 'Dropshipping' } } };
       if (/drop_pieces/.test(url)) return { status: 200, json: { ok: true, pieces: [] } };
       return { status: 200, json: { ok: true } }; } });
     bac.dropActif = true;
     bac.commandes = [{ id: '#D1', livreur: 'LIVREUR-TEST' }];
     bac.dropPieces['#D1'] = { pieces: [PIECE(1, { provenance: 'fournisseur', fournisseur: { nom: 'Fournisseur fictif A', adresse: '1 rue Fictive' }, achat: { statut: 'prevu', prix_prevu_ht: 160 } })] };
     const h = bac.dropEnlevementHtml({ id: 'T-1' }, { cmdId: '#D1', client: 'Client fictif', statut: 'en-route' }, 2);
-    test('arrêt d\'enlèvement affiché avant l\'arrêt 3 : fournisseur, adresse, pièce, TTC à payer (et HT prévu), Waze, « Enlevé et payé »', /Enlèvement avant l'arrêt 3/.test(h) && /Fournisseur fictif A/.test(h) && /1 rue Fictive/.test(h)
-      && /Matelas fictif<\/strong> · à payer <strong>192 € TTC<\/strong> <small>\(160 € HT\)/.test(h) && /waze\.com/.test(h) && /dropOuvrirEnlevement\('#D1',1\)/.test(h), h);
+    test('arrêt d\'enlèvement affiché avant l\'arrêt 3 : fournisseur, adresse, pièce, montant à payer HT (TTC en information, v7.5.217), Waze, « Enlevé et payé »', /Enlèvement avant l'arrêt 3/.test(h) && /Fournisseur fictif A/.test(h) && /1 rue Fictive/.test(h)
+      && /Matelas fictif<\/strong> · à payer <strong>160 € \(HT\)<\/strong> <small>\(192 € TTC, comptabilité\)/.test(h) && /waze\.com/.test(h) && /dropOuvrirEnlevement\('#D1',1\)/.test(h), h);
     test('commande déjà livrée : plus d\'arrêt d\'enlèvement', bac.dropEnlevementHtml({}, { cmdId: '#D1', statut: 'livré' }, 0) === '');
     bac.dropOuvrirEnlevement('#D1', 1);
     els['drop-enl-montant'] = Object.assign(fauxElement('drop-enl-montant'), { value: '' });
     await bac.dropValiderEnlevement();
-    test('montant vide : refusé (montant payé TTC)', /montant payé TTC/.test(els['drop-enl-msg'].textContent), els['drop-enl-msg'].textContent);
-    els['drop-enl-montant'].value = '198';
-    els['drop-enl-ht'] = Object.assign(fauxElement('drop-enl-ht'), { value: '199' });
-    await bac.dropValiderEnlevement();
-    test('HT de la facture supérieur au TTC payé : refusé', /HT de la facture invalide/.test(els['drop-enl-msg'].textContent));
-    els['drop-enl-ht'].value = '';
+    test('montant vide : refusé (montant réellement payé)', /montant réellement payé/.test(els['drop-enl-msg'].textContent), els['drop-enl-msg'].textContent);
+    els['drop-enl-montant'].value = '165';
     await bac.dropValiderEnlevement();
     test('sans Espèces / CB : refusé', /Espèces ou CB/.test(els['drop-enl-msg'].textContent));
     bac.dropEnlMode('especes');
@@ -202,9 +198,9 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     const up = bac._envois.find((e) => /storage\/v1\/object\/drop-tickets\/livreur-test\/D1\/ticket-1-/.test(e.url));
     const rp = bac._envois.find((e) => /rpc\/drop_enlever_payer/.test(e.url));
     test('photo envoyée dans le dossier du livreur (stockage privé)', !!up && up.method === 'POST');
-    test('« Enlevé et payé » envoyé : pièce, montant TTC PAYÉ (198), HT de facture vide (calculé par la base), espèces, chemin du ticket', rp && rp.body.p_piece_id === 1 && rp.body.p_montant_ttc === 198 && rp.body.p_montant_ht === null && rp.body.p_mode === 'especes' && /^livreur-test\/D1\/ticket-1-\d+\.jpg$/.test(rp.body.p_ticket_path), rp && rp.body);
-    test('dépense de la tournée ajoutée sur le téléphone = TTC payé 198 (caisse du livreur en TTC)', bac.depenses.length === 1 && bac.depenses[0].modePaie === 'Espèces' && bac.depenses[0].tourneeId === 'T-1' && bac.depenses[0].montant === 198);
-    test('message : TTC payé, écart TTC (198 − 192 = +6) signalé au bureau', bac._toasts.some((t) => /Enlevé et payé : 198 € TTC \(espèces\) — écart \+6 € signalé au bureau/.test(t[0])), bac._toasts);
+    test('« Enlevé et payé » envoyé (v7.5.217) : pièce, montant RÉELLEMENT payé 165 en dépense (p_montant_ttc) ET en coût HT (p_montant_ht), espèces, chemin du ticket', rp && rp.body.p_piece_id === 1 && rp.body.p_montant_ttc === 165 && rp.body.p_montant_ht === 165 && rp.body.p_mode === 'especes' && /^livreur-test\/D1\/ticket-1-\d+\.jpg$/.test(rp.body.p_ticket_path), rp && rp.body);
+    test('dépense de la tournée ajoutée sur le téléphone = montant réellement payé 165 (caisse du livreur)', bac.depenses.length === 1 && bac.depenses[0].modePaie === 'Espèces' && bac.depenses[0].tourneeId === 'T-1' && bac.depenses[0].montant === 165);
+    test('message : montant payé, écart avec le prix prévu HT (165 − 160 = +5)', bac._toasts.some((t) => /Enlevé et payé : 165 € payés \(espèces\) — écart \+5 € avec le prix prévu \(160 € HT\)/.test(t[0])), bac._toasts);
     test('rien ne reste dans la file après la réponse de la base', bac.offlineQueue.length === 0);
     // photo refusée par le stockage : l'enlèvement part quand même, sans chemin (alerte « ticket manquant » côté base)
     const { bac: bP, els: eP } = nouveauBac({ reponse: (url) => (/storage/.test(url) ? { status: 403, json: {} } : { status: 200, json: { ok: true, ecart: 0 } }) });
@@ -222,6 +218,37 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     await bH.dropValiderEnlevement(); await attendre();
     test('hors réseau : « Enlevé et payé » gardé dans la file (clé drop|enl:<pièce>, commande notée)', bH.offlineQueue.length === 1 && bH.oqCle(bH.offlineQueue[0]) === 'drop|enl:1' && bH.offlineQueue[0].data.cmdId === '#D1'
       && bH._toasts.some((t) => /envoyé dès le retour du réseau/.test(t[0])));
+  }
+
+  // ════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n4 bis. SAISIE DU LIVREUR : MONTANT RÉELLEMENT PAYÉ (HT) PRÉ-REMPLI, TTC EN INFORMATION (v7.5.217, décision de Borhen du 15/12)');
+  {
+    // Exemple réel : lit coffre 160, 185 € HT chez le fournisseur ; l'ancien écran pré-remplissait 222 (TTC) et le livreur tapait 222
+    const { bac, els } = nouveauBac({ reponse: (url) => {
+      if (/storage\/v1\/object\/drop-tickets/.test(url)) return { status: 200, json: { Key: 'x' } };
+      if (/drop_enlever_payer/.test(url)) return { status: 200, json: { ok: true, ecart: -37, depense: { id: 'drop-7', date: '2026-12-15', cat: 'Achat fournisseur', montant: 185, livreur: 'LIVREUR-TEST', modePaie: 'Espèces', tourneeId: 'T-2', comment: 'Dropshipping' } } };
+      return { status: 200, json: { ok: true } }; } });
+    let modal = null;
+    bac.document.body.appendChild = (x) => { modal = x; };
+    bac.dropActif = true; bac.commandes = [{ id: '#D9', livreur: 'LIVREUR-TEST' }];
+    bac.dropPieces['#D9'] = { pieces: [PIECE(9, { cmd_id: '#D9', libelle: 'Lit coffre fictif 160', provenance: 'fournisseur', fournisseur: { nom: 'Fournisseur fictif L' }, achat: { statut: 'prevu', prix_prevu_ht: 185 } })] };
+    const hArret = bac.dropEnlevementHtml({ id: 'T-2' }, { cmdId: '#D9', client: 'Client fictif', statut: 'en-route' }, 0);
+    bac.dropOuvrirEnlevement('#D9', 9);
+    const hm = modal ? String(modal.innerHTML) : '';
+    const val = (hm.match(/id="drop-enl-montant"[^>]*value="([^"]*)"/) || [])[1];
+    test('fenêtre « Enlevé et payé » : champ PRÉ-REMPLI au montant HT attendu (185), plus jamais au TTC (222)', val === '185', val);
+    test('libellé clair « Montant RÉELLEMENT payé (HT) »', /Montant RÉELLEMENT payé \(HT\)/.test(hm), hm.slice(0, 600));
+    test('TTC affiché seulement en information (222 €), dans aucun champ ; plus de 2e champ « HT de la facture »', /222 €/.test(hm) && !/value="222"/.test(hm) && !/id="drop-enl-ht"/.test(hm), hm.slice(0, 600));
+    els['drop-enl-montant'] = Object.assign(fauxElement('drop-enl-montant'), { value: val || '' });
+    bac.dropEnlMode('especes'); vm.runInContext('_dropEnl.photo = { taille: 1 };', bac);
+    await bac.dropValiderEnlevement(); await attendre();
+    const rp = bac._envois.find((e) => /rpc\/drop_enlever_payer/.test(e.url));
+    test('validé tel quel : la base reçoit 185 en dépense de la tournée (p_montant_ttc) et en coût HT (p_montant_ht), jamais 222', rp && rp.body.p_montant_ttc === 185 && rp.body.p_montant_ht === 185, rp && rp.body);
+    test('caisse du livreur : dépense 185 (ce qu\'il a réellement sorti), aucun écart affiché', bac.depenses.length === 1 && bac.depenses[0].montant === 185
+      && bac._toasts.some((t) => /Enlevé et payé : 185 € payés \(espèces\)$/.test(t[0])), bac._toasts);
+    test('arrêt d\'enlèvement : « à payer 185 € (HT) », TTC 222 en information', /à payer <strong>185 € \(HT\)<\/strong> <small>\(222 € TTC, comptabilité\)/.test(hArret), hArret);
+    test('aucun autre écran du livreur ne propose le TTC comme montant à payer (code : plus de value=attendu, plus de « Montant payé TTC »)',
+      !/Montant payé TTC/.test(CODE_DROP) && !/value="' \+ dropEchap\(attendu\)/.test(CODE_DROP) && !/' TTC<\/small>', p\.provenance === 'fournisseur'/.test(CODE_DROP));
   }
 
   // ════════════════════════════════════════════════════════════════════════════════════
@@ -273,7 +300,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     test('bilan : ventes livrées HT, coût des produits, GLS, résultat, « sans les charges fixes »', /Ventes livrées HT/.test(h) && /2\s?300 €/.test(h) && /765 €/.test(h) && /12,50 €/.test(h) && /1\s?522,50 €/.test(h) && /Sans les charges fixes/.test(h), h.slice(0, 400));
     test('bilan : détail par commande (marge, provenance)', /395 €/.test(h) && /Dépôt — stock BMS ×1, À prendre chez le fournisseur ×1/.test(h));
     const f = bac.dropPiecesAdminHtml({ ok: true, vente_ht: 600, cout_ht: 205, marge_ht: 395, pieces: [{ libelle: 'Matelas fictif', provenance: 'fournisseur', fournisseur: 'Fournisseur fictif A', montant_paye_ht: 165, montant_paye_ttc: 198, prix_prevu_ht: 160, mode: 'especes', paye_at: '2026-11-27T08:00:00Z', ticket_path: 'livreur-test/D1/t.jpg', livraison: 'livree', cout_ht: 165, fige: true }] });
-    test('fiche : provenance, fournisseur, prix payé, mode, heure, lien du ticket, coût, marge', /À prendre chez Fournisseur fictif A/.test(f) && /payé <strong>198 € TTC<\/strong> \(caisse, espèces\) · coût <strong>165 € HT<\/strong> \(prévu 160 € HT\)/.test(f) && /dropVoirTicket\('livreur-test\/D1\/t\.jpg'\)/.test(f) && /marge 395 € HT/.test(f), f);
+    test('fiche : provenance, fournisseur, prix payé, mode, heure, lien du ticket, coût, marge', /À prendre chez Fournisseur fictif A/.test(f) && /payé <strong>198 €<\/strong> \(caisse, espèces\) · coût <strong>165 € HT<\/strong> \(prévu 160 € HT\)/.test(f) && /dropVoirTicket\('livreur-test\/D1\/t\.jpg'\)/.test(f) && /marge 395 € HT/.test(f), f);
     const pcs = { ok: true, vente_ht: 100, cout_ht: 0, marge_ht: 100, pieces: [{ libelle: 'Matelas A' }, { libelle: 'Sommier B' }, { libelle: 'Matelas A' }, { libelle: 'Article C' }] };
     const pr = [{ libelle: 'Matelas A', source: 'depot' }, { libelle: 'Sommier B', source: 'acheter', fournisseur: 'Fournisseur fictif' }, { libelle: 'Matelas A', source: 'camion' }];
     const hp = bac.dropPiecesAdminHtml(pcs, pr, true);
@@ -417,7 +444,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
       && bac.dropRaisonLivraison(bac.dropPieces['#D1'], {}, true, true) === '');
     test('rejeu de la file : un « livré » attend la confirmation de ses pièces', /item\.type === 'commande' && item\.data && \(item\.data\.statut === 'livré' \|\| item\.data\.statut === 'livre'\)[\s\S]{0,160}drop\|conf:/.test(CODE_REJEU));
   }
-  test('caisse HT/TTC (décision de Borhen corrigée) : l\'enlèvement envoie p_montant_ttc (TTC payé), jamais l\'ancien p_montant_ht seul', /p_montant_ttc: m\.montant/.test(CODE_DROP) && /p_montant_ht: mht/.test(CODE_DROP));
+  test('caisse (v7.5.217, décision de Borhen du 15/12) : l\'enlèvement envoie le montant RÉELLEMENT payé en dépense (p_montant_ttc) ET en coût HT (p_montant_ht)', /p_montant_ttc: m\.montant/.test(CODE_DROP) && /p_montant_ht: m\.montant/.test(CODE_DROP));
 
   {
     // avis chatgpt-review n° 3 sur 77441b6 : livraison partielle — vente reconnue = pièces livrées seulement (calcul par la base)
