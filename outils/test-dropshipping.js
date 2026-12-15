@@ -326,6 +326,24 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     const f = bac.dropPiecesAdminHtml({ ok: true, vente_ht: 600, cout_ht: 205, marge_ht: 395, pieces: [{ libelle: 'Matelas fictif', provenance: 'fournisseur', fournisseur: 'Fournisseur fictif A', achat_id: 31, depense_id: 'drop-31', depense_montant: 198, montant_paye_ht: 165, montant_paye_ttc: 198, prix_prevu_ht: 160, mode: 'especes', paye_at: '2026-11-27T08:00:00Z', ticket_path: 'livreur-test/D1/t.jpg', livraison: 'livree', cout_ht: 165, fige: true }] });
     test('fiche, ANCIEN achat (dépense 198 = TTC saisi) : payé 198 (caisse, espèces), TTC comptable 198, coût 165 HT, ticket, marge', /À prendre chez Fournisseur fictif A/.test(f) && /payé <strong>198 €<\/strong> \(caisse, espèces\) · TTC comptable 198 € · coût <strong>165 € HT<\/strong> \(prévu 160 € HT\)/.test(f) && /dropVoirTicket\('livreur-test\/D1\/t\.jpg'\)/.test(f) && /marge 395 € HT/.test(f), f);
     // v7.5.217 (avis Codex sur d0dd8d2, point 1) : le « payé » = la DÉPENSE RÉELLEMENT ENREGISTRÉE, jamais le TTC comptable
+    // v7.5.220 : commande NON livrée sans provenance (auto = false, ex. GLS) : « sera déclarée à la livraison », plus « non déclarée »
+    {
+      const sans = { libelle: 'Lit fictif' };
+      const h = (statut, piece, auto) => bac.dropPiecesAdminHtml({ ok: true, statut, pieces: [Object.assign({}, sans, piece || {})] }, null, auto);
+      test('fiche, commande non livrée (en-attente, GLS, sans pièce déclarée) : « provenance : sera déclarée à la livraison », plus « non déclarée »',
+        /provenance : sera déclarée à la livraison/.test(h('en-attente', null, false)) && !/non déclarée/.test(h('en-attente', null, false)), h('en-attente', null, false));
+      test('fiche, autres statuts clairement non livrés (en-cours, en-route, préparée, urgent, en_attente) : même libellé',
+        ['en-cours', 'en-route', 'préparée', 'préparé', 'urgent', 'en_attente'].every((st) => /sera déclarée à la livraison/.test(h(st, null, false))));
+      test('fiche, commande LIVRÉE sans provenance : « provenance non déclarée » comme avant',
+        /provenance non déclarée/.test(h('livré', null, false)) && !/sera déclarée/.test(h('livré', null, false)));
+      test('fiche, statut absent, inattendu, annulé, reporté, absent : ancien libellé « non déclarée » gardé',
+        [undefined, '', 'zzz', 'annulé', 'reporté', 'absent'].every((st) => /provenance non déclarée/.test(h(st, null, false))));
+      test('fiche, pièce déjà livrée sur une commande non livrée : ancien libellé gardé (prudence)', /provenance non déclarée/.test(h('en-attente', { livraison: 'livree' }, false)));
+      test('fiche, commande non livrée AVEC provenance connue : libellé de la provenance inchangé',
+        /Dépôt — stock BMS/.test(h('en-attente', { provenance: 'depot' }, false)) && !/sera déclarée/.test(h('en-attente', { provenance: 'depot' }, false))
+        && /Dépôt — stock tampon \(Fournisseur fictif T\)/.test(h('en-attente', { provenance: 'tampon', fournisseur: 'Fournisseur fictif T' }, false)) && /Déjà dans le camion/.test(h('en-attente', { provenance: 'camion' }, false)));
+      test('fiche, commande non livrée en mode automatique : texte « décidée au passage Livré » inchangé', /provenance décidée au passage/.test(h('en-attente', null, true)));
+    }
     const P49 = (plus) => Object.assign({ libelle: 'Lit fictif', provenance: 'fournisseur', fournisseur: 'Fournisseur fictif L', achat_id: 32, depense_id: 'drop-32', depense_montant: 185, montant_paye_ht: 185, montant_paye_ttc: 222, prix_prevu_ht: 185, mode: 'especes', livraison: 'livree', cout_ht: 185, fige: true }, plus || {});
     const fN = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49()] });
     test('fiche, NOUVEL achat (049 : 185 payés, TTC comptable 222) : « payé 185 € (caisse) », 222 seulement en TTC comptable', /payé <strong>185 €<\/strong> \(caisse, espèces\) · TTC comptable 222 € · coût <strong>185 € HT<\/strong>/.test(fN) && !/payé <strong>222/.test(fN), fN);

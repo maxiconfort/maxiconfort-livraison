@@ -421,9 +421,9 @@ const H = (iso) => Date.parse(iso);
     b2.etat = 'ok'; await L.bac.rptCharger(true); await attendre();
     test('retour du réseau : la trace part une fois, file vidée', (b2.reports['#9001'] || []).length === 1 && L.bac.rptAttente().length === 0);
     const sw = fs.readFileSync(path.join(racine, 'service-worker.js'), 'utf8');
-    test('version v7.5.219 (CACHE_VERSION et 1re ligne de l\'en-tête du service worker)', /const CACHE_VERSION = 'maxiconfort-v7-5-219';/.test(sw) && /^\/\/ v7\.5\.219 - [^\n]*report/im.test(sw));
+    test('version v7.5.221 (CACHE_VERSION et 1re ligne de l\'en-tête du service worker)', /const CACHE_VERSION = 'maxiconfort-v7-5-221';/.test(sw) && /^\/\/ v7.5.221 - [^\n]*report/im.test(sw));
     const doc = fs.readFileSync(path.join(racine, 'CLAUDE.md'), 'utf8');
-    test('CLAUDE.md : section « Suivi des reports (v7.5.219 », migration 050 NON appliquée', /## Suivi des reports \(v7\.5\.219/.test(doc) && /050_suivi_reports\.sql/.test(doc) && /NON appliquée/i.test(doc));
+    test('CLAUDE.md : section « Suivi des reports (v7.5.221 », migration 050 NON appliquée', /## Suivi des reports \(v7.5.221/.test(doc) && /050_suivi_reports\.sql/.test(doc) && /NON appliquée/i.test(doc));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════
