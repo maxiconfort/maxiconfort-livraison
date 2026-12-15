@@ -591,6 +591,10 @@ html .cmd-quick.active,html .cmd-quick.on,html .cmd-quick[style*="var(--blue)"]{
 .cmdf-periode .seg-d{flex:0 0 auto}
 .cmdf-filtres{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
 .cmdf-total{font-size:13px;color:var(--gris);margin:0 2px 8px}
+.cmdf-ca{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline;background:var(--carte);border-radius:16px;box-shadow:var(--ombre);padding:10px 14px;margin:0 0 10px}
+.cmdf-ca .t{font-size:12px;color:var(--gris);flex:1 1 100%}
+.cmdf-ca b{font-size:20px}
+.cmdf-ca span{font-size:13px;color:var(--gris)}
 th.cmdf-tri{cursor:pointer;user-select:none;white-space:nowrap}
 th.cmdf-tri:hover{color:var(--texte)}
 .cmdf-fl{display:inline-block;min-width:12px;margin-left:4px;color:var(--texte)}
@@ -1043,6 +1047,7 @@ html .nav-plus .ni{font-size:14.5px}
     <div id="cmd-stats-jour" style="margin-bottom:12px"></div>
 
     <div class="cmdf-total" id="cmdf-total"></div>
+    <div class="cmdf-ca" id="cmdf-ca" style="display:none"></div>
     <div class="tw" id="cmd-table-wrap" style="overflow:visible">
       <table>
         <thead><tr><th>#</th><th>Client</th><th>Adresse</th><th>Produit</th><th>Montant</th><th>Paiement</th><th>Origine</th><th class="cmdf-tri" data-tri="prise" onclick="cmdfTrierPar('prise')" title="Trier par date de prise">📅 Date prise<span class="cmdf-fl"></span></th><th class="cmdf-tri" data-tri="livraison" onclick="cmdfTrierPar('livraison')" title="Trier par date de livraison">🚚 À livrer le<span class="cmdf-fl"></span></th><th>Livreur</th><th>Statut</th><th></th></tr></thead>
@@ -4671,7 +4676,8 @@ function annDemanderMotif(cmd, suite) {
 // prix d'origine quand on l'ouvre et qu'on la réenregistre. L'application n'envoie jamais ce marqueur à la base : aucun
 // appareil, même avec un ancien catalogue en mémoire, ne peut donc remettre l'offre en vente.
 var AO_LIBELLE = 'ANCIENNE OFFRE — NE PLUS UTILISER';
-function aoEst(p) { return !!(p && p.ancienneOffre === true); }
+// v7.5.214 : une fiche MASQUÉE (actif = false dans la base) suit la même règle qu'une ancienne offre.
+function aoEst(p) { return !!(p && (p.ancienneOffre === true || p.actif === false)); }
 function aoDepuisBase(r) { return !!(r && r.ancienne_offre === true); }
 function aoSelectionnables(liste) { return (liste || []).filter(function(p) { return !aoEst(p); }); }
 function aoCommande(cmd, liste) {
@@ -6332,6 +6338,48 @@ function dropAutoPourDe(auto, roleS, c) { if (!auto || roleS === 'collab') retur
 function dropAutoPour(cmdId) {
   try { return dropAutoPourDe(dropAutoConnu() && dropModuleActif(), (typeof role !== 'undefined') ? role : '', dropCmdDe(cmdId)); } catch(e) { return false; }
 }
+// v7.5.215 (remontée du livreur, 08/12 : « Livré » refusé en tournée) : la lecture ne vaut que 15 min et rien ne la relançait quand
+// le téléphone restait posé → au clic, contrôles pièce par pièce d'avant → « Livré » refusé (provenance manquante). La règle des
+// 15 min est GARDÉE ; au « Livré », une lecture périmée (ou jamais réussie) est d'abord RELUE, puis le geste est repris tout seul.
+// Sans réponse (pas de réseau) : le geste est repris quand même et les contrôles d'avant s'appliquent, comme avant.
+var _dropAutoAttente = null, _dropAutoAbandon = false, _dropAutoReprise = false, DROP_AUTO_ATTENTE_MS = 8000;
+function dropAutoARelire(cmdId) {
+  if (!cmdId || _dropAutoReprise || dropAutoEtat === false || !(_dropAutoLuA > 0) || dropAutoConnu()) return false;
+  if (!dropModuleActif() || (typeof role !== 'undefined' && role === 'collab')) return false;
+  return dropCmdConcernee(dropCmdDe(cmdId));
+}
+// vrai = « Livré » mis en attente (`reprendre` sera appelée une seule fois, après la réponse ou après le délai)
+function dropAutoAvantLivre(cmdId, reprendre) {
+  if (!dropAutoARelire(cmdId)) return false;
+  if (_dropAutoAttente) {
+    // second appui sur la MÊME livraison : ignoré. Appui sur une AUTRE : les deux sont abandonnées, pour que la signature de la
+    // première ne s'ouvre jamais devant un autre client
+    if (_dropAutoAttente !== cmdId) { _dropAutoAbandon = true; toast('✋ Rien n\'est validé : attendez quelques secondes, puis retouchez « Livré » sur la bonne livraison', 'err'); }
+    return true;
+  }
+  toast('⏳ Vérification en cours, patientez quelques secondes…', 'info');
+  _dropAutoAttente = cmdId; _dropAutoAbandon = false;
+  var fait = false;
+  var fin = function() {
+    if (fait) return;
+    fait = true; _dropAutoAttente = null;
+    if (_dropAutoAbandon) { _dropAutoAbandon = false; return; }
+    _dropAutoReprise = true;
+    try { reprendre(); } catch(e) { console.warn('[livré] reprise :', e && e.message); }
+    _dropAutoReprise = false;
+  };
+  setTimeout(fin, DROP_AUTO_ATTENTE_MS);
+  dropAutoVerifier(true).then(fin, fin);
+  return true;
+}
+// application au premier plan : lecture gardée fraîche (retour sur l'application, puis toutes les 5 min)
+function dropAutoEntretenir() {
+  if (typeof role === 'undefined' || !role || role === 'collab' || !dropModuleActif()) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  if (Date.now() - _dropAutoLuA < 60000) return;   // au plus une lecture par minute (allers-retours avec le GPS)
+  var avant = dropAutoConnu();
+  dropAutoVerifier(true).then(function(a) { if (a !== avant) dropRafraichir(); }, function() {});
+}
 // v7.5.212 : LISTE DU MATIN (base : liv_liste_matin, même règle que le « Livré », dans l'ordre des arrêts ; AUCUN prix) —
 // « Au dépôt : … » / « À acheter chez <fournisseur> : … » / « À régulariser » (bureau). Affichée en tête de « Ma tournée »
 // quand l'interrupteur est allumé ; relue au plus toutes les 2 min. Pure : L = réponse de la base.
@@ -7503,10 +7551,26 @@ async function dropTamponRejouer() {
   finally { _dropTamponEnvoi = false; }
 }
 // fiche commande et détail de tournée (admin) : provenance, fournisseur, prix payé, mode, photo du ticket, heure, marge
-function dropPiecesAdminHtml(m) {
+// v7.5.216 : « prévu » (liste du matin) affiché tant qu'une pièce n'a pas de provenance. Pure : prevu = lignes de liv_liste_matin
+// (libelle, source camion/depot/acheter/a_regulariser, fournisseur) de cette commande ; auto = la base décide au « Livré ».
+function dropPrevuLib(l) {
+  if (!l) return null;
+  if (l.source === 'depot') return 'prévu : au dépôt';
+  if (l.source === 'camion') return 'prévu : déjà dans le camion';
+  if (l.source === 'acheter') return 'prévu : à acheter chez ' + (l.fournisseur || 'le fournisseur');
+  if (l.source === 'a_regulariser') return null;
+  return null;
+}
+function dropPiecesAdminHtml(m, prevu, auto) {
   if (!m || !m.ok) return '';
+  var _pr = (prevu || []).slice();
   return '<div style="font-size:12px;margin-top:6px">' + (m.pieces || []).map(function(p) {
-    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : '<span style="color:var(--orange)">provenance non déclarée</span>') +
+    var _lib = null;
+    if (!p.livraison) {   // une pièce déjà déclarée (non livrée) consomme aussi sa ligne : la liste en contient une pour elle
+      var _k = _pr.findIndex(function(l) { return l && l.libelle === p.libelle; });
+      if (_k >= 0) { var _l = _pr.splice(_k, 1)[0]; if (!p.provenance) _lib = dropPrevuLib(_l); }
+    }
+    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || '')) ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>'))) +
       (p.source === 'tampon' ? ' · lot du stock tampon' : '') +
       (p.montant_paye_ht != null ? ' · payé <strong>' + dropEur(p.montant_paye_ttc != null ? p.montant_paye_ttc : p.montant_paye_ht) + ' TTC</strong> (caisse, ' + (p.mode === 'cb' ? 'CB' : 'espèces') + ') · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
       (p.paye_at ? ' · ' + new Date(p.paye_at).toLocaleString('fr-FR') : '') +
@@ -7528,7 +7592,7 @@ async function dropFicheCommande(cmdId) {
   // commande « livré » : la déduction a pu être refusée « stock_tampon_epuise » (lot épuisé APRÈS la confirmation). Issue :
   // la dérogation motivée de l'administrateur (base : drop_tampon_corriger, refusée « lot_disponible » si le lot couvre la pièce).
   var aTc = livEstLivre(r.corps.statut) ? (r.corps.pieces || []).filter(dropPieceTamponCamionBloquee) : [];
-  div.innerHTML = '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces et marge</div>' + dropPiecesAdminHtml(r.corps) +
+  div.innerHTML = '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces et marge</div>' + dropPiecesAdminHtml(r.corps, null, dropAutoPour(cmdId)) +
     (aConf ? '<div style="margin-top:8px;font-size:12px;color:var(--t2)">Pièces non confirmées : la base refuse « Livré ». ' +
       '<button class="btn btn-sm" onclick="dropDeroger(\'' + dropEchap(cmdId) + '\')">🔓 Autoriser « Livré » sans confirmation (motif)</button></div>' : '') +
     aTc.map(function(p) {
@@ -7574,10 +7638,12 @@ async function dropTourneeDetail(t) {
   div.id = 'td-drop'; div.innerHTML = '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces (dropshipping)</div><div id="td-drop-liste" style="font-size:12px;color:var(--t3)">Chargement…</div></div>';
   if (!div.parentNode) det.appendChild(div);
   var html = '';
+  var _auto = await dropAutoVerifier(false), _lm = null;
+  if (_auto) { var _rl = await dropRpc('liv_liste_matin', { p_tournee_id: t.id }); if (_rl.httpOk && _rl.corps && _rl.corps.ok) _lm = _rl.corps.lignes || []; }
   for (var i = 0; i < (t.stops || []).length; i++) {
     var s = t.stops[i]; if (!s || !s.cmdId) continue;
     var r = await dropRpc('drop_marge_commande', { p_cmd_id: s.cmdId });
-    if (r.httpOk && r.corps && r.corps.ok) html += '<div style="margin-top:8px;color:var(--text)"><strong>' + (i + 1) + '. ' + dropEchap(s.client) + ' (' + dropEchap(s.cmdId) + ')</strong>' + dropPiecesAdminHtml(r.corps) + '</div>';
+    if (r.httpOk && r.corps && r.corps.ok) html += '<div style="margin-top:8px;color:var(--text)"><strong>' + (i + 1) + '. ' + dropEchap(s.client) + ' (' + dropEchap(s.cmdId) + ')</strong>' + dropPiecesAdminHtml(r.corps, _lm ? _lm.filter(function(l) { return l.cmd_id === s.cmdId; }) : null, _auto) + '</div>';
   }
   if (typeof currentTourneeId !== 'undefined' && currentTourneeId !== t.id) return;
   var l = document.getElementById('td-drop-liste'); if (l) l.innerHTML = html || 'Aucune pièce.';
@@ -9167,12 +9233,14 @@ function afficherBannerRealtimeDeconnecte() {
 }
 
 // v7.1 : Forcer reconnexion si onglet redevient actif
+setInterval(function() { try { if (typeof dropAutoEntretenir === 'function') dropAutoEntretenir(); } catch(e) {} }, 300000); // v7.5.215 : toutes les 5 min, au premier plan
 document.addEventListener('visibilitychange', function() {
   cmdVisibilite(document.visibilityState); // v7.5.154 : longue veille → preuve de chargement complet retirée
   if (document.visibilityState === 'visible' && !sbRealtimeIsConnected) {
     console.log('[Realtime] Onglet actif → reconnexion');
     sbStartRealtime();
   }
+  if (document.visibilityState === 'visible' && typeof dropAutoEntretenir === 'function') { try { dropAutoEntretenir(); } catch(e) {} } // v7.5.215
   // v7.5.211 : aucune lecture onglet caché ; au retour, rattrapage (au plus une lecture complète par minute, hors pause après erreur)
   if (document.visibilityState === 'visible' && typeof role !== 'undefined' && role) {
     try { if (typeof sbChargerTout === 'function') sbChargerTout().then(function(fait) { if (fait) { renderCmds(); renderDash(); } }); } catch(e) {}
@@ -9945,8 +10013,8 @@ const ROLES = {
     cachees:['sante','arrivages'],
     kpis:[
       {c:'bl',i:'📦',get:()=>commandes.length,l:'Commandes total'},
-      {c:'gr',i:'💶',get:()=>commandes.filter(x=>x.statut==='livré').reduce((s,x)=>s+x.prix,0)+' €',l:'CA livré'},
-      {c:'or',i:'✅',get:()=>commandes.filter(x=>x.statut==='livré'&&x.stpaie==='Payé').reduce((s,x)=>s+x.prix,0)+' €',l:'Encaissé'},
+      {c:'gr',i:'💶',get:()=>commandes.filter(caCompte).reduce((s,x)=>s+x.prix,0)+' €',l:'CA livré'},
+      {c:'or',i:'✅',get:()=>commandes.filter(x=>caCompte(x)&&x.stpaie==='Payé').reduce((s,x)=>s+x.prix,0)+' €',l:'Encaissé'},
       {c:'re',i:'⏳',get:()=>commandes.filter(x=>x.statut==='en-attente').length,l:'En attente'},
     ],
     topBtn:{l:'+ Nouvelle commande',fn:'openNewCmd()'},
@@ -10444,7 +10512,7 @@ function renderDashGLSRetard() {
     var tk = c.trackingTransporteur || c.tracking_transporteur || '';
     html += '<div style="background:#fff;border:1px solid rgba(139,0,0,.2);border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
       '<div style="flex:1;min-width:180px">' +
-        '<div style="font-size:13px;font-weight:800;color:#333">#' + c.id + ' · ' + (c.client||'?') + ' · ' + (parseFloat(c.prix)||0).toLocaleString('fr-FR') + ' €</div>' +
+        '<div style="font-size:13px;font-weight:800;color:#333">#' + c.id + ' · ' + arrEsc(c.client||'?') + ' · ' + (parseFloat(c.prix)||0).toLocaleString('fr-FR') + ' €</div>' +
         '<div style="font-size:11px;color:#666;margin-top:2px">📅 Livraison prévue ' + dAff + ' · <span style="color:#8B0000;font-weight:700">J+' + jours + '</span> · 📦 ' + tk + '</div>' +
       '</div>' +
       '<div style="display:flex;gap:6px">' +
@@ -11242,8 +11310,8 @@ function renderCmds(list) {
     return `
     <tr onclick="ouvrirCmd('${c.id}')" style="${isSAV?(isRemb?'background:rgba(163,45,45,.06)':'background:rgba(255,180,71,.06)'):''}">
       <td>${idCell}</td>
-      <td><div class="td-m">${c.client}</div><div class="td-s">${c.tel}</div></td>
-      <td style="font-size:12px">${c.adresse}</td>
+      <td><div class="td-m">${arrEsc(c.client)}</div><div class="td-s">${arrEsc(c.tel)}</div></td>
+      <td style="font-size:12px">${arrEsc(c.adresse)}</td>
       <td style="font-size:12px">${c.produit}</td>
       <td>${montantCell}</td>
       <td>${paiBadge(c) || pBdg(c.stpaie)}</td>
@@ -11441,6 +11509,19 @@ function cmdfTotal(list, roleCourant) {
   var annulees = list.some(function (c) { return c.statut === 'annulé'; });
   return txt + ' · ' + s.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' €' + (annulees ? ' (hors annulées)' : '');
 }
+// Encart « Chiffre d'affaires » de la sélection (administrateur seulement) : TTC = somme des montants (annulées exclues, remboursements négatifs), HT = TTC ÷ 1,2 (TVA 20 %).
+function cmdfCA(list, roleCourant) {
+  if (roleCourant !== 'admin') return null;
+  // Comme la case « Décembre » (v7.5.44) : un SAV (origine « SAV - … ») n'est pas une vente, rien à encaisser → hors ventes et hors chiffre d'affaires.
+  list = list.filter(function (c) { return String(c.origine || '').toUpperCase().indexOf('SAV') !== 0; });
+  var ttc = Math.round(list.reduce(function (a, c) { return a + cmdfMontant(c); }, 0) * 100) / 100;
+  return { n: list.filter(function (c) { return c.statut !== 'annulé' && !(c.origine && c.origine.indexOf('Remboursement') >= 0); }).length, annulees: list.filter(function (c) { return c.statut === 'annulé'; }).length, ttc: ttc, ht: Math.round(ttc / 1.2 * 100) / 100 };
+}
+function cmdfLibelleCA(e, statut, anneeCourante) {
+  var p = (e.du || e.au) ? cmdfLibellePeriode(e, anneeCourante) : 'toutes dates';
+  var champ = e.champ === 'livraison' ? 'date de livraison' : 'date de prise';
+  return 'Chiffre d\'affaires · ' + (statut ? 'statut « ' + statut + ' »' : 'tous statuts') + ' · ' + p + ' (' + champ + ')';
+}
 // ── Liaison avec la page (DOM) ──
 function cmdfEtatCourant() { if (!cmdfEtat) cmdfEtat = cmdfLire(); return cmdfEtat; }
 function cmdfMajPage() {
@@ -11576,6 +11657,13 @@ function cmdAppliquerFiltres() {
   list = cmdfTrier(list, cmdfE); // v7.5.190
   var tot = document.getElementById('cmdf-total');
   if (tot) tot.textContent = cmdfTotal(list, typeof role === 'undefined' ? null : role); // montant : administrateur seulement
+  var caBox = document.getElementById('cmdf-ca');
+  if (caBox) {
+    var ca = cmdfCA(list, typeof role === 'undefined' ? null : role);
+    var eur = function (v) { return v.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
+    caBox.style.display = ca ? '' : 'none';
+    if (ca) caBox.innerHTML = '<div class="t">' + cmdfLibelleCA(cmdfE, statut, new Date().getFullYear()) + '</div><b>' + ca.n + (ca.n > 1 ? ' ventes' : ' vente') + '</b><b>' + eur(ca.ht) + ' HT</b><b>' + eur(ca.ttc) + ' TTC</b>' + (ca.annulees ? '<span>' + ca.annulees + ' annulée' + (ca.annulees > 1 ? 's' : '') + ' non comptée' + (ca.annulees > 1 ? 's' : '') + '</span>' : '');
+  }
   cmdfMajPage();
   renderCmds(list);
 }
@@ -11825,10 +11913,10 @@ function suiviAppliquerFiltres() {
     return '<tr onclick="ouvrirCmd(\''+c.id+'\')" style="cursor:pointer" data-cmdid="'+c.id+'">'+
       '<td style="text-align:center;padding:4px 8px" onclick="event.stopPropagation()">'+chkHtml+'</td>'+
       '<td style="color:var(--t3);font-size:12px">'+c.id+'</td>'+
-      '<td><div class="td-m">'+(c.client||'')+'</div>'+
-        ((c.tel||'') ? '<a href="tel:'+String(c.tel).replace(/[^0-9+]/g,'')+'" onclick="event.stopPropagation()" title="Appeler le client" class="td-s" style="color:var(--blue);text-decoration:none">📞 '+c.tel+'</a>' : '<div class="td-s">—</div>')+
+      '<td><div class="td-m">'+arrEsc(c.client||'')+'</div>'+
+        ((c.tel||'') ? '<a href="tel:'+String(c.tel).replace(/[^0-9+]/g,'')+'" onclick="event.stopPropagation()" title="Appeler le client" class="td-s" style="color:var(--blue);text-decoration:none">📞 '+arrEsc(c.tel)+'</a>' : '<div class="td-s">—</div>')+
       '</td>'+
-      '<td style="font-size:12px">'+(c.adresse||'')+'</td>'+
+      '<td style="font-size:12px">'+arrEsc(c.adresse||'')+'</td>'+
       '<td style="font-size:12px;white-space:nowrap">'+dateAffich+'</td>'+
       '<td>'+transpoBdg+'</td>'+
       '<td>'+tracking+'</td>'+
@@ -11961,7 +12049,7 @@ function suiviRenderModalBody(selectedDate) {
   html += '<div style="background:var(--bg2);padding:11px 13px;border-radius:8px;margin-bottom:14px">';
   html += '<div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:4px">📋 Sélection</div>';
   html += '<div style="font-size:14px;font-weight:800;color:var(--text)">' + cmds.length + ' commande(s) — ' + totalMontant.toFixed(0) + ' €</div>';
-  html += '<div style="font-size:11px;color:var(--t3);margin-top:4px">' + cmds.slice(0, 4).map(function(c){ return c.client; }).join(', ') + (cmds.length > 4 ? ' + ' + (cmds.length - 4) + ' autres' : '') + '</div>';
+  html += '<div style="font-size:11px;color:var(--t3);margin-top:4px">' + cmds.slice(0, 4).map(function(c){ return arrEsc(c.client); }).join(', ') + (cmds.length > 4 ? ' + ' + (cmds.length - 4) + ' autres' : '') + '</div>';
   html += '</div>';
 
   html += '<div style="margin-bottom:14px">';
@@ -12476,7 +12564,7 @@ async function santeRender() {
       lignes.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--brd);font-size:13px">' +
         '<div style="display:flex;align-items:center;gap:10px;flex:1">' +
           '<span style="font-size:20px">' + p.icon + '</span>' +
-          '<div><div style="font-weight:700">' + p.nom + '</div>' +
+          '<div><div style="font-weight:700">' + arrEsc(p.nom) + '</div>' +
           '<div style="font-size:11px;color:var(--t3)">J+' + p.delai + ' jours · ' + d.cmds.length + ' cmd' + (d.cmds.length > 1 ? 's' : '') + '</div></div>' +
         '</div>' +
         '<div style="font-weight:800;color:' + (d.total > 0 ? 'var(--green)' : 'var(--t3)') + ';font-size:15px">' + d.total.toLocaleString('fr-FR') + ' €</div>' +
@@ -12502,7 +12590,7 @@ async function santeRender() {
         '<div style="display:flex;align-items:center;gap:10px;flex:1">' +
           '<span style="font-size:18px">' + v.platformIcon + '</span>' +
           '<div><div style="font-weight:700">' + dateAffich + '</div>' +
-          '<div style="font-size:11px;color:var(--t3)">' + v.platformNom + ' · ' + v.id + ' ' + (v.client||'') + '</div></div>' +
+          '<div style="font-size:11px;color:var(--t3)">' + v.platformNom + ' · ' + v.id + ' ' + arrEsc(v.client||'') + '</div></div>' +
         '</div>' +
         '<div style="font-weight:800;color:var(--green);font-size:15px">' + v.montant.toLocaleString('fr-FR') + ' €</div>' +
       '</div>';
@@ -12637,7 +12725,7 @@ async function marketplaceRender() {
   html += santeMarketplaces.map(function(p, idx) {
     return '<div style="display:grid;grid-template-columns:60px 1fr 90px 90px 80px;gap:10px;padding:10px 12px;align-items:center;border-bottom:1px solid var(--brd);background:' + (idx % 2 === 0 ? 'var(--bg)' : 'transparent') + '">' +
       '<div style="font-size:24px;text-align:center">' + p.icon + '</div>' +
-      '<div style="font-weight:700;font-size:14px">' + p.nom + (p.isDefault ? ' <span style="font-size:10px;color:var(--t3);font-weight:500">(défaut)</span>' : '') + '</div>' +
+      '<div style="font-weight:700;font-size:14px">' + arrEsc(p.nom) + (p.isDefault ? ' <span style="font-size:10px;color:var(--t3);font-weight:500">(défaut)</span>' : '') + '</div>' +
       '<input type="number" min="0" max="90" value="' + p.delai + '" data-pid="' + p.id + '" onchange="marketplaceUpdateDelai(this)" style="padding:7px 9px;border:1px solid var(--brd2);border-radius:var(--r);font-size:13px;width:100%;font-family:var(--font)" title="Délai en jours">' +
       '<label style="display:flex;align-items:center;justify-content:center;gap:4px;cursor:pointer;font-size:12px"><input type="checkbox" data-pid="' + p.id + '" onchange="marketplaceToggleOuvres(this)" ' + (p.joursOuvres ? 'checked' : '') + ' style="cursor:pointer">ouvrés</label>' +
       '<div style="text-align:right">' + (!p.isDefault ? '<button onclick="marketplaceSupprimer(\'' + p.id + '\')" style="padding:5px 10px;border-radius:6px;border:1px solid var(--red);background:var(--rl);color:var(--rd);cursor:pointer;font-size:12px;font-family:var(--font)">🗑</button>' : '') + '</div>' +
@@ -12724,7 +12812,7 @@ function buildProduitOptions() {
   const icons = {'Canapé':'🛋','Ensemble':'🛏','Matelas':'🧸','Lit coffre':'🗄','Lit':'🏠','Lit superposé':'🪜','Sommier':'🛏'};
   return Object.entries(cats).map(([cat,ps]) =>
     '<optgroup label="'+(icons[cat]||'📦')+' '+cat+'">'+
-    ps.map(p=>'<option value="'+p.id+'">'+p.nom+' — '+p.prix+' €</option>').join('')+
+    ps.map(p=>'<option value="'+p.id+'">'+ arrEsc(p.nom)+' — '+p.prix+' €</option>').join('')+
     '</optgroup>'
   ).join('');
 }
@@ -13184,7 +13272,7 @@ function saveCmd() {
   }
   // v7.5.72 : auto-planification — range la commande dans la tournée de sa date de
   // livraison (IDF/RANOU uniquement). La carte de tournée passe au vert à 13 clients.
-  autoPlanifierTournee(cmdData);
+  autoPlanifierTournee(cmdData, _ancienneDateLiv); // v7.5.214 : l'ancienne date permet de savoir si la date a VRAIMENT changé (SAV)
 }
 
 // Appel Edge Function send-cmd-sms (non bloquant, dedupe cote serveur)
@@ -13282,7 +13370,7 @@ function ouvrirCmd(id) {
     '</div>'+
     '<div class="psec">Livraison</div>'+
     '<div style="background:var(--bg);border-radius:var(--r);padding:12px;margin-bottom:14px">'+
-      '<div class="prow"><span class="pk">Adresse</span><span class="pv">'+c.adresse+'</span></div>'+
+      '<div class="prow"><span class="pk">Adresse</span><span class="pv">'+ arrEsc(c.adresse)+'</span></div>'+
       '<div class="prow"><span class="pk">Date</span><span class="pv">'+fmtDate(c.date)+'</span></div>'+
       (c.etage?'<div class="prow"><span class="pk">Étage</span><span class="pv">'+c.etage+(c.asc==='Oui'?' · Asc. ✓':'')+'</span></div>':'')+
       (c.code?'<div class="prow"><span class="pk">Code porte</span><span class="pv">'+c.code+'</span></div>':'')+
@@ -13897,8 +13985,8 @@ function savOuvrir(cmdOrigineId) {
   // Recap commande origine
   var recap = document.getElementById('sav-cmd-recap');
   if (recap) {
-    recap.innerHTML = '<div><strong>' + c.client + '</strong> · <span style="color:var(--t3)">' + (c.tel||'') + '</span></div>' +
-                      '<div style="font-size:12px;color:var(--t2);margin-top:4px">' + c.id + ' · ' + (c.adresse||'') + '</div>' +
+    recap.innerHTML = '<div><strong>' + arrEsc(c.client) + '</strong> · <span style="color:var(--t3)">' + arrEsc(c.tel||'') + '</span></div>' +
+                      '<div style="font-size:12px;color:var(--t2);margin-top:4px">' + c.id + ' · ' + arrEsc(c.adresse||'') + '</div>' +
                       '<div style="font-size:12px;color:var(--t3);margin-top:2px">' + (c.produit||'') + ' · ' + (c.prix||0) + ' €</div>';
   }
   // Peupler le select produit a livrer (catalogue)
@@ -13959,6 +14047,7 @@ async function savCreer() {
   var type = _savTypeSelected;
   var produitReprisInput = document.getElementById('sav-produit-repris').value.trim();
   var motif = document.getElementById('sav-motif').value.trim();
+  var _savDateSaisie = !!document.getElementById('sav-date').value; // avis chatgpt-review PR 50 sur d095ac7 (point 2) : « date saisie ou non » est décidé ICI, avant toute attente (le champ peut changer ensuite)
   var dateSav = document.getElementById('sav-date').value || new Date().toISOString().split('T')[0];
   var frais = parseFloat(document.getElementById('sav-frais').value) || 0;
   // v7.5.3 : remboursement
@@ -14067,12 +14156,17 @@ async function savCreer() {
 
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
-  await sbSaveCommande(newCmd);
+  var _rSav = await sbSaveCommande(newCmd);
+  // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
+  // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
+  var _savTourneeId = (_savDateSaisie && type !== 'remboursement' && !(_rSav && _rSav.definitif)) ? savRangerTournee(newCmd) : null;
+  // point 1 : on affiche la date de la tournée réellement utilisée, pas celle lue avant l'attente
+  var _savTourneeDate = _savTourneeId ? ((tournees.find(function(x){ return x && x.id === _savTourneeId; }) || {}).date || dateSav) : dateSav;
   closeModal('m-sav');
   renderCmds(); renderDash();
   var toastMsg = type === 'remboursement'
     ? '💸 SAV Remboursement créé (' + savId + ') — −' + montantRemb + ' € en ' + modeRemb
-    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — à ajouter à une tournée';
+    : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — ' + (_savTourneeId ? 'rangé dans la tournée du ' + _savTourneeDate.split('-').reverse().join('/') + ' (' + _savTourneeId + ')' : 'à ajouter à une tournée');
   toast(toastMsg, 'ok');
   setTimeout(function(){ ouvrirCmd(savId); }, 300);
 }
@@ -14173,7 +14267,7 @@ function populateCmdChecklist() {
         return '<label class="trn-cmd-row" onclick="event.stopPropagation()">' +
           '<input type="checkbox" id="chk-' + c.id + '" value="' + c.id + '" data-prix="' + prix + '" data-date="' + (c.date || '') + '" data-cp="' + (cv.cp || '') + '" onchange="trnUpdateFooter()">' +
           '<div class="trn-cmd-main">' +
-            '<div class="trn-cmd-l1">' + c.id + ' · ' + (c.client || '?') + ' ' + datePill(c.date) + '</div>' +
+            '<div class="trn-cmd-l1">' + c.id + ' · ' + arrEsc(c.client||'?') + ' ' + datePill(c.date) + '</div>' +
             '<div class="trn-cmd-l2">' + (c.produit || '') + (c.date ? ' · ' + fmtDate(c.date) : '') + '</div>' +
             (paiBadge(c) ? '<div style="margin-top:3px">' + paiBadge(c) + '</div>' : '') + // v7.5.113
           '</div>' +
@@ -14380,8 +14474,31 @@ var TOURNEE_SEUIL_RENTABLE = 13;
 // v7.5.85b : déléguée à reconcilierTournees() — UNE seule logique de synchro Commandes <->
 // Tournées (ajout, déplacement par date, retrait des annulés/inéligibles, marquage livré).
 // Évite toute divergence entre « auto-planif à l'enregistrement » et « rattrapage au chargement ».
-function autoPlanifierTournee(cmd) {
-  try { reconcilierTournees(); } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
+// v7.5.214 : un SAV déjà rangé dans une tournée et dont on change la DATE suit sa date (la synchro le retire de l'ancienne tournée,
+// il est replacé dans celle de la nouvelle). Un SAV qui n'était dans aucune tournée n'y est pas mis d'office.
+function autoPlanifierTournee(cmd, ancienneDate) {
+  try {
+    // avis chatgpt-review PR 50 sur 0fff9f0 puis 21336a3 : on ne déplace le SAV QUE si sa date a RÉELLEMENT changé (ancienne date reçue de l'appelant
+    // comparée à la nouvelle) ; un SAV placé à la main dans une tournée d'une autre date n'est donc pas déplacé par une modification sans rapport.
+    // Un arrêt déjà livré (gardé par la synchro) ne compte pas.
+    // avis chatgpt-review PR 50 sur 03b8428 : UNE seule version de la commande (l'objet COURANT de la liste, que le temps réel a pu remplacer)
+    // pour comparer les dates ET pour la synchro
+    if (cmd && typeof commandes !== 'undefined' && Array.isArray(commandes)) cmd = commandes.find(function(c){ return c && c.id === cmd.id; }) || cmd;
+    var dateAvant = null;
+    if (cmd && String(cmd.id || '').indexOf('#SAV') === 0 && typeof tournees !== 'undefined') {
+      tournees.some(function(t){ return t && Array.isArray(t.stops) && t.stops.some(function(s){ if (s && s.cmdId === cmd.id && s.statut !== 'livré') { dateAvant = t.date; return true; } return false; }); });
+    }
+    reconcilierTournees();
+    var dateChangee = (ancienneDate !== undefined) && (String(ancienneDate || '') !== String(cmd.date || ''));
+    // v7.5.214 (retour de Borhen le 14/12 : « je modifie un ancien SAV, je mets la date d'aujourd'hui, ça ne rejoint pas la tournée ») :
+    // un ANCIEN SAV n'est dans aucune tournée (dateAvant === null) ; on le range donc aussi quand sa date a changé, ou quand il a une date
+    // d'aujourd'hui ou à venir et n'est dans aucune tournée. Jamais pour un SAV daté dans le passé et non modifié (pas de tournée passée ressuscitée),
+    // ni pour un remboursement, reconnu à son TYPE (origine « SAV - Reprise + Remboursement », comme à la création : un remboursement par avoir a un montant à 0, pas négatif) et, en plus, à un montant encaissé négatif.
+    if (cmd && String(cmd.id || '').indexOf('#SAV') === 0 && cmd.date && String(cmd.origine || '').indexOf('Remboursement') < 0 && (parseFloat(cmd.montantEnc) || 0) >= 0) {
+      var _dj = new Date(); var _ajd = _dj.getFullYear() + '-' + String(_dj.getMonth() + 1).padStart(2, '0') + '-' + String(_dj.getDate()).padStart(2, '0');
+      if (dateChangee || (dateAvant === null && String(cmd.date) >= _ajd)) savRangerTournee(cmd);
+    }
+  } catch(e) { console.warn('autoPlanifierTournee:', e.message); }
 }
 
 // v7.5.82 : RATTRAPAGE automatique au démarrage. Vérifie que TOUTE commande à livrer
@@ -14398,9 +14515,32 @@ function cmdEligibleTournee(cmd) {
   if (!cmd || !cmd.id) return false;
   if (!cmd.date || cmd.date.length < 10) return false;
   if ((cmd.transporteur || 'RANOU') === 'GLS') return false;
-  if (String(cmd.id).indexOf('#SAV') === 0) return false;
+  if (String(cmd.id).indexOf('#SAV') === 0 && !cmd._tourneeAuto) return false; // v7.5.214 : sauf SAV daté rangé à sa création (savRangerTournee)
   if (cmd.statut === 'livré' || cmd.statut === 'annulé') return false;
   return true;
+}
+
+// v7.5.214 (bug signalé par Borhen le 14/12) : un SAV enregistré AVEC une date de livraison rejoint la tournée de cette date.
+// Avant, la synchro automatique excluait tous les SAV (cmdEligibleTournee) : le SAV restait « à ajouter à une tournée » à la main.
+// On réutilise la synchro existante (reconcilierTournees, passe 2) : une SEULE logique d'ajout, rien de dupliqué. Le SAV est déclaré
+// éligible le temps d'UN appel (drapeau _tourneeAuto, retiré aussitôt, jamais enregistré) : les anciens SAV datés ne sont donc pas ramenés d'un coup.
+// Sans date saisie, ou pour un remboursement (rien à livrer ni à reprendre), le SAV n'est pas rangé. Renvoie l'identifiant de la tournée ou null.
+function savRangerTournee(cmd) {
+  try {
+    if (!cmd || String(cmd.id || '').indexOf('#SAV') !== 0) return null;
+    // avis chatgpt-review PR 50 sur 93b9720 (point 1) : UNE seule version de la commande pour tout (date, statut, drapeau, synchro) :
+    // l'objet COURANT de la liste (le temps réel a pu remplacer celui qu'on nous a passé, avec une autre date)
+    cmd = (typeof commandes !== 'undefined' && Array.isArray(commandes) && commandes.find(function(c){ return c && c.id === cmd.id; })) || cmd;
+    if (!cmd.date || cmd.date.length < 10) return null;
+    if (cmd.statut === 'livré' || cmd.statut === 'annulé') return null;
+    if (typeof tournees === 'undefined' || !Array.isArray(tournees)) return null;
+    // avis chatgpt-review PR 50 sur 7edc9c1 (point 2) : on ne déclare « rangé » que si la tournée porte bien la date du SAV
+    var chercher = function(){ var t = tournees.find(function(x){ return x && x.date === cmd.date && x.statut !== 'terminée' && Array.isArray(x.stops) && x.stops.some(function(s){ return s && s.cmdId === cmd.id && s.statut !== 'livré'; }); }); return t ? t.id : null; }; // avis chatgpt-review PR 50 sur f80c70c : « rangé » = arrêt encore À FAIRE (ni livré, ni dans une tournée terminée)
+    if (chercher()) return chercher();
+    cmd._tourneeAuto = true;
+    try { reconcilierTournees(); } finally { delete cmd._tourneeAuto; }
+    return chercher();
+  } catch(e) { console.warn('savRangerTournee:', e.message); return null; }
 }
 
 // v7.5.85b : SYNCHRO COMPLÈTE Commandes <-> Tournées (les 2 rubriques communiquent).
@@ -14963,7 +15103,7 @@ function lvClotureHtml(t) {
       (t._especesNonConfirmees ? '<div style="font-size:13px;font-weight:700;margin-top:6px">⚠️ Montant NON CONFIRMÉ (dépenses non relues, pas de réseau) : le bureau confirmera</div>' : '') + '</div>';
   }
   var c = rtPeutCloturer(t);
-  var liste = c.restants.slice(0, 6).map(function(r){ return '<li>' + (r.idx + 1) + '. ' + String(r.client).replace(/</g, '&lt;') + '</li>'; }).join('');
+  var liste = c.restants.slice(0, 6).map(function(r){ return '<li>' + (r.idx + 1) + '. ' + arrEsc(r.client) + '</li>'; }).join('');
   return '<div class="lv-cloture">' +
     '<div style="font-size:20px;font-weight:700;margin-bottom:6px">Fin de tournée</div>' +
     '<div style="font-size:13px;color:var(--t2);margin-bottom:10px">' + resume + '</div>' +
@@ -15401,11 +15541,11 @@ function renderLivreur() {
         '<div style="display:flex;align-items:flex-start;gap:12px;margin-bottom:12px">'+
           '<div class="lv-card-num" style="background:'+cfg.bg+'">'+( done?'✓':i+1)+'</div>'+
           '<div style="flex:1">'+
-            '<div class="lv-card-name">'+s.client+'</div>'+
+            '<div class="lv-card-name">'+ arrEsc(s.client)+'</div>'+
             (s.etaDebut?'<div style="font-size:12px;color:var(--t3);margin-top:2px">Créneau prévu : <strong>'+s.etaDebut+'</strong> – <strong>'+s.etaFin+'</strong></div>':'')+'</div>'+
           '<span class="bdg '+(cfg.bdg)+'">'+stLbl+'</span>'+
         '</div>'+
-        '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-lieu"></i></span><span>'+s.adresse+'</span></div>'+
+        '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-lieu"></i></span><span>'+ arrEsc(s.adresse)+'</span></div>'+
         (s.etage?'<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-immeuble"></i></span><span>'+s.etage+(s.asc==='Oui'?' <strong style="color:var(--green)">· Asc. ✓</strong>':'')+(s.code?' · Code : <strong>'+s.code+'</strong>':'')+'</span></div>':'')+
         '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-colis"></i></span><span><strong>'+s.produit+'</strong></span></div>'+
         // ── v7.1 : CHECKLIST CHARGEMENT ──
@@ -15466,13 +15606,13 @@ function renderLivreur() {
 
       // ── Boutons contact ──
       (done
-        ? '<div class="lv-done-banner">✅ Livré à '+(s.heure||'—')+' · Signé par '+(s.signataire||s.client)+
+        ? '<div class="lv-done-banner">✅ Livré à '+(s.heure||'—')+' · Signé par '+arrEsc(s.signataire||s.client)+
             // v7.1 : Bouton annulation livraison (admin uniquement)
             (role === 'admin' ? '<button onclick="annulerLivraison(\''+t.id+'\','+i+')" style="margin-left:auto;padding:5px 10px;border-radius:8px;border:1.5px solid var(--rd);background:transparent;color:var(--rd);font-size:11px;font-weight:700;cursor:pointer;font-family:var(--font)">↩️ Annuler livraison</button>' : '') +
           '</div>'
         : '<div class="lv-contact-grid">'+
             '<button class="lv-cbtn lv-cbtn-call lv-call-btn" data-tel="'+tel+'"><i class="icd icd-tel"></i>Appeler</button>'+
-            '<button class="lv-cbtn lv-cbtn-wa lv-wa-btn" data-wanum="'+waNum+'" data-client="'+s.client+'"><i class="icd icd-msg"></i>WhatsApp</button>'+
+            '<button class="lv-cbtn lv-cbtn-wa lv-wa-btn" data-wanum="'+waNum+'" data-client="'+ arrEsc(s.client)+'"><i class="icd icd-msg"></i>WhatsApp</button>'+
             '<button class="lv-cbtn lv-cbtn-waze lv-waze-btn" data-adresse="'+adresseNav+'" data-cmd-id="'+(s.cmdId||'')+'" style="background:#1FCECA;color:#000;font-weight:900;"><i class="icd icd-nav"></i>Waze</button>'+
             '<button class="lv-cbtn lv-cbtn-nav lv-nav-btn" data-adresse="'+adresseNav+'" style="background:var(--ol);color:var(--od);"><i class="icd icd-carte"></i>Maps</button>'+
             '<button class="lv-cbtn lv-cbtn-note lv-note-btn" data-tid="'+t.id+'" data-idx="'+i+'"><i class="icd icd-note"></i>Note</button>'+
@@ -15782,7 +15922,7 @@ function sasGenererListe(t) {
     html += '<div style="background:'+(allOk?'var(--gl)':'var(--card)')+';border:2px solid '+(allOk?'var(--green)':'var(--brd)')+';border-radius:14px;padding:14px;margin-bottom:12px">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
         '<div style="font-weight:900;font-size:15px;color:'+(allOk?'var(--gd)':'var(--text)')+'">' +
-          (allOk?'✅ ':'📦 ') + (sIdx+1) + '. ' + s.client +
+          (allOk?'✅ ':'📦 ') + (sIdx+1) + '. ' + arrEsc(s.client) +
         '</div>' +
         '<div style="font-size:13px;font-weight:800;color:'+(allOk?'var(--gd)':'var(--orange)')+'">' + chargesC + '/' + totalC + '</div>' +
       '</div>';
@@ -16023,7 +16163,7 @@ function lvModifierPaie(tid, idx) {
 
   var html = '<div style="width:40px;height:4px;background:var(--brd);border-radius:2px;margin:0 auto 16px"></div>';
   html += '<div style="font-size:16px;font-weight:800;margin-bottom:6px">Modifier le paiement</div>';
-  html += '<div style="font-size:13px;color:var(--t2);margin-bottom:4px">' + (s.client||'Client') + '</div>';
+  html += '<div style="font-size:13px;color:var(--t2);margin-bottom:4px">' + arrEsc(s.client||'Client') + '</div>';
   html += '<div style="font-size:12px;color:var(--t3);margin-bottom:16px">Montant total : <strong style="color:var(--green)">' + prixTotal + ' €</strong>' + ((parseFloat(sheet.dataset.acompte) || 0) > 0 ? ' · acompte déjà payé avant la livraison : <strong>' + paiEur(sheet.dataset.acompte) + '</strong>' : '') + '</div>'; // v7.5.133
   html += '<div style="font-size:12px;font-weight:700;color:var(--t3);margin-bottom:8px">MODE DE PAIEMENT</div>';
   html += '<div id="lv-modes-wrap" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">';
@@ -16412,6 +16552,11 @@ function setLvSt(tid, idx, st, _annOk) {
   const s=t.stops[idx];
   // v7.5.117 : annuler exige un motif (fenêtre) ; sans motif confirmé, rien n'est modifié ni enregistré
   if (st === 'annulé' && s && s.statut !== 'annulé' && !_annOk) { var _cAnn = commandes.find(function(c){ return c.id === s.cmdId; }) || null; annDemanderMotif(_cAnn || { id: s.cmdId || '', client: s.client || '' }, function(m){ if (_cAnn) { _cAnn.annMotif = m.motif; _cAnn.annCom = m.commentaire; } setLvSt(tid, idx, st, true); }); return; }
+  // v7.5.215 : réglage du livreur simplifié périmé → relu AVANT le contrôle des pièces, puis ce geste est repris
+  if (st === 'livré' && s && s.statut !== 'livré' && typeof dropAutoAvantLivre === 'function') {
+    var _cmdAvant = s.cmdId, _stAvant = s.statut;
+    if (dropAutoAvantLivre(_cmdAvant, function() { var tn = tournees.find(function(x) { return x.id === tid; }), sn = tn && tn.stops[idx]; var m = document.getElementById('m-sig'); if (m && m.classList.contains('on')) return; /* une autre signature est ouverte : jamais remplacée */ if (sn && sn.cmdId === _cmdAvant && sn.statut === _stAvant) setLvSt(tid, idx, st); })) return;
+  }
   // v7.5.199 (dropshipping) : « Livré » BLOQUÉ tant qu'une pièce n'a pas sa provenance, qu'un enlèvement n'est pas payé ou que les pièces
   // ne sont pas confirmées ; reporté / absent : les pièces achetées partent dans le stock du camion (base, rejouable)
   // v7.5.211 (avis chatgpt-review sur 3aba95e, point 2) : commande non concernée → lecture CONCLUANTE de ses pièces attendue
@@ -16739,6 +16884,11 @@ function validerSig(){
   const t=tournees.find(x=>x.id===tid);
   if(!t) return;
   const s=t.stops[idx];
+  // v7.5.215 : même relecture à la validation (signature longue) ; reprise seulement si la même fenêtre est encore ouverte
+  if (s && typeof dropAutoAvantLivre === 'function') {
+    var _arretAvant = sigStopId, _cmdSigAvant = s.cmdId, _stSigAvant = s.statut;
+    if (dropAutoAvantLivre(_cmdSigAvant, function() { var m = document.getElementById('m-sig'), tn = tournees.find(function(x) { return x.id === tid; }), sn = tn && tn.stops[idx]; if (sigStopId === _arretAvant && m && m.classList.contains('on') && sn && sn.cmdId === _cmdSigAvant && sn.statut === _stSigAvant) validerSig(); })) return;
+  }
   // v7.5.199 : même contrôle des pièces qu'à l'ouverture de la signature (elles ont pu changer entre-temps)
   if (s && typeof dropBloqueLivre === 'function') { var _dropB2 = dropBloqueLivre(s.cmdId, true); if (_dropB2) { if (typeof DROP_MSG_VERIF !== 'undefined' && _dropB2 === DROP_MSG_VERIF) toast('⏳ ' + _dropB2, 'info'); else toast('🔒 ' + _dropB2, 'err'); return; } }
   // v7.5.129 : montant encaissé = ce qui reste dû par défaut ; seulement à la baisse, avec un motif
@@ -17065,6 +17215,11 @@ function finGetRange() {
   return { du, au };
 }
 
+// CA — RÈGLE UNIQUE (audit du 11/12/2026) : une vente comptée dans un chiffre d'affaires est une commande LIVRÉE, qui n'est pas un SAV.
+// SAV = origine commençant par « SAV » (casse ignorée) OU identifiant « #SAV… ». Les annulées ne sont jamais « livré ».
+function caEstSAV(c) { return String((c && c.origine) || '').toUpperCase().indexOf('SAV') === 0 || String((c && c.id) || '').toUpperCase().indexOf('#SAV') === 0; }
+function caCompte(c) { return !!c && c.statut === 'livré' && !caEstSAV(c); }
+
 function finFiltrer(du, au) {
   return commandes.filter(c => {
     const d = c.date;
@@ -17115,8 +17270,8 @@ function finRender() {
   var lblEl = document.getElementById('fin-periode-label'); if(lblEl) lblEl.textContent = du === au ? fmtD(du) : fmtD(du) + ' → ' + fmtD(au);
 
   // KPIs
-  const ca     = cmds.filter(c => c.statut === 'livré').reduce((s, c) => s + c.prix, 0);
-  const enc    = cmds.filter(c => c.statut === 'livré' && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
+  const ca     = cmds.filter(caCompte).reduce((s, c) => s + c.prix, 0);
+  const enc    = cmds.filter(c => caCompte(c) && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
   const totalDep    = deps.reduce((s, d) => s + d.montant, 0);
   const depCaisse   = deps.filter(d => (d.livreur||'').toUpperCase() === 'CAISSE').reduce((s, d) => s + d.montant, 0);
   const net    = enc - totalDep;
@@ -17133,11 +17288,12 @@ function finRender() {
   finRendrGraph();
 
   // Répartition par mode
-  const livrees = cmds.filter(c => c.statut === 'livré');
+  const livrees = cmds.filter(c => c.statut === 'livré');   // toutes les livraisons (caisse, journal, à encaisser)
+  const livreesCA = cmds.filter(caCompte);                   // livrées hors SAV : sert au CA et au tableau par livreur
 
   // Répartition encaissements par mode
   document.getElementById('fin-repartition').innerHTML = MODES_PAIE.map(m => {
-    const v = livrees.filter(c => c.paie === m.id && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
+    const v = livreesCA.filter(c => c.paie === m.id && c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
     if (v === 0) return ''; // cacher les modes à 0
     const pct = enc ? Math.round(v / enc * 100) : 0;
     return `<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--brd)">
@@ -17248,7 +17404,7 @@ function finRender() {
   document.getElementById('fin-livreurs').innerHTML = `<table>
     <thead><tr><th>Livreur</th><th>Livraisons</th><th>CA</th><th>Encaissé</th><th>Dépenses</th><th>Net livreur</th></tr></thead>
     <tbody>${livs.map(l => {
-      const lc  = livrees.filter(c => c.livreur === l);
+      const lc  = livreesCA.filter(c => c.livreur === l);
       const lca = lc.reduce((s, c) => s + c.prix, 0);
       const lenc= lc.filter(c => c.stpaie === 'Payé').reduce((s, c) => s + (c.montantEnc || c.prix), 0);
       const ldep= deps.filter(d => d.livreur === l && (d.livreur||'').toUpperCase() !== 'CAISSE').reduce((s, d) => s + d.montant, 0);
@@ -17692,7 +17848,7 @@ function finRender() {
         // v7.5.102 : cliquer le client (ou le produit) ouvre sa fiche commande (comme v7.5.89
         // dans les tournees). Les selects Mode/Statut de la ligne restent independants.
         return '<tr style="background:var(--rl)">' +
-          '<td class="td-m" onclick="ouvrirCmd(\'' + c.id + '\')" style="cursor:pointer;text-decoration:underline;text-underline-offset:3px" title="Ouvrir la fiche commande">' + c.client + '</td>' +
+          '<td class="td-m" onclick="ouvrirCmd(\'' + c.id + '\')" style="cursor:pointer;text-decoration:underline;text-underline-offset:3px" title="Ouvrir la fiche commande">' + arrEsc(c.client) + '</td>' +
           '<td style="font-size:12px;cursor:pointer" onclick="ouvrirCmd(\'' + c.id + '\')" title="Ouvrir la fiche commande">' + c.produit + '</td>' +
           '<td><strong>' + c.prix + ' €</strong></td>' +
           '<td><select onchange="chgPaieMode(\'' + c.id + '\',this.value)" style="padding:4px 8px;border:1px solid var(--brd);border-radius:6px;font-size:12px;font-family:var(--font);background:var(--card);color:var(--text)">' +
@@ -17725,7 +17881,7 @@ function finRender() {
         var stCls = c.stpaie==='Payé' ? 'color:var(--green)' : c.stpaie==='Partiel' ? 'color:var(--orange)' : 'color:var(--red)';
         return '<tr>' +
           '<td style="font-size:12px;color:var(--t2)">' + fmtDate(c.date) + '</td>' +
-          '<td class="td-m">' + c.client + '</td>' +
+          '<td class="td-m">' + arrEsc(c.client) + '</td>' +
           '<td style="font-size:12px">' + c.produit + '</td>' +
           '<td>' + montantAff + '</td>' +
           '<td><select onchange="chgPaieMode(\'' + c.id + '\',this.value)" style="padding:4px 8px;border:1px solid var(--brd);border-radius:6px;font-size:12px;font-family:var(--font);background:var(--card);color:var(--text)">' +
@@ -18010,14 +18166,14 @@ function finRendrGraph() {
     // Données réelles du mois
     const du = new Date(y,m,1).toISOString().split('T')[0];
     const au = new Date(y,m+1,0).toISOString().split('T')[0];
-    const real = commandes.filter(c => c.statut==='livré' && c.date>=du && c.date<=au).reduce((s,c)=>s+c.prix,0);
+    const real = commandes.filter(c => caCompte(c) && c.date>=du && c.date<=au).reduce((s,c)=>s+c.prix,0);
     return real; // Uniquement données réelles
   });
   const encData = mois.map((_, m) => {
     if (m > nowM) return 0;
     const du = new Date(y,m,1).toISOString().split('T')[0];
     const au = new Date(y,m+1,0).toISOString().split('T')[0];
-    const real = commandes.filter(c=>c.statut==='livré'&&c.stpaie==='Payé'&&c.date>=du&&c.date<=au).reduce((s,c)=>s+(c.montantEnc||c.prix),0);
+    const real = commandes.filter(c=>caCompte(c)&&c.stpaie==='Payé'&&c.date>=du&&c.date<=au).reduce((s,c)=>s+(c.montantEnc||c.prix),0);
     return real; // Uniquement données réelles
   });
   const depData = mois.map((_, m) => {
@@ -18106,7 +18262,7 @@ function ouvrirModifPaiement() {
   sel.innerHTML = '<option value="">— Choisir une commande —</option>' +
     eligibles.map(c => {
       var stLabel = c.statut === 'livré' ? '' : ' [' + c.statut + ']';
-      return `<option value="${c.id}">${c.id} · ${c.client} · ${c.prix} €${stLabel}</option>`;
+      return `<option value="${c.id}">${c.id} · ${arrEsc(c.client)} · ${c.prix} €${stLabel}</option>`;
     }).join('');
   document.getElementById('mp-infos').style.display = 'none';
   openModal('m-modif-paie');
@@ -18696,7 +18852,7 @@ function composRenderList() {
   var optionsHtml = produits
     .filter(function(x){ return x.actif !== false && x.cat !== 'Ensemble' && x.cat !== 'Service'; })
     .sort(function(a,b){ return (a.cat||'').localeCompare(b.cat||'') || (a.nom||'').localeCompare(b.nom||''); })
-    .map(function(x){ return '<option value="'+x.id+'">['+x.cat+'] '+x.nom+' (stk '+x.stock+')'+(venEst(x, produits) ? '' : ' — NON VENDABLE : l’ensemble ne sera pas vendable')+'</option>'; })
+    .map(function(x){ return '<option value="'+x.id+'">['+x.cat+'] '+ arrEsc(x.nom)+' (stk '+x.stock+')'+(venEst(x, produits) ? '' : ' — NON VENDABLE : l’ensemble ne sera pas vendable')+'</option>'; })
     .join('');
 
   el.innerHTML = window._composBuffer.map(function(c, idx){
@@ -18790,19 +18946,20 @@ function stkRender() {
   try { produitsRefusesAfficher(); } catch(e) {} // v7.5.192 : bouton « Relancer » des fiches refusées
   const q    = (document.getElementById('stk-search')?.value || '').toLowerCase();
   const cat  = document.getElementById('stk-cat-filter')?.value || '';
-  const list = produits.filter(p =>
+  const visibles = produits.filter(p => p.actif !== false); // v7.5.214 : fiches masquées hors de l'écran Stock
+  const list = visibles.filter(p =>
     (!q   || p.nom.toLowerCase().includes(q) || p.cat.toLowerCase().includes(q)) &&
     (!cat || p.cat === cat)
   );
 
   // KPIs
-  const total    = produits.length;
+  const total    = visibles.length;
   // v7.5.80 : les ALERTES/KPI ne portent que sur les produits PHYSIQUES (matelas, sommiers,
   // lits, articles seuls). Un ENSEMBLE est virtuel (= ses composants) -> l'alerter EN PLUS
   // ferait double emploi avec ses composants et noierait la liste ("alertes partout"). La
   // vraie dispo de chaque ensemble reste affichée dans le tableau (getStockDispo).
   const estVirtuel = p => p.composants && Array.isArray(p.composants) && p.composants.length > 0;
-  const physiques  = produits.filter(p => !estVirtuel(p));
+  const physiques  = visibles.filter(p => !estVirtuel(p));
   const dispo    = physiques.filter(p => p.stock > p.seuil).length;
   const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil).length;
   const ruptures = physiques.filter(p => p.stock === 0).length;
@@ -18815,7 +18972,7 @@ function stkRender() {
   var _gstk_kpi_rupture=document.getElementById('stk-kpi-rupture'); if(_gstk_kpi_rupture) _gstk_kpi_rupture.textContent=ruptures;
 
   // Alertes visuelles
-  const alertList = produits.filter(p => !estVirtuel(p) && p.stock <= p.seuil);
+  const alertList = visibles.filter(p => !estVirtuel(p) && p.stock <= p.seuil);
   document.getElementById('stk-alertes-wrap').innerHTML = alertList.length
     ? alertList.map(p => {
         const effA = p.stock;
@@ -18911,7 +19068,7 @@ function stkRender() {
 
   // Valeur totale — exclut les Services et les Ensembles avec composants
   // (les composants sont deja comptes dans leur ligne propre, ne pas double-compter)
-  const valTotale = produits.reduce((s, p) => {
+  const valTotale = visibles.reduce((s, p) => {
     if (p.cat === 'Service') return s;
     if (p.composants && Array.isArray(p.composants) && p.composants.length > 0) return s;
     return s + p.stock * p.prix;
@@ -19879,7 +20036,7 @@ function optimRendrePage() {
     const startOff  = dh * 60 + dm - 8 * 60;
     const pct       = Math.max(0, Math.min(100, startOff / totalSlots * 100));
     const wPct      = Math.max(1, dureeStop / totalSlots * 100);
-    timelineHTML += '<div class="timeline-seg" style="position:absolute;left:'+pct+'%;width:'+wPct+'%;background:'+(colors[i%colors.length])+';opacity:.85" title="'+s.client+' '+s.etaDebut+'"><span style="font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px">'+(i+1)+'</span></div>';
+    timelineHTML += '<div class="timeline-seg" style="position:absolute;left:'+pct+'%;width:'+wPct+'%;background:'+(colors[i%colors.length])+';opacity:.85" title="'+arrEsc(s.client)+' '+s.etaDebut+'"><span style="font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px">'+(i+1)+'</span></div>';
   });
   document.getElementById('optim-timeline').innerHTML = timelineHTML;
 
@@ -19898,13 +20055,13 @@ function optimRendrePage() {
           (!isLast?'<div style="width:2px;flex:1;min-height:30px;background:var(--brd);margin-top:6px"></div>':'')+'</div>'+
         '<div style="flex:1">'+
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">'+
-            '<div style="font-size:15px;font-weight:800">'+s.client+'</div>'+
+            '<div style="font-size:15px;font-weight:800">'+ arrEsc(s.client)+'</div>'+
             (isImp?'<span class="bdg b-red" style="font-size:10px">⚠️ Impératif '+(s.creneauDebut?s.creneauDebut:'')+(s.creneauFin?'-'+s.creneauFin:'')+'</span>':'<span class="bdg b-blue" style="font-size:10px">Flexible</span>')+
             (s.geocodeApprox?'<span class="bdg b-orange" style="font-size:10px" title="Adresse introuvable sur la carte — position estimée au centre de la commune. Vérifiez l\'orthographe de l\'adresse.">📍 Adresse imprécise</span>':'')+
             (isDone?'<span class="bdg b-green" style="font-size:10px">✅ Livré</span>':'')+
           '</div>'+
           '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--t2);margin-bottom:8px">'+
-            '<span>📍 '+s.adresse+'</span>'+
+            '<span>📍 '+ arrEsc(s.adresse)+'</span>'+
             '<span>📦 '+s.produit+'</span>'+
             '<span style="font-weight:700;color:var(--green)">'+s.montant+' € ('+s.paie+')</span>'+
           '</div>'+
@@ -20270,10 +20427,10 @@ function notifRendreListe() {
           '<div class="notif-icon" style="background:'+(bgIco[notifTypeNorm(n.type)]||'var(--bl)')+'">'+(icons[notifTypeNorm(n.type)]||'🔔')+'</div>'+ // v7.5.211 : jamais « undefined »
           '<div style="flex:1">'+
             '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px">'+
-              '<div style="font-size:13px;font-weight:'+(n.lu?'500':'700')+'">'+n.titre+'</div>'+
+              '<div style="font-size:13px;font-weight:'+(n.lu?'500':'700')+'">'+arrEsc(n.titre)+'</div>'+
               '<div style="font-size:11px;color:var(--t3);white-space:nowrap;margin-left:10px">'+n.time+'</div>'+
             '</div>'+
-            '<div style="font-size:12px;color:var(--t2);margin-bottom:8px">'+n.msg+'</div>'+
+            '<div style="font-size:12px;color:var(--t2);margin-bottom:8px">'+arrEsc(n.msg)+'</div>'+
             '<div style="display:flex;gap:8px;align-items:center">'+
               (n.action ? '<button class="btn btn-sm btn-p notif-action-btn" data-nid="'+n.id+'">'+n.action+'</button>' : '') +
               '<button class="btn btn-sm btn-ghost notif-lu-btn" data-nid="'+n.id+'">'+(n.lu?'Lu':'Marquer lu')+'</button>'+
@@ -20410,10 +20567,10 @@ function smsBuildVeilleList() {
         var hasTel = c.tel && c.tel.length > 5;
         return '<div class="client-sms-row">'+
           '<div style="flex:1">'+
-            '<div style="font-size:13px;font-weight:600">'+c.client+'</div>'+
+            '<div style="font-size:13px;font-weight:600">'+ arrEsc(c.client)+'</div>'+
             '<div style="font-size:11px;color:var(--t3)">'+c.produit+' · '+c.livreur+' · '+c.heure_debut+' – '+c.heure_fin+'</div>'+
           '</div>'+
-          '<span style="font-size:12px;color:'+(hasTel?'var(--t2)':'var(--red)')+'">'+( hasTel?c.tel:'❌ Pas de tel.')+'</span>'+
+          '<span style="font-size:12px;color:'+(hasTel?'var(--t2)':'var(--red)')+'">'+( hasTel?arrEsc(c.tel):'❌ Pas de tel.')+'</span>'+
           '<div style="display:flex;gap:6px">'+
             '<button class="btn btn-sm sms-send-btn '+(hasTel?'btn-p':'')+'" data-idx="'+i+'" data-type="veille" '+(hasTel?'':'disabled style="opacity:.4"')+'>📱 SMS</button>'+
             '<button class="btn btn-sm wa-send-btn" data-idx="'+i+'" data-type="veille" '+(hasTel?'':'disabled style="opacity:.4"')+' style="background:#25D366;color:#fff;border:none">💬 WA</button>'+
@@ -20563,8 +20720,8 @@ function smsEnvoiGroupe() {
   document.getElementById('sms-jour-list').innerHTML = clients.map(function(s, i){
     var hasTel = s.tel && s.tel.length > 5;
     return '<div class="client-sms-row">'+
-      '<span style="font-size:13px;font-weight:600;flex:1">'+s.client+'</span>'+
-      '<span style="font-size:12px;color:var(--t2)">'+s.tel+'</span>'+
+      '<span style="font-size:13px;font-weight:600;flex:1">'+ arrEsc(s.client)+'</span>'+
+      '<span style="font-size:12px;color:var(--t2)">'+ arrEsc(s.tel)+'</span>'+
       '<span class="bdg b-green" style="font-size:10px;margin-right:6px">✅ SMS</span>'+
       '<button class="btn btn-sm wa-jour-btn" data-idx="'+i+'" '+(hasTel?'':'disabled style="opacity:.4"')+' style="background:#25D366;color:#fff;border:none;padding:5px 10px;font-size:11px">💬 WA</button>'+
     '</div>';
@@ -20613,7 +20770,7 @@ function smsRendrHistorique() {
       return '<tr style="border-bottom:1px solid var(--brd)">'+
         '<td style="padding:8px 12px;color:var(--t3)">'+fmtDate(s.date)+'</td>'+
         '<td style="padding:8px 12px;color:var(--t3)">'+s.heure+'</td>'+
-        '<td style="padding:8px 12px;font-weight:600">'+s.client+'</td>'+
+        '<td style="padding:8px 12px;font-weight:600">'+ arrEsc(s.client)+'</td>'+
         '<td style="padding:8px 12px">'+( typeLabels[s.type]||s.type)+'</td>'+
         '<td style="padding:8px 12px;color:var(--t2);font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+s.msg+'</td>'+
         '<td style="padding:8px 12px"><span class="bdg b-green">'+s.statut+'</span></td>'+
@@ -20844,6 +21001,24 @@ async function sbDeleteProduit(id) {
   } catch(e) { console.warn('sbDeleteProduit:', e.message); }
 }
 
+// v7.5.214 : la liste de départ écrite dans l'appli et la copie gardée sur l'appareil contiennent encore des fiches masquées
+// depuis dans la base. Elles sont marquées actif = false (jamais retirées : les commandes déjà prises les retrouvent).
+// En cas d'échec de lecture, rien ne change.
+async function sbMarquerMasques() {
+  try {
+    var r = await fetch(SUPABASE_URL + '/rest/v1/produits?actif=eq.false&select=id', {
+      headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY }
+    });
+    if (!r.ok) return;
+    var masques = await r.json();
+    if (!Array.isArray(masques)) return;
+    masques.forEach(function(m) {
+      var p = produits.find(function(x){ return m && x.id === m.id; });
+      if (p) p.actif = false;
+    });
+  } catch(e) { console.warn('sbMarquerMasques:', e.message); }
+}
+
 async function sbLoadProduits() {
   try {
     var resp = await fetch(SUPABASE_URL + '/rest/v1/produits?actif=eq.true&select=*', {
@@ -20854,7 +21029,8 @@ async function sbLoadProduits() {
     });
     if (!resp.ok) { console.warn('sbLoadProduits HTTP', resp.status); return; }
     var res = {data: await resp.json(), error: null};
-    if (res.data && res.data.length > 0) {
+    if (res.data) { // v7.5.214 : liste active VIDE comprise (toutes les fiches peuvent être masquées)
+      if (typeof sbMarquerMasques === 'function') await sbMarquerMasques();
       res.data.forEach(function(r) {
         var existing = produits.findIndex(function(p){ return p.id === r.id; });
         var mapped = {
@@ -20889,6 +21065,7 @@ async function sbSyncCatalogueInitial() {
       headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY }
     });
     var res = { data: resp0.ok ? await resp0.json() : [], error: null };
+    if (!resp0.ok) { await sbLoadProduits(); return; } // v7.5.214 : liste illisible = aucune écriture (sinon fiches masquées et stocks réécrits)
     var existingIds = (res.data||[]).map(function(r){ return r.id; });
     // Upserter les produits catalogue qui ne sont pas encore dans Supabase
     var toSync = produits.filter(function(p){ return !existingIds.includes(p.id); });
@@ -21335,8 +21512,8 @@ function optimAfficherCarte() {
       iconSize: [30,30], iconAnchor: [15,15], className: ''
     });
     var m = L.marker([s.lat, s.lng], { icon: iconStop, title: s.client }).addTo(optimMap);
-    var popupHtml = '<strong>'+(i+1)+'. '+s.client+'</strong><br>'+
-      '<small>'+(s.adresse||'')+'</small><br>'+
+    var popupHtml = '<strong>'+(i+1)+'. '+ arrEsc(s.client)+'</strong><br>'+
+      '<small>'+arrEsc(s.adresse||'')+'</small><br>'+
       (s.etaDebut?'🕐 ETA : <strong>'+s.etaDebut+'</strong><br>':'')+
       (s.produit?'📦 '+s.produit+'<br>':'')+
       '<button onclick="lancerWazeStop('+i+')" style="margin-top:6px;padding:5px 10px;background:#1FCECA;border:none;border-radius:6px;font-weight:700;cursor:pointer">🚗 Waze</button>';
@@ -21550,7 +21727,7 @@ function renderVehiculesList() {
     return '<div class="card" style="margin-bottom:10px;padding:14px">' +
       '<div style="display:flex;justify-content:space-between;align-items:flex-start">' +
         '<div>' +
-          '<div style="font-weight:800;font-size:15px">🚚 ' + v.nom + '</div>' +
+          '<div style="font-weight:800;font-size:15px">🚚 ' + arrEsc(v.nom) + '</div>' +
           '<div style="font-size:12px;color:var(--t3);margin-top:2px">' + (v.immatriculation||'Sans immatriculation') + ' · ' + (v.type||'Camion') + '</div>' +
         '</div>' +
         '<div style="display:flex;gap:6px">' +
@@ -21947,7 +22124,7 @@ function renderZoneBadge(adresse) {
   var z = getZoneFromAdresse(adresse);
   if (!z) return '';
   return '<span style="background:' + z.couleur + '22;color:' + z.couleur + ';border:1px solid ' + z.couleur + '44;' +
-    'padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">' + z.nom + '</span>';
+    'padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">' + arrEsc(z.nom) + '</span>';
 }
 
 var ZONES_IDF_DEFAUT = [
@@ -22166,7 +22343,7 @@ function renderEntretiensList() {
             (e.date_derniere ? 'Dernier: ' + fmtDate(e.date_derniere) : '') +
             (e.km_derniere ? ' · ' + e.km_derniere.toLocaleString() + ' km' : '') +
           '</div>' +
-          (e.notes ? '<div style="font-size:11px;color:var(--t2);font-style:italic">' + e.notes + '</div>' : '') +
+          (e.notes ? '<div style="font-size:11px;color:var(--t2);font-style:italic">' + arrEsc(e.notes) + '</div>' : '') +
         '</div>' +
         '<div style="text-align:right">' +
           '<div style="background:' + s.bg + ';color:' + s.couleur + ';padding:4px 10px;border-radius:20px;font-size:12px;font-weight:700">' + s.label + '</div>' +
@@ -22181,7 +22358,7 @@ function renderEntretiensList() {
     }).join('');
 
     return '<div class="card" style="margin-bottom:12px;padding:0;overflow:hidden">' +
-      '<div style="background:var(--bg2);padding:10px 14px;font-weight:800;font-size:14px">🚚 ' + g.nom + '</div>' +
+      '<div style="background:var(--bg2);padding:10px 14px;font-weight:800;font-size:14px">🚚 ' + arrEsc(g.nom) + '</div>' +
       itemsHtml +
     '</div>';
   }).join('');
@@ -22543,10 +22720,10 @@ function genererBonLivraison(cmdId, tourneeId) {
     // Infos client
     '<div class="section"><h3>Client</h3>' +
       '<table style="margin:0"><tr>' +
-        '<td style="padding:4px 0;width:120px;color:#666">Nom</td><td style="padding:4px 0;font-weight:700">' + cmd.client + '</td>' +
-        '<td style="padding:4px 0;width:120px;color:#666">Téléphone</td><td style="padding:4px 0">' + (cmd.tel||'—') + '</td>' +
+        '<td style="padding:4px 0;width:120px;color:#666">Nom</td><td style="padding:4px 0;font-weight:700">' + arrEsc(cmd.client) + '</td>' +
+        '<td style="padding:4px 0;width:120px;color:#666">Téléphone</td><td style="padding:4px 0">' + arrEsc(cmd.tel||'—') + '</td>' +
       '</tr><tr>' +
-        '<td style="padding:4px 0;color:#666">Adresse</td><td style="padding:4px 0">' + (cmd.adresse||'—') + (cmd.etage?' — Étage '+cmd.etage:'') + (cmd.code?' ('+cmd.code+')':'') + '</td>' +
+        '<td style="padding:4px 0;color:#666">Adresse</td><td style="padding:4px 0">' + arrEsc(cmd.adresse||'—') + (cmd.etage?' — Étage '+cmd.etage:'') + (cmd.code?' ('+cmd.code+')':'') + '</td>' +
         '<td style="padding:4px 0;color:#666">Date livr.</td><td style="padding:4px 0">' + (cmd.date||'—') + '</td>' +
       '</tr>' +
       (cmd.instr ? '<tr><td style="padding:4px 0;color:#666">Instructions</td><td colspan="3" style="padding:4px 0;font-style:italic">' + cmd.instr + '</td></tr>' : '') +
@@ -22574,7 +22751,7 @@ function genererBonLivraison(cmdId, tourneeId) {
       '<div style="display:flex;align-items:flex-start;gap:30px">' +
         '<div>' + sigHtml + '<div style="font-size:11px;color:#666;margin-top:6px">Signature du client</div></div>' +
         '<div style="flex:1;font-size:12px;color:#555;line-height:1.6">' +
-          '<p>Je soussigné(e) <strong>' + cmd.client + '</strong> confirme avoir reçu ma commande en bon état.</p>' +
+          '<p>Je soussigné(e) <strong>' + arrEsc(cmd.client) + '</strong> confirme avoir reçu ma commande en bon état.</p>' +
           '<p>Date : ' + dateFr + '&nbsp;&nbsp;&nbsp;&nbsp;Heure : ' + heure + '</p>' +
         '</div>' +
       '</div>' +
@@ -22862,8 +23039,8 @@ function genererRapportGLS() {
     return '<tr>' +
       '<td>' + (i+1) + '</td>' +
       '<td><strong>' + (c.id||'') + '</strong></td>' +
-      '<td>' + (c.client||'') + '</td>' +
-      '<td>' + (c.adresse||'') + '</td>' +
+      '<td>' + arrEsc(c.client||'') + '</td>' +
+      '<td>' + arrEsc(c.adresse||'') + '</td>' +
       '<td>' + (c.produit||'') + '</td>' +
       '<td style="text-align:center">' + (tracks.length||1) + '</td>' +
       '<td style="font-family:monospace;font-size:11px">' + (tracks.join('<br>')||'—') + '</td>' +
@@ -22924,7 +23101,7 @@ function genererRecuPaiement(cmdId) {
     '<div class="recu">' +
       '<div class="title">REÇU DE PAIEMENT</div>' +
       '<div class="montant">' + (cmd.montantEnc||cmd.prix||0).toLocaleString('fr-FR') + ' €</div>' +
-      '<div class="row"><span>Client</span><strong>' + cmd.client + '</strong></div>' +
+      '<div class="row"><span>Client</span><strong>' + arrEsc(cmd.client) + '</strong></div>' +
       '<div class="row"><span>Référence</span><strong>' + cmd.id + '</strong></div>' +
       '<div class="row"><span>Produit</span><span>' + (cmd.produit||'—') + '</span></div>' +
       '<div class="row"><span>Mode de paiement</span><strong>' + (cmd.paie||'—') + '</strong></div>' +
@@ -24104,8 +24281,8 @@ async function gpsLoadStopsReels() {
     var marker = L.marker([coords.lat, coords.lng], { icon: icon }).addTo(window.gpsMapInstance);
     marker.bindPopup(
       '<div style="font-size:13px;min-width:200px">'+
-        '<div style="font-weight:700;margin-bottom:4px">'+(s.client||'?')+'</div>'+
-        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+(s.adresse||'')+'</div>'+
+        '<div style="font-weight:700;margin-bottom:4px">'+arrEsc(s.client||'?')+'</div>'+
+        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+arrEsc(s.adresse||'')+'</div>'+
         (s.produit ? '<div style="font-size:12px;margin-bottom:3px">🛏 '+s.produit+'</div>' : '') +
         '<div style="font-size:12px;margin-bottom:3px"><b>Statut :</b> <span style="color:'+color+';font-weight:700">'+(s.statut||'?')+'</span></div>'+
         '<div style="font-size:11px;color:#999;margin-top:5px">🚚 '+(s.livreur||'?')+' · '+(s.tdate||'?')+'</div>'+
@@ -24246,8 +24423,8 @@ function gpsInit() {
     const stLabel = {'livré':'✅ Livré','en-cours':'🔶 En cours','a-venir':'🔵 À venir'}[s.statut]||s.statut;
     marker.bindPopup(
       '<div style="font-size:13px;min-width:160px">'+
-        '<div style="font-weight:700;margin-bottom:4px">'+s.client+'</div>'+
-        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+s.adresse+'</div>'+
+        '<div style="font-weight:700;margin-bottom:4px">'+ arrEsc(s.client)+'</div>'+
+        '<div style="font-size:12px;color:#666;margin-bottom:3px">📍 '+ arrEsc(s.adresse)+'</div>'+
         '<div style="font-size:12px">'+stLabel+'</div>'+
         '<div style="font-size:11px;color:#999;margin-top:3px">Livreur : '+livreurNom+'</div>'+
       '</div>'
@@ -24264,7 +24441,7 @@ function gpsInit() {
     const m = L.marker([l.lat, l.lng], {icon, zIndexOffset:1000}).addTo(gpsMap);
     m.bindPopup(
       '<div style="font-size:13px;min-width:150px">'+
-        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+l.nom+'</div>'+
+        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+ arrEsc(l.nom)+'</div>'+
         '<div style="font-size:12px;color:#666">'+l.statut+'</div>'+
         '<div style="font-size:12px;margin-top:4px">'+l.livrees+'/'+l.total+' livraisons</div>'+
         '<div style="font-size:12px;color:'+l.color+'">'+l.encaisse+' € encaissés</div>'+
@@ -24342,7 +24519,7 @@ function gpsStep() {
     // Mettre à jour popup
     gpsMarkers[i].setPopupContent(
       '<div style="font-size:13px;min-width:150px">'+
-        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+l.nom+'</div>'+
+        '<div style="font-weight:700;color:'+l.color+';margin-bottom:5px">🚚 '+ arrEsc(l.nom)+'</div>'+
         '<div style="font-size:12px;color:#666">'+l.statut+'</div>'+
         (l.speed > 0 ? '<div style="font-size:12px;color:'+l.color+';font-weight:700">'+l.speed+' km/h</div>' : '<div style="font-size:12px;color:#888">À l\'arrêt</div>')+
         '<div style="font-size:12px;margin-top:4px">'+l.livrees+'/'+l.total+' livraisons</div>'+
@@ -24370,7 +24547,7 @@ function gpsRenderCards() {
       '<div style="display:flex;align-items:center;gap:9px;margin-bottom:8px">'+
         '<div style="width:34px;height:34px;border-radius:50%;background:'+l.color+';color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;flex-shrink:0">'+l.initials+'</div>'+
         '<div style="flex:1">'+
-          '<div style="font-size:13px;font-weight:700">'+l.nom+'</div>'+
+          '<div style="font-size:13px;font-weight:700">'+ arrEsc(l.nom)+'</div>'+
           '<div style="font-size:11px;color:var(--t3)">'+l.statut+'</div>'+
         '</div>'+
         '<div style="text-align:right">'+
@@ -24551,7 +24728,7 @@ function paramTab(tab, el) {
     if (sel) {
       sel.innerHTML = '<option value="">— Choisir —</option>' +
         vehicules.filter(function(v){return v.actif;}).map(function(v){
-          return '<option value="' + v.id + '">' + v.nom + '</option>';
+          return '<option value="' + v.id + '">' + arrEsc(v.nom) + '</option>';
         }).join('');
     }
   }
@@ -24564,8 +24741,8 @@ function renderLivreursList() {
   el.innerHTML = livreurs.map(function(l, i) {
     return '<div style="display:flex;align-items:center;gap:10px;padding:12px;background:var(--bg);border-radius:var(--r);border:1px solid var(--brd)">' +
       '<div style="width:38px;height:38px;border-radius:50%;background:'+l.couleur+';color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;flex-shrink:0">'+l.nom.split(' ').map(function(n){return n[0];}).join('')+'</div>'+
-      '<input class="livreur-nom-input" data-idx="'+i+'" value="'+l.nom+'" placeholder="Prénom Nom" style="flex:1;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:14px;font-weight:700;font-family:var(--font)">'+
-      '<input class="livreur-tel-input" data-idx="'+i+'" value="'+l.tel+'" placeholder="06 XX XX XX XX" style="width:140px;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)">'+
+      '<input class="livreur-nom-input" data-idx="'+i+'" value="'+ arrEsc(l.nom)+'" placeholder="Prénom Nom" style="flex:1;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:14px;font-weight:700;font-family:var(--font)">'+
+      '<input class="livreur-tel-input" data-idx="'+i+'" value="'+ arrEsc(l.tel)+'" placeholder="06 XX XX XX XX" style="width:140px;padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)">'+
       '<input type="color" class="livreur-color-input" data-idx="'+i+'" value="'+l.couleur+'" style="width:36px;height:36px;border:1px solid var(--brd2);border-radius:var(--r);cursor:pointer;padding:2px">'+
       '<label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;white-space:nowrap">'+
         '<input type="checkbox" class="livreur-actif-input" data-idx="'+i+'" '+(l.actif?'checked':'')+' style="accent-color:var(--blue);width:16px;height:16px"> Actif'+
@@ -24652,7 +24829,7 @@ function ajouterLivreur() {
 function updateLivreurSelects() {
   var actifs = livreurs.filter(function(l){ return l.actif; });
   var opts = '<option value="">— Non assigné —</option>' +
-    actifs.map(function(l){ return '<option>'+l.nom+'</option>'; }).join('');
+    actifs.map(function(l){ return '<option>'+ arrEsc(l.nom)+'</option>'; }).join('');
   // Selects standard (sans Caisse)
   ['f-livreur','t-livreur','modif-livreur','mp-livreur'].forEach(function(id){
     var el = document.getElementById(id);
@@ -24668,7 +24845,7 @@ function updateLivreurSelects() {
     depLivEl.innerHTML =
       '<option value="">— Général —</option>' +
       '<option value="CAISSE">🏦 Caisse (espèces bureau)</option>' +
-      actifs.map(function(l){ return '<option>'+l.nom+'</option>'; }).join('');
+      actifs.map(function(l){ return '<option>'+ arrEsc(l.nom)+'</option>'; }).join('');
     if (prev) depLivEl.value = prev;
   }
   // GPS filter
@@ -24676,7 +24853,7 @@ function updateLivreurSelects() {
   if (gpsF) {
     gpsF.innerHTML = '<option value="">Tous les livreurs</option>' +
       livreurs.filter(function(l){return l.actif;}).map(function(l,i){
-        return '<option value="'+i+'">'+l.nom+'</option>';
+        return '<option value="'+i+'">'+ arrEsc(l.nom)+'</option>';
       }).join('');
   }
   // SMS selects livreur dans templates
@@ -24948,7 +25125,7 @@ function afficherTournee(id) {
       '<div class="stop-top">' +
         '<div class="stop-row1">' +
           '<div class="stop-num ' + (done?'done':'') + '">' + (done?'✓':s.num) + '</div>' +
-          '<div style="flex:1"><div class="stop-client">' + s.client + '</div><div style="font-size:12px;color:var(--t2)">' + s.adresse + '</div></div>' +
+          '<div style="flex:1"><div class="stop-client">' + arrEsc(s.client) + '</div><div style="font-size:12px;color:var(--t2)">' + arrEsc(s.adresse) + '</div></div>' +
           '<span class="bdg ' + bc + '"><span class="dot ' + dc + '"></span>' + s.statut + (s.heure?' · '+s.heure:'') + '</span>' +
         '</div>' +
         (s.etage ? '<div class="iline">🏢 <span>' + s.etage + (s.asc==='Oui'?' · Asc. ✓':'') + (s.code?' · Code : <strong>'+s.code+'</strong>':'') + '</span></div>' : '') +
@@ -24993,7 +25170,7 @@ function ouvrirModifTournee(tid) {
     return '<div style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--brd);border-radius:var(--r);background:' + (done?'var(--gl)':'var(--bg)') + '">' +
       '<div style="width:22px;height:22px;border-radius:50%;background:' + (done?'var(--green)':'var(--blue)') + ';color:#fff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px">' + (done?'✓':s.num) + '</div>' +
       '<div style="flex:1;min-width:0">' +
-        '<div style="font-weight:700;font-size:13px">' + s.client + '</div>' +
+        '<div style="font-weight:700;font-size:13px">' + arrEsc(s.client) + '</div>' +
         '<div style="font-size:12px;color:var(--vd);font-weight:700;margin-top:2px">📍 ' + _scv.cp + ' · ' + _scv.ville + '</div>' +
         '<div style="font-size:11px;color:var(--t3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + s.produit + ' · ' + s.prix + ' €</div>' +
         (_sdate ? '<div style="font-size:11px;color:var(--bd);font-weight:600;margin-top:2px">🚚 Souhaitée : ' + fmtDate(_sdate) + '</div>' : '') +
@@ -25027,7 +25204,7 @@ function ouvrirModifTournee(tid) {
           return '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-bottom:1px solid var(--brd);cursor:pointer;font-size:13px">' +
             '<input type="checkbox" id="mchk-' + c.id + '" value="' + c.id + '" style="width:18px;height:18px;accent-color:var(--blue);flex-shrink:0;margin-top:2px">' +
             '<div style="flex:1;min-width:0">' +
-              '<div style="font-weight:700;font-size:13px">' + c.id + ' · ' + c.client + '</div>' +
+              '<div style="font-weight:700;font-size:13px">' + c.id + ' · ' + arrEsc(c.client) + '</div>' +
               '<div style="font-size:11px;color:var(--t2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + c.produit + ' · <b>' + c.prix + ' €</b></div>' +
               '<div style="font-size:11px;color:var(--t3);margin-top:2px">🚚 souhaitée : ' + fmtDate(c.date) + (c.livreur?' · ' + c.livreur:'') + '</div>' +
             '</div>' +

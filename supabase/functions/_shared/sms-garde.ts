@@ -51,3 +51,12 @@ export function confirmationRattrapageEligible(c: any, maintenantMs: number): { 
   if (!(age >= DELAI_RATTRAPAGE_MIN * 60 * 1000)) return { ok: false, raison: 'trop_recente' };
   return { ok: true };
 }
+
+// 10/12/2026 (demande de Borhen) : colis scanné par GLS = la commande passe « en-route » dans l'appli (avant : elle restait « en-attente » jusqu'au « livré »).
+//   Même preuve que le SMS « expedition » (un vrai scan GLS, au-delà de DATA_RECEIVED). Seulement depuis « en-attente » : jamais d'écrasement d'un statut posé par le livreur
+//   (arrivé, reporté, absent, problème…), jamais de retour en arrière, jamais pour un retour expéditeur, une erreur API ou un colis jamais remis à GLS.
+export function doitPasserEnRoute(cmd: any, analyse: { etat?: string; colis?: Array<{ priseEnCharge: boolean }> } | null | undefined): boolean {
+  if (!cmd || cmd.statut !== 'en-attente' || !analyse) return false;
+  if (analyse.etat !== 'transit' && analyse.etat !== 'partiel') return false;
+  return Array.isArray(analyse.colis) && analyse.colis.some((c) => !!c && c.priseEnCharge === true);
+}
