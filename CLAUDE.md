@@ -233,6 +233,29 @@ Le journal détaillé du projet (historique des versions, cas clients, SAV) est 
     - (b) Si le bureau fixe la date pendant que le report du livreur attend encore dans le téléphone, l'alerte « date à fixer » revient quand le report arrive. Il faut un clic « Fixer la date ». C'est le côté prudent.
     - (c) Une écriture plus récente, qui porte la commande entière, emporte avec elle les traces des anciennes : si elle est acceptée, elles partent ; si elle est refusée, elles sont retirées.
     - (d) La mémoire `RPT_ECR` ne dure que le temps de la page. Si une trace a perdu son écriture et que la page a été rechargée, sa trace est retirée quand la commande est marquée refusée sur l'appareil, et envoyée sinon.
+- **Avis chatgpt-review sur 849c41d (retour 7, 15/12, corrigé sans nouvelle relecture, décision de Borhen)**. Décision de Borhen : « CORRECTIONS ». Codex n'a PAS relu cette version, et c'est voulu (règle des 5 retours). `main` n'a pas bougé depuis d219228. Les 2 points étaient fondés et sont corrigés :
+  1. **Il faut une PREUVE d'ordre, jamais la date seule.**
+     - Une date ne compte comme décidée après le report que si une trace « date » (changement ou confirmation « Fixer la date ») est placée APRÈS le report dans l'ordre ÉTABLI : numéro d'ordre de la 050, ou rang dans la file du même appareil.
+     - La date de la commande seule, sans trace de changement, ne suffit JAMAIS. La règle de repli du retour 4 est supprimée (« date postérieure à l'origine et différente de `avant` », fonction `rptDateDecideeApres` retirée), dans `rptEtat` comme dans `rptDestination`.
+     - La destination d'un report vient donc seulement d'une trace : un changement de date après lui, ou le jour d'origine du report suivant.
+     - Une date changée par un chemin qui n'écrit pas de trace (ancienne appli, JARVIS) laisse l'alerte en place : le bureau confirme par « Fixer la date ».
+     - Les anciens tests qui supposaient cette règle de repli ont été mis à jour : leurs exemples portent maintenant une trace de changement, ou la règle est inversée.
+  2. **Écriture au résultat INCERTAIN : la trace est gardée et signalée.**
+     - `rptEcritureSort` renvoie maintenant `acceptee` / `refusee` / `inconnue` d'après la mémoire de la page. La marque « refusée » de la commande ne compte plus, car elle peut venir d'un AUTRE enregistrement.
+     - Écriture inconnue (absente de la file, résultat pas établi, par exemple après un rechargement) : la ligne de la commande est LUE dans la base (`rptEcritureRefletee`, lecture seule, seulement par une session autorisée à envoyer la trace).
+     - La trace est envoyée si la base REFLÈTE l'écriture : même date de livraison que la nouvelle date de la trace, ou statut « reporté » / « absent » selon le type.
+     - Sinon elle est GARDÉE et SIGNALÉE : marque durable `incertain` sur l'entrée de l'appareil, raison sur la fiche, encadré « résultat incertain » au tableau de bord du bureau, rien en session livreur.
+     - Si la lecture est impossible, la trace est gardée.
+     - Elle n'est retirée que sur refus ÉTABLI de CETTE écriture (rejeu refusé, avec sa version). Jamais de suppression silencieuse.
+  - **Tests** : section 18 de `test-reports.js`.
+    - Point 1 : ancienne date sans trace, avec et sans ordre et en attente ; « Fixer la date » ; changement tracé avant ou après ; reports successifs ; `rptDestination`.
+    - Point 2 : rechargement, base non reflétée (gardée et signalée, rien en session livreur), puis reflétée (envoyée) ; commande marquée refusée sans refus établi (gardée) puis refus établi (retirée) ; coupure ; ligne absente ; acceptation établie ensuite ; report du bureau.
+  - **Limites restantes** :
+    - (a) « La base reflète l'écriture » se vérifie sur la date et le statut actuels : un autre appareil qui a posé la même valeur suffit à envoyer la trace ; à l'inverse, une valeur changée depuis laisse la trace signalée jusqu'à une décision humaine.
+    - (b) Une trace incertaine du livreur reste sur son téléphone : le signalement n'est visible que sur une session bureau du même appareil, comme pour « commande introuvable ».
+    - (c) Chaque passage d'envoi relit la ligne pour chaque trace incertaine (une lecture par trace).
+    - (d) Une ancienne trace liée sans identifiant d'écriture (créée sans version connue) garde la règle d'avant : retirée si la commande est marquée refusée.
+    - (e) Une commande reportée SANS aucune trace (ancienne commande, détectée seulement par son statut) garde la règle d'avant : date postérieure au jour de la tournée du report = fixée. Aucun ordre n'y est établissable, et la règle est inchangée depuis le départ.
 - **Tests** : `node outils/test-reports.js` (sans connexion) et `node outils/test-050-pglite.js` (pglite 0.2.17, NODE_PATH vers un `node_modules` qui le contient ; 004 → 045, 048, 049 puis 050 deux fois, retour arrière joué, auto-contrôle vérifié). Aperçu hors ligne : `node outils/apercu-reports/generer-apercu.js`.
 
 ## Tableau de bord et menus allégés (v7.5.137, 26/11/2026 — PR en brouillon, empilée sur la PR n° 26)
