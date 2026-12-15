@@ -1,5 +1,6 @@
 -- 050 (15/12/2026, v7.5.221) : SUIVI DES REPORTS — trace durable des reports et des changements de date d'une commande.
--- NON APPLIQUÉE à ce jour : à appliquer sur GO séparé de Borhen. ORDRE CONSEILLÉ : cette migration D'ABORD, PUIS l'appli v7.5.221.
+-- APPLIQUÉE le 15/12/2026 à 17h15 (heure de Paris), version Supabase 20261215161503, sur « GO migration 050 » de Borhen.
+-- ORDRE DE MISE EN LIGNE : cette migration D'ABORD (faite), PUIS l'appli v7.5.221 (reste à mettre en ligne).
 -- (L'appli fonctionne aussi sans elle : les traces restent alors sur l'appareil qui les a faites et repartent dès que la
 -- fonction existe ; les alertes « date à fixer » se calculent alors d'après le statut. Ancienne version de l'appli : colonne ignorée.)
 -- Écrite d'abord sous le numéro 048 (branche simple/suivi-reports du 14/12, jamais fusionnée) ; renumérotée 050 (048 et 049 = caisse).

@@ -366,7 +366,7 @@ const H = (iso) => Date.parse(iso);
     test('ancien nom 048_commandes_reports.sql absent (aucun doublon de numéro)', !fs.existsSync(path.join(racine, 'supabase', 'migrations', '048_commandes_reports.sql')));
     const sql = m.length ? fs.readFileSync(path.join(racine, 'supabase', 'migrations', m[0]), 'utf8') : '';
     const tete = sql.slice(0, 5000);
-    test('migration 050 : retour arrière écrit en tête, NON APPLIQUÉE, sur GO séparé de Borhen (dit en clair)', /RETOUR ARRIÈRE/.test(tete) && /NON APPLIQUÉE/.test(tete) && /GO séparé de Borhen/.test(tete));
+    test('migration 050 : retour arrière écrit en tête, APPLIQUÉE le 15/12/2026 (version 20261215161503) dit en clair, appli v7.5.221 encore à mettre en ligne', /RETOUR ARRIÈRE/.test(tete) && /APPLIQUÉE le 15\/12\/2026/.test(tete) && /20261215161503/.test(tete) && !/NON APPLIQUÉE/.test(tete) && /PUIS l'appli v7\.5\.221/.test(tete));
     const fin = sql.slice(sql.lastIndexOf('create or replace'));
     test('migration 050 : rejouable (if not exists, create or replace, drop trigger if exists) et AUTO-CONTRÔLE de fin', /add column if not exists reports/.test(sql) && /create or replace function public\.ajouter_report/.test(sql)
       && /drop trigger if exists commandes_reports_garde/.test(sql) && /AUTO-CONTRÔLE/.test(fin) && /raise exception/.test(fin));
@@ -435,7 +435,7 @@ const H = (iso) => Date.parse(iso);
     const sw = fs.readFileSync(path.join(racine, 'service-worker.js'), 'utf8');
     test('version v7.5.221 (CACHE_VERSION et 1re ligne de l\'en-tête du service worker)', /const CACHE_VERSION = 'maxiconfort-v7-5-221';/.test(sw) && /^\/\/ v7.5.221 - [^\n]*report/im.test(sw));
     const doc = fs.readFileSync(path.join(racine, 'CLAUDE.md'), 'utf8');
-    test('CLAUDE.md : section « Suivi des reports (v7.5.221 », migration 050 NON appliquée', /## Suivi des reports \(v7.5.221/.test(doc) && /050_suivi_reports\.sql/.test(doc) && /NON appliquée/i.test(doc));
+    test('CLAUDE.md : section « Suivi des reports (v7.5.221 », migration 050 APPLIQUÉE le 15/12/2026 17h15', /## Suivi des reports \(v7.5.221[^\n]*migration 050 APPLIQUÉE le 15\/12\/2026 17h15\)/.test(doc) && /050_suivi_reports\.sql/.test(doc));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════════════════
