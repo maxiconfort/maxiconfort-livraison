@@ -1,4 +1,4 @@
-// Banc de test « Date de départ de la caisse » (v7.5.216, 15/12/2026, décision de Borhen).
+// Banc de test « Date de départ de la caisse » (v7.5.217, 15/12/2026, décision de Borhen).
 // Usage : node outils/test-depart-caisse.js
 // Il EXTRAIT le vrai code de maxiconfort-v7.html (bloc CAISSE-DEPART, paiement PAI, calcul des espèces d'une tournée, page Santé,
 // page Encaissements simple, achats automatiques) et l'exécute dans un bac à sable : aucune connexion, aucune donnée réelle.

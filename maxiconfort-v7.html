@@ -6428,6 +6428,17 @@ function dropChargerListeMatin(tid) {
 // v7.5.212 : BÉNÉFICE DU JOUR (administrateur seulement ; la base refuse toute autre session) — page Encaissements.
 // Par commande livrée : prix TTC ÷ (1 + TVA) × (1 − taux de charges) − coût d'achat HT ; coût inconnu = « incomplet », jamais 0.
 var dropBenef = { date: '', corps: null, achats: null, at: 0, enCours: false };
+// Migration 047 : RAISONS d'un bénéfice PARTIEL (en-tête simplifié et détail disent la même chose, texte brut à échapper)
+function dropPartielRaisons(b) {
+  var r = [];
+  if (b.reglage_manquant || b.reglage_gls_manquant || b.commandes_incompletes) r.push('une part n\'est pas calculée (réglage manquant ou coût inconnu)');
+  if (b.gls_alertes_ouvertes) r.push(b.gls_alertes_ouvertes + ' alerte(s) du suivi GLS ouverte(s)');
+  if (b.gls_pannes_sans_alerte) r.push(b.gls_pannes_sans_alerte + ' panne(s) du suivi GLS sans alerte');
+  if (b.gls_valeurs_regularisation) r.push(b.gls_valeurs_regularisation + ' livraison(s) GLS aux valeurs de régularisation');
+  if (b.gls_couts_relus) r.push(b.gls_couts_relus + ' livraison(s) GLS au coût relu au prix actuel');
+  if (b.gls_cycles_incertains) r.push(b.gls_cycles_incertains + ' cycle(s) GLS incertain(s)');
+  return r.length ? r.join(' ; ') : 'une part n\'est pas calculée (réglage manquant ou coût inconnu)';
+}
 function dropBeneficeHtmlDe(b) {
   if (!b) return '<div style="font-size:13px;color:var(--t3)">Chargement…</div>';
   if (!b.ok) return '<div style="font-size:13px;color:var(--t3)">' + dropEchap(DROP_ERREURS[b.erreur] || 'Bénéfice indisponible (migration 044 pas encore appliquée ?)') + '</div>';
@@ -6437,13 +6448,19 @@ function dropBeneficeHtmlDe(b) {
   if (b.reglage_manquant) h += '<div style="font-size:12px;font-weight:700;color:var(--orange)">Taux de charges non renseigné (page Dropshipping, Réglages) : bénéfice non calculé.</div>';
   h += '<div style="font-size:12px;color:var(--t2)">' + b.commandes_comptees + ' commande(s) comptée(s)' + (b.commandes_incompletes ? ' · <strong style="color:var(--orange)">' + b.commandes_incompletes + ' incomplète(s) (coût inconnu), non comptée(s)</strong>' : '') +
     ((b.province_non_calculee || []).length ? ' · ' + b.province_non_calculee.length + ' province (GLS) non calculée(s)' : '') + '</div>';
+  if (b.benefice_partiel) h += '<div style="font-size:12px;font-weight:700;color:var(--orange)">⚠️ Bénéfice PARTIEL : ' + dropEchap(dropPartielRaisons(b)) + '</div>';
   // v7.5.213 (045) : commandes GLS du jour (livraison confirmée par le suivi, ou retour / litige appris ce jour : bénéfice négatif)
   var cmds = (b.commandes || []).concat((b.gls || []).map(function(g) { return Object.assign({}, g, { note_gls: g.gls === 'retour' ? ' (GLS, retour)' : ' (GLS)' }); }));
   // (PR 34, 6e avis, 3) la lecture n'écrit rien : les livraisons GLS aux valeurs manquantes se régularisent par ce bouton (administrateur, journalisé)
   if ((b.gls || []).some(function(g) { return g.benefice == null; })) h += '<button class="btn btn-sm" style="margin-top:8px" onclick="dropGlsRegulariser()">Régulariser les livraisons GLS incomplètes</button>';
   if (cmds.length) h += '<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:8px"><tr style="text-align:left;color:var(--t3)"><th>Commande</th><th>Vente HT</th><th>Coût HT</th><th>Bénéfice</th></tr>' +
     cmds.map(function(c) {
-      return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a>' + (c.note_gls ? '<small>' + dropEchap(c.note_gls) + '</small>' : '') + '</td><td>' + dropEur(c.vente_ht) + '</td><td>' +
+      return '<tr style="border-top:1px solid var(--brd)"><td><a href="#" onclick="ouvrirCmd(\'' + dropEchap(c.cmd_id) + '\');return false">' + dropEchap(c.cmd_id) + '</a>' + (c.note_gls ? '<small>' + dropEchap(c.note_gls) + '</small>' : '') +
+        // migration 047 : livraison de secours / reprise (valeurs de régularisation) et cycle incertain, dits sur la ligne
+        (c.valeurs_regularisation ? '<div><small style="color:var(--orange)">Livraison de secours ou reprise : valeurs de régularisation (valeurs actuelles, pas celles du jour de la livraison)</small></div>' : '') +
+        // (avis Codex sur 000d05d) coût figé vide relu au prix actuel : ni secours ni reprise, mention propre
+        (c.cout_relu ? '<div><small style="color:var(--orange)">Coût relu au prix actuel : le coût figé de la pièce était vide à la livraison — montant non sûr</small></div>' : '') +
+        (c.cycle_incertain ? '<div><small style="color:var(--orange)">Cycle incertain : une panne du suivi GLS a touché cette commande (une livraison ou un retour a pu manquer) — montant non sûr</small></div>' : '') + '</td><td>' + dropEur(c.vente_ht) + '</td><td>' +
         (c.cout_inconnu ? '<span style="color:var(--orange)">' + c.cout_inconnu + ' inconnu(s)</span>' : dropEur(c.cout_ht)) + '</td><td>' + (c.benefice == null ? '—' : dropEur(c.benefice)) + (ETAT[c.etat] || '') + '</td></tr>';
     }).join('') + '</table>';
   return h;
@@ -6486,7 +6503,7 @@ function dropAchatsAutoHtmlDe(A) {
     var annule = a.statut !== 'paye';
     return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--brd);font-size:12px' + (annule ? ';opacity:.55' : '') + '"><span style="flex:1">' +
       '<a href="#" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\');return false">' + dropEchap(a.cmd_id) + '</a> — ' + dropEchap(a.libelle || '?') + ' chez ' + dropEchap(a.fournisseur || '?') +
-      // v7.5.216 (migration 048) : le livreur déduit de sa caisse le montant RÉELLEMENT payé (prix du fournisseur HT) ; TTC = comptabilité
+      // v7.5.217 (migration 048) : le livreur déduit de sa caisse le montant RÉELLEMENT payé (prix du fournisseur HT) ; TTC = comptabilité
       ' : payé <strong>' + dropEur(a.montant_paye_ht) + '</strong> <span style="color:var(--t3)">(' + dropEur(a.montant_paye_ttc) + ' TTC (comptabilité))</span>' + (a.depense_id ? '' : ' <span style="color:var(--orange)">sans dépense de tournée</span>') + (annule ? ' — ANNULÉ' : '') + '</span>' +
       (annule ? '' : '<button class="btn btn-sm" onclick="dropAchatAutoCorriger(' + a.id + ')">✏️ Montant</button><button class="btn btn-sm" onclick="dropAchatAutoAnnuler(' + a.id + ')">✖ Annuler</button>') + '</div>';
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Aucun achat automatique ce jour.</div>';
@@ -6558,7 +6575,7 @@ function encVerdictLivreur(lv, infos) {
            aValider: ts.filter(function(t) { return t.eligible; }).map(function(t) { return t.key; }) };
 }
 // En-tête et blocs par livreur. Pure : b = liv_benefice_jour (ou null), blocs = encVerdictLivreur[], jour = 'AAAA-MM-JJ'.
-// v7.5.216 : archive = jour d'avant le départ de la caisse (CAISSE_DEPART) : aucun bloc livreur, aucun bouton, mention claire.
+// v7.5.217 : archive = jour d'avant le départ de la caisse (CAISSE_DEPART) : aucun bloc livreur, aucun bouton, mention claire.
 function encSimpleHtmlDe(b, blocs, jour, archive) {
   var eur = function(n) { return dropEur(n); };
   var dire = function(p) { return p.type === 'il_manque' ? 'il manque ' + eur(p.montant) : p.type === 'je_dois' ? 'je lui dois ' + eur(p.montant) : p.type === 'il_doit' ? 'il me doit ' + eur(p.montant) : 'réglé'; };
@@ -6574,7 +6591,7 @@ function encSimpleHtmlDe(b, blocs, jour, archive) {
       (b.benefice == null ? 'non calculé' : eur(b.benefice)) + '</div>' +
       '<div style="font-size:14px;color:var(--t2);margin-top:4px">' + (b.charges_ht != null ? 'charges déduites : ' + eur(b.charges_ht) + ' · ' : '') +
       (b.livraisons || 0) + ' livraison' + ((b.livraisons || 0) > 1 ? 's' : '') + '</div>';
-    if (b.benefice_partiel && b.benefice != null) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">⚠️ Bénéfice PARTIEL : une part n\'est pas calculée (réglage manquant ou coût inconnu)</div>';
+    if (b.benefice_partiel && b.benefice != null) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">⚠️ Bénéfice PARTIEL : ' + dropEchap(dropPartielRaisons(b)) + '</div>';
     if (b.reglage_manquant) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Taux de charges non renseigné (page Dropshipping, Réglages)</div>';
     if (b.reglage_gls_manquant && (b.gls || []).length) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">Réglages GLS (taux de charges GLS, coût par colis) non renseignés (page Dropshipping, Réglages)</div>';
     if (b.commandes_incompletes) h += '<div style="font-size:13px;font-weight:700;color:var(--orange);margin-top:6px">' + b.commandes_incompletes + ' commande(s) au coût inconnu ou au réglage manquant, non comptée(s) — voir le détail</div>';
@@ -6612,7 +6629,7 @@ function encSimpleRendre() {
   if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; if (det) det.open = true; return; }
   if (det && !det._encInit) { det.open = false; det._encInit = true; }   // fermé par défaut (l'administrateur peut l'ouvrir)
   var jour = dropBenef.date || (function() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
-  // v7.5.216 : jour d'avant le départ de la caisse = archivé : aucun verdict, aucun montant attendu, aucun bouton
+  // v7.5.217 : jour d'avant le départ de la caisse = archivé : aucun verdict, aucun montant attendu, aucun bouton
   var archive = !caisseCompte(jour);
   var ts = archive ? [] : (typeof tournees !== 'undefined' ? tournees : []).filter(function(t) { return t && (t.date || t.date_tournee) === jour; });
   var infos = (typeof rtInfosTournee === 'function') ? ts.map(rtInfosTournee) : [];
@@ -6627,7 +6644,7 @@ function encSimpleRendre() {
 }
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {
-  // v7.5.216 (migration 048) : montant RÉELLEMENT payé par le livreur = sa dépense de tournée et le coût de l'article ; le TTC
+  // v7.5.217 (migration 048) : montant RÉELLEMENT payé par le livreur = sa dépense de tournée et le coût de l'article ; le TTC
   // (comptabilité) est recalculé par la base. Sans la 048, la base le prend encore pour un TTC (ancienne règle de la 044).
   var m = dropMontant(prompt('Montant RÉELLEMENT payé par le livreur (€, ce qu\'il a sorti de sa caisse) :'), 'le montant payé');
   if (!m.ok) { toast(m.erreur, 'err'); return; }
@@ -12484,7 +12501,7 @@ function santeCalculerEncours() {
 
 // Calculer la caisse especes permanente (formule v7.3.9)
 function santeCalculerCaisseEspeces() {
-  // v7.5.216 : MÊME solde que la caisse générale de finRender (bloc CAISSE-DEPART : depuis la date de départ de la caisse)
+  // v7.5.217 : MÊME solde que la caisse générale de finRender (bloc CAISSE-DEPART : depuis la date de départ de la caisse)
   if (!Array.isArray(commandes) || !Array.isArray(tournees)) return 0;
   var caissesRem = (typeof caissesRemises !== 'undefined' ? caissesRemises : {}) || {};
   var depAll = (typeof depenses !== 'undefined' ? depenses : []) || [];
@@ -17225,7 +17242,7 @@ function getCmdsLivresParTournee(t) {
   });
 }
 
-// ── CAISSE-DEPART-DEBUT — v7.5.216 (15/12/2026, décision de Borhen) : DATE DE DÉPART DE LA CAISSE.
+// ── CAISSE-DEPART-DEBUT — v7.5.217 (15/12/2026, décision de Borhen) : DATE DE DÉPART DE LA CAISSE.
 // Avant cette date, encaissements, remises, dépenses du livreur et tournées RESTENT en base (jamais supprimés) mais ne comptent plus
 // dans la caisse générale (Collectées, Remises, En attente, Solde caisse réel), le Retour de tournée (« à remettre », arrêts sans
 // résultat), la page Encaissements simple ni la case Caisse de la page Santé : ils restent consultables dans le repli
@@ -17635,7 +17652,7 @@ function finRender() {
     var periodeKey = range.du;
 
     // ── CAISSE GÉNÉRALE - 3 INDICATEURS DISTINCTS (v7.1) ──
-    // v7.5.216 : calcul DEPUIS LA DATE DE DÉPART DE LA CAISSE (bloc CAISSE-DEPART : Collectées, Remises, En attente de la période,
+    // v7.5.217 : calcul DEPUIS LA DATE DE DÉPART DE LA CAISSE (bloc CAISSE-DEPART : Collectées, Remises, En attente de la période,
     // tournées datées du départ ou après ; Solde depuis le départ). Avant le départ : repli archivé, rien de supprimé.
     var caisseTot = caisseTotaux({ tournees: tournees, depenses: depenses, remises: caissesRemises, range: range });
     var especesOrphelines = 0; // espèces sans tournée associée, livrées depuis le départ (à signaler dans le détail)
@@ -17644,7 +17661,7 @@ function finRender() {
     // aux dépenses qui faisait apparaitre les dep tournée comme orphelines).
     especesOrphelines = 0;
     livrees.forEach(function(c) {
-      if (!c || !caisseCompte(c.date)) return; // v7.5.216 : avant le départ de la caisse = archivé
+      if (!c || !caisseCompte(c.date)) return; // v7.5.217 : avant le départ de la caisse = archivé
       var montantEsp = getMontantEspecesCmd(c);
       if (montantEsp <= 0) return;
       // Verifier si la commande a un stop dans une tournée
@@ -17660,7 +17677,7 @@ function finRender() {
       if (!trouvee) especesOrphelines += montantEsp;
     });
 
-    // Bloc Caisse générale (v7.1 - 3 cases distinctes) — v7.5.216 : toujours affiché, solde depuis le départ de la caisse
+    // Bloc Caisse générale (v7.1 - 3 cases distinctes) — v7.5.217 : toujours affiché, solde depuis le départ de la caisse
     // (« 0 € » affiché clairement quand il n'y a rien) ; calcul et présentation dans le bloc CAISSE-DEPART.
     var blocCaisseGen = caisseGeneraleHtmlDe(caisseTot, especesOrphelines);
     if (!tourneesLv.length && !livreursList.length) {
@@ -17680,7 +17697,7 @@ function finRender() {
       // v7.5.129 : toute tournée passée ou du jour non validée a son point de caisse (même sans espèces :
       // carte bleue, déjà payés, reportés, absents à vérifier) ; les tournées à venir restent en ligne compacte.
       var _rtAuj = (function(){ var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
-      // v7.5.216 : tournées d'avant le départ de la caisse → repli archivé (lecture seule) ; « à traiter », « à remettre », alerte
+      // v7.5.217 : tournées d'avant le départ de la caisse → repli archivé (lecture seule) ; « à traiter », « à remettre », alerte
       // d'arrêts sans résultat et retours validés ne portent que sur les tournées datées du départ ou après
       var retRep = caisseRepartir(retInfos), retCour = retRep.courants;
       var aTraiter = retCour.filter(function(r){ return !r.dejaRemis && (r.aRemettre > 0 || ((r.t.date || '') <= _rtAuj && r.point.arrets > 0)); })
@@ -17747,7 +17764,7 @@ function finRender() {
         }).join('');
       }
       if (!html) html = '<div style="padding:16px;text-align:center;color:var(--t3)">Aucune tournée depuis le ' + caisseDepartTexte() + ' sur cette période</div>';
-      html += caisseArchiveHtmlDe(retRep.archives); // v7.5.216 : avant le départ de la caisse, consultable, sans bouton
+      html += caisseArchiveHtmlDe(retRep.archives); // v7.5.217 : avant le départ de la caisse, consultable, sans bouton
       caisseEl.innerHTML = blocCaisseGen + html;
     }
   }
