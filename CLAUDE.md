@@ -256,6 +256,28 @@ Le journal détaillé du projet (historique des versions, cas clients, SAV) est 
     - (c) Chaque passage d'envoi relit la ligne pour chaque trace incertaine (une lecture par trace).
     - (d) Une ancienne trace liée sans identifiant d'écriture (créée sans version connue) garde la règle d'avant : retirée si la commande est marquée refusée.
     - (e) Une commande reportée SANS aucune trace (ancienne commande, détectée seulement par son statut) garde la règle d'avant : date postérieure au jour de la tournée du report = fixée. Aucun ordre n'y est établissable, et la règle est inchangée depuis le départ.
+- **Avis chatgpt-review sur e057417 (retour 8, 15/12, point 2 corrigé, point 1 gardé comme limite connue, décision de Borhen)**. Borhen a répondu « OK » à « corriger seulement le point 2 ». Codex n'a PAS relu cette version, et c'est voulu (règle des 5 retours). `main` n'a pas bougé (1d629db). D'après le coordinateur, la migration 050 a été appliquée en base le 15/12 à 17h15. Je ne l'ai pas touchée et je ne l'ai pas vérifiée moi-même. Les mentions « NON appliquée » plus haut sont à mettre à jour sur décision de Borhen.
+  - **Point 2 (corrigé)** : la lecture des traces (`rptLireToutesLesTraces`) se faisait page par page avec un décalage.
+    - **Avant** : si une commande placée avant le curseur était retirée pendant la lecture, la ligne suivante était sautée, et la mémoire `RPT_TRACES` était remplacée par cette liste incomplète.
+    - **Lecture par identifiant** : elle se fait maintenant comme `tdbLire` (`&id=gt.<dernier lu>&order=id.asc`, taille de page constante). Le tri et la comparaison sont faits tous deux par la base, dans le même ordre ; l'appareil ne compare jamais lui-même les identifiants.
+    - **Identifiant déjà lu** : la lecture s'arrête (jamais de boucle).
+    - **Fin de lecture** : la lecture n'est « complète » qu'à la page vide finale.
+    - **Mémoire jamais remplacée** : les pages lues, même lors d'une lecture interrompue, sont FUSIONNÉES avec ce qui est déjà connu. Les traces ne font que s'ajouter, la version de la base passe en premier, et le journal temps réel est toujours rejoué.
+    - **Autres lectures paginées** : le module reports n'en a pas d'autre. La lecture des commandes de la page (`order=created_at.desc&offset=`) est hors de ce module et n'a pas été touchée.
+  - **Tests** : section 19 de `test-reports.js`.
+    - Ligne retirée avant le curseur.
+    - Première trace d'une commande avant le curseur.
+    - Coupure à mi-lecture : mémoire gardée, pages lues fusionnées.
+    - Lecture relancée.
+    - Page vide.
+    - Une seule page.
+    - Identifiant déjà lu, ou filtre ignoré.
+    - Plus aucun décalage dans le module.
+    - Les tests « point 3 » et « F » ont été adaptés à la fusion.
+  - **Point 1 (limite connue, NON corrigé, décision de Borhen)** : `rptEcritureRefletee` tient une écriture incertaine pour acceptée dès que la base porte la même date ou le même statut, même si cette valeur vient d'une autre action (par exemple deux appareils ayant posé la même valeur). La trace peut alors partir à tort, et une ancienne confirmation peut faire disparaître l'alerte.
+  - **Autres limites** :
+    - Les traces d'une commande supprimée restent dans la mémoire de la page jusqu'au rechargement. C'est sans effet sur les alertes, car une commande absente n'est pas listée.
+    - Une commande qui reçoit sa première trace AVANT le curseur pendant la lecture n'est pas relue dans ce passage. Elle arrive par le temps réel, ou à la lecture suivante.
 - **Tests** : `node outils/test-reports.js` (sans connexion) et `node outils/test-050-pglite.js` (pglite 0.2.17, NODE_PATH vers un `node_modules` qui le contient ; 004 → 045, 048, 049 puis 050 deux fois, retour arrière joué, auto-contrôle vérifié). Aperçu hors ligne : `node outils/apercu-reports/generer-apercu.js`.
 
 ## Tableau de bord et menus allégés (v7.5.137, 26/11/2026 — PR en brouillon, empilée sur la PR n° 26)

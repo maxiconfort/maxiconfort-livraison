@@ -11263,19 +11263,35 @@ function rptEnvoyer(_serie) {
 // v7.5.219 (avis Codex sur 6132f34, point F) : les mises à jour reçues PENDANT la lecture (temps réel, ajout accepté par la base)
 // sont rejouées sur l'instantané avant le remplacement (traces en ajout seul : l'union garde la version la plus récente).
 var RPT_PAGE = 1000, RPT_PAGES_MAX = 200;
+// v7.5.221 (avis chatgpt-review sur e057417, retour 8, point 2) : pagination par IDENTIFIANT (« keyset », comme tdbLire) au lieu
+// d'un décalage : chaque page demande les commandes d'identifiant STRICTEMENT SUPÉRIEUR au dernier reçu (&id=gt.<dernier>&order=id.asc :
+// tri et comparaison faits tous deux par la base, dans le même ordre ; jamais de comparaison d'identifiants par l'appareil). Une ligne
+// ajoutée ou retirée AVANT le curseur pendant la lecture ne fait plus sauter de ligne. Un identifiant déjà lu (filtre ignoré, réponse
+// incohérente) arrête la lecture (jamais de boucle). Résultat : { traces, complet } — complet seulement sur la page vide finale ;
+// panne, réponse invalide ou trop de pages : complet = false, les pages déjà lues sont rendues (elles ne sont que FUSIONNÉES).
 async function rptLireToutesLesTraces() {
-  var m = {}, off = 0;
+  var m = {}, dernier = null, vus = {}, lu = false;
+  var fin = function(complet) { return { traces: m, complet: complet, lu: lu }; };
   for (var p = 0; p < RPT_PAGES_MAX; p++) {
-    var r = await fetch(SUPABASE_URL + '/rest/v1/commandes?select=id,reports&reports=neq.%5B%5D&order=id.asc&limit=' + RPT_PAGE + '&offset=' + off, { headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } });
-    if (r.status === 400) return { absente: true }; // colonne absente : migration 050 non appliquée
-    if (!r.ok) return null;
-    var rows = await r.json();
-    if (!Array.isArray(rows)) return null;
-    if (!rows.length) return { traces: m };
-    rows.forEach(function(x) { if (x && x.id) m[x.id] = rptFusion(m[x.id], x.reports); });
-    off += rows.length;
+    var r, rows;
+    try {
+      r = await fetch(SUPABASE_URL + '/rest/v1/commandes?select=id,reports&reports=neq.%5B%5D' + (dernier === null ? '' : '&id=gt.' + encodeURIComponent(dernier)) + '&order=id.asc&limit=' + RPT_PAGE, { headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } });
+      if (r.status === 400) return { absente: true }; // colonne absente : migration 050 non appliquée
+      if (!r.ok) return fin(false);
+      rows = await r.json();
+    } catch (e) { return fin(false); }                  // coupure à mi-lecture : pages déjà lues gardées, lecture incomplète
+    if (!Array.isArray(rows)) return fin(false);
+    lu = true;
+    if (!rows.length) return fin(true);
+    for (var k = 0; k < rows.length; k++) {
+      var x = rows[k], id = x && x.id;
+      if (id == null || id === '' || vus[id]) return fin(false); // page incohérente : arrêt
+      vus[id] = 1;
+      m[id] = rptFusion(m[id], x.reports);
+      dernier = String(id);
+    }
   }
-  return null; // trop de pages : lecture incomplète, rien remplacé
+  return fin(false); // trop de pages : lecture incomplète
 }
 async function rptCharger(force) {
   var maint = Date.now();
@@ -11286,9 +11302,12 @@ async function rptCharger(force) {
     var lu = await rptLireToutesLesTraces();
     if (lu && lu.absente) { RPT_COLONNE = false; return; }
     if (lu && lu.traces) {
+      // retour 8 : la mémoire n'est JAMAIS remplacée : les traces lues (lecture complète ou pages déjà lues) sont FUSIONNÉES avec ce
+      // qui est déjà connu (traces en ajout seul : version de la base prioritaire, rien de connu perdu) ; journal temps réel rejoué
       var m = lu.traces;
       Object.keys(_rptMajLecture).forEach(function(id) { m[id] = rptFusion(m[id], _rptMajLecture[id]); });
-      RPT_TRACES = m; RPT_COLONNE = true;
+      Object.keys(m).forEach(function(id) { RPT_TRACES[id] = rptFusion(m[id], RPT_TRACES[id]); });
+      if (lu.lu) RPT_COLONNE = true;
     }
   } catch (e) { /* coupure : ancienne mémoire gardée, la file est quand même tentée */ }
   finally { _rptLecture--; if (_rptLecture <= 0) { _rptLecture = 0; _rptMajLecture = {}; } }

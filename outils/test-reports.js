@@ -52,7 +52,12 @@ function fausseBase() {
         if (this.etat === 'absente') return rep(400, { code: '42703', message: 'column commandes.reports does not exist' });
         // comme PostgREST : au plus maxLignes lignes par réponse (limite du serveur), pages par limit / offset
         const toutes = Object.keys(this.reports).filter((k) => this.reports[k].length).sort().map((k) => ({ id: k, reports: this.reports[k] }));
-        const lim = Math.min(+((url.match(/[?&]limit=(\d+)/) || [])[1] || 1e9), this.maxLignes || 1e9), off = +((url.match(/[?&]offset=(\d+)/) || [])[1] || 0);
+        // retour 8 : pagination par identifiant (&id=gt.<dernier>, même ordre que le tri) ; « off » = rang de la 1re ligne renvoyée
+        const lim = Math.min(+((url.match(/[?&]limit=(\d+)/) || [])[1] || 1e9), this.maxLignes || 1e9);
+        const gt = url.match(/[?&]id=gt\.([^&]+)/), apres = gt && !this.ignorerGt ? decodeURIComponent(gt[1]) : null;
+        let off = +((url.match(/[?&]offset=(\d+)/) || [])[1] || 0);
+        if (apres !== null) { off = toutes.findIndex((x) => x.id > apres); if (off < 0) off = toutes.length; }
+        this.urlsPages = (this.urlsPages || []).concat([url]);
         this.pagesLues = (this.pagesLues || 0) + 1;
         if (this.pannePage && off >= this.pannePage) return rep(503, { message: 'indisponible' });
         const page = JSON.parse(JSON.stringify(toutes.slice(off, off + lim)));
@@ -491,7 +496,7 @@ const H = (iso) => Date.parse(iso);
     P3.bac.RPT_PAGE = 2;
     await P3.bac.rptCharger(true); await attendre();
     test('point 3 : au-delà de la limite de lignes du serveur, TOUTES les pages sont lues (5 commandes sur 3 pages)', [1, 2, 3, 4, 5].every((i) => P3.bac.rptTraces('#P' + i).length === 1) && bp.pagesLues >= 3, { pages: bp.pagesLues });
-    test('point 3 : pages demandées triées par identifiant (limit / offset stables)', P3.envois.filter((x) => /select=id,reports/.test(x.url)).every((x) => /order=id/.test(x.url) && /limit=\d+/.test(x.url) && /offset=\d+/.test(x.url)));
+    test('point 3 : pages demandées triées par identifiant, suivantes par identifiant (retour 8 : id=gt, plus de décalage)', P3.envois.filter((x) => /select=id,reports/.test(x.url)).every((x, k) => /order=id\.asc/.test(x.url) && /limit=\d+/.test(x.url) && !/offset=/.test(x.url) && (k === 0 || /id=gt\./.test(x.url))));
     bp.reports['#P6'] = [{ id: 'p6', type: 'report', de: '2026-12-12', vers: null, quand: '2026-12-12T18:00:00Z' }]; bp.pannePage = 2;
     await P3.bac.rptCharger(true); await attendre();
     test('point 3 : panne au milieu de la lecture : ancienne mémoire GARDÉE entière (rien effacé, rien à moitié)', [1, 2, 3, 4, 5].every((i) => P3.bac.rptTraces('#P' + i).length === 1) && P3.bac.rptTraces('#P6').length === 0 && P3.bac.RPT_COLONNE === true);
@@ -621,7 +626,7 @@ const H = (iso) => Date.parse(iso);
       await F.bac.rptCharger(true); await attendre(20);
       test('F : ajout accepté par la base pendant la lecture : pas effacé par l\'instantané plus ancien', F.bac.rptTraces('#P2').length === 2 && F.bac.rptAttente().length === 0, F.bac.rptTraces('#P2'));
       await F.bac.rptCharger(true); await attendre();
-      test('F : lecture suivante (sans événement) : mémoire = base', F.bac.rptTraces('#P1').length === 1 && F.bac.rptTraces('#P2').length === 2);
+      test('F : lecture suivante (sans événement) : la base relue, rien de connu perdu (retour 8 : mémoire FUSIONNÉE, jamais remplacée)', F.bac.rptTraces('#P1').length === 2 && F.bac.rptTraces('#P2').length === 2 && F.bac.rptTraces('#P9').length === 1);
     }
     // ── G : prévue le 20, reportée à l'avance, replanifiée par le bureau au 19 (date ANTÉRIEURE à l'origine) ──
     {
@@ -1284,6 +1289,61 @@ const H = (iso) => Date.parse(iso);
       base.lignes['#U4'].statut = 'reporté';
       await bac.rptEnvoyer(); await attendre();
       test('point 2 : statut « reporté » dans la base → envoyé', (base.reports['#U4'] || []).length === 1 && bac.rptAttente().length === 0);
+    }
+  }
+  // ═════════════════════════════════════════════════════════════════════════════════
+  console.log('\n19. AVIS chatgpt-review SUR e057417 (retour 8, point 2) : lecture des traces par IDENTIFIANT, mémoire jamais appauvrie');
+  {
+    const T = (id) => [{ id: 't' + id, type: 'report', de: '2026-12-12', vers: null, quand: '2026-12-12T18:00:00Z', ordre: 1 }];
+    const prep = (n) => { const bp = fausseBase(); bp.etat = 'ok'; bp.maxLignes = 2; for (let i = 1; i <= n; i++) bp.reports['#Q' + i] = T(i); const B = nouveauBac({ role: 'admin', base: bp }); B.bac.RPT_PAGE = 2; return { bp, B }; };
+    {
+      // commande AVANT le curseur supprimée pendant la lecture (avec un décalage, la ligne suivante était sautée)
+      const { bp, B } = prep(5);
+      bp.apresPage = (off) => { if (off !== 0) return; bp.apresPage = null; delete bp.reports['#Q1']; };
+      await B.bac.rptCharger(true); await attendre();
+      test('ligne AVANT le curseur retirée pendant la lecture : aucune ligne suivante sautée (#Q3 lue)', [2, 3, 4, 5].every((i) => B.bac.rptTraces('#Q' + i).length === 1), [2, 3, 4, 5].map((i) => B.bac.rptTraces('#Q' + i).length));
+    }
+    {
+      // commande AVANT le curseur qui reçoit sa PREMIÈRE trace pendant la lecture : rien sauté, rien en double, mémoire non appauvrie
+      const { bp, B } = prep(5);
+      bp.apresPage = (off) => { if (off !== 0) return; bp.apresPage = null; bp.reports['#Q0'] = T(0); B.bac.rptDepuisLigne({ id: '#Q0', reports: T(0) }); };
+      await B.bac.rptCharger(true); await attendre();
+      test('1re trace d\'une commande AVANT le curseur pendant la lecture : les 5 lignes lues une fois, la nouvelle (temps réel) gardée', [0, 1, 2, 3, 4, 5].every((i) => B.bac.rptTraces('#Q' + i).length === 1));
+      test('… les pages suivantes partent du dernier identifiant lu (id=gt)', (bp.urlsPages || []).slice(1).every((u) => /id=gt\./.test(u)) && (bp.urlsPages || []).length >= 3);
+    }
+    {
+      // mémoire connue (trace d'une commande lue avant) + lecture interrompue : rien remplacé, rien perdu ; pages lues fusionnées
+      const { bp, B } = prep(5);
+      await B.bac.rptCharger(true); await attendre();
+      bp.reports['#Q1'] = T(1).concat([{ id: 'n1', type: 'date', de: '2026-12-12', vers: '2026-12-15', quand: '2026-12-12T19:00:00Z', ordre: 2 }]);
+      delete bp.reports['#Q5']; bp.pannePage = 2;
+      await B.bac.rptCharger(true); await attendre();
+      test('erreur réseau à mi-lecture : mémoire NON remplacée (#Q5 gardée), page déjà lue fusionnée (#Q1 : 2 entrées)', B.bac.rptTraces('#Q5').length === 1 && B.bac.rptTraces('#Q1').length === 2 && B.bac.RPT_COLONNE === true);
+      bp.pannePage = 0; await B.bac.rptCharger(true); await attendre();
+      test('lecture relancée complète : mémoire FUSIONNÉE (rien de connu perdu, traces en ajout seul)', B.bac.rptTraces('#Q1').length === 2 && B.bac.rptTraces('#Q5').length === 1);
+    }
+    {
+      const { bp, B } = prep(0);
+      B.bac.RPT_TRACES = { '#Z': T('z') };
+      await B.bac.rptCharger(true); await attendre();
+      test('base sans aucune trace (page vide) : lecture complète, colonne présente, mémoire gardée', B.bac.RPT_COLONNE === true && B.bac.rptTraces('#Z').length === 1 && bp.pagesLues === 1);
+    }
+    {
+      const { bp, B } = prep(1); bp.maxLignes = 0; B.bac.RPT_PAGE = 1000;
+      await B.bac.rptCharger(true); await attendre();
+      test('une seule page : lue, puis page vide = fin', B.bac.rptTraces('#Q1').length === 1 && bp.pagesLues === 2);
+    }
+    {
+      // serveur qui ignorerait le filtre id=gt : la même page revient → identifiant déjà lu → lecture arrêtée (pas de boucle), mémoire gardée
+      const { bp, B } = prep(4);
+      B.bac.RPT_TRACES = { '#Z': T('z') }; bp.ignorerGt = true;
+      await B.bac.rptCharger(true); await attendre();
+      test('identifiant déjà lu (doublon) : lecture arrêtée sans boucle, mémoire non remplacée', bp.pagesLues <= 3 && B.bac.rptTraces('#Z').length === 1 && B.bac.rptTraces('#Q1').length === 1);
+    }
+    {
+      const { bac } = nouveauBac();
+      const src = String(bac.rptLireToutesLesTraces);
+      test('plus aucune lecture par décalage dans le module (offset)', !/offset=/.test(src) && /id=gt\./.test(src) && /order=id\.asc/.test(src));
     }
   }
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
