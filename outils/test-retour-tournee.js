@@ -48,7 +48,7 @@ function nouveauBac(role) {
   vm.runInContext(extraireBloc('// v7.5.129 : choix simple Espèces / Carte bleue / Déjà payé.', 'var sigCodActif = false;'), bac);
   vm.runInContext('var MODES_PAIE = ' + JSON.stringify([{ id: 'LeBonCoin', cat: 'prepaye' }, { id: 'Déjà payé', cat: 'prepaye' }, { id: 'Espèces', cat: 'livreur' }]) + ';', bac);
   for (const f of ['function _sigPaieBtns(actif)', 'function sigTogglePaie(encaisse)', 'function sigDejaPaye()', 'function sigSelectMode(mode)', 'function sigCodChoisir(ch)', 'function paiSigPreparer(cmdSig, banner)', 'function validerSig()',
-    'function setLvSt(tid, idx, st, _annOk)', 'function getMontantEspecesCmd(c)', 'function getMontantCBCmd(c)', 'function getCmdsLivresParTournee(t)',
+    'function setLvSt(tid, idx, st, _annOk)', 'function getMontantEspecesCmd(c)', 'function getMontantCBCmd(c)', 'function getCmdsLivresParTournee(t)', 'function caisseDateIso(d)', 'function caisseAttributionTournees(liste)',
     'function rtOutilsPage()', 'function rtDepensesEspecesTournee(t, liste)', 'function lvClotureHtml(t)', 'function lvCloturerTournee(tid, _relu)',
     'function lvReporter(tid, idx, statut)', 'function lvFermerReport()', 'function lvValiderReport()', 'function lvAbsent(tid, idx)',
     // v7.5.130 : dépenses du livreur
