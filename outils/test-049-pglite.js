@@ -76,7 +76,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const F = (await un(P, 'select id from public.fournisseurs')).id;
   await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $2, 185)', ['pl', F]);
   await q('admin', "insert into public.drop_produits (produit_id, actif, motif) values ('pl', true, 'rupture')");
-  const CMDS = ['#A0', '#N1', '#N2', '#V1', '#V2', '#V3', '#R1', '#R2'];
+  const CMDS = ['#A0', '#M0', '#N1', '#N2', '#V1', '#V2', '#V3', '#V4', '#R1', '#R2', '#R3'];
   await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T1', 'Livreur-A', $1, 'en cours', $2::jsonb)",
     [AUJ, JSON.stringify(CMDS.map((id) => ({ cmdId: id, client: 'Client fictif' })))]);
   async function piece(id) {
@@ -96,6 +96,11 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const pA0 = await piece('#A0');
   let r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pA0, 222, 'especes', null, null]);
   test('avant la 049 : achat enregistré (dépense 222, HT 185, TTC 222)', r.ok && n((await depense('#A0')).montant) === 222 && n((await achat('#A0')).montant_paye_ht) === 185, r);
+  // avis Codex sur 3eef305, point 3 : le MARQUEUR de la v7.5.217 (p_mode « especes:paye_reel ») envoyé à une base SANS la 049 est REFUSÉ
+  const pM0 = await piece('#M0');
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pM0, 185, 'especes:paye_reel', null, null]);
+  test('avant la 049 : nouveau format (marqueur) REFUSÉ « mode_invalide », rien enregistré (jamais lu comme un TTC)', r.ok === false && r.erreur === 'mode_invalide'
+    && (await achat('#M0')).statut === 'prevu' && !(await depense('#M0')), r);
   const photo = async () => JSON.stringify({ a: await q(P, 'select id, statut, montant_paye_ht, montant_paye_ttc, tva_pct, mode, depense_id from public.achats_fournisseur order by id'),
     d: await q(P, 'select id, montant, comment, mode_paie, tournee_id from public.depenses order by id'), al: await q(P, 'select type, cle, message, montant from public.drop_alertes order by id') });
   const avant = await photo();
@@ -108,9 +113,9 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   }
   test('aucun achat, aucune dépense, aucune alerte réécrits par la 049 (pas de rétro-correction)', (await photo()) === avant);
 
-  console.log('\n3. NOUVEAU FORMAT (appli v7.5.217 : montant réellement payé envoyé en p_montant_ttc ET p_montant_ht)');
+  console.log('\n3. NOUVEAU FORMAT (appli v7.5.217 : MARQUEUR EXPLICITE p_mode « especes:paye_reel » / « cb:paye_reel », montant réellement payé dans p_montant_ttc)');
   const pN1 = await piece('#N1');
-  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pN1, 185, 'especes', null, 185]);
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pN1, 185, 'especes:paye_reel', null, null]);
   const aN1 = await achat('#N1'), dN1 = await depense('#N1');
   test('paiement conforme de 185 : dépense de la tournée 185 (caisse), espèces', r.ok && dN1 && n(dN1.montant) === 185 && dN1.mode_paie === 'Espèces' && dN1.tournee_id === 'T1', { r, dN1 });
   test('coût HT 185 (marge), TTC 222 = 185 × 1,20 (comptabilité)', n(aN1.montant_paye_ht) === 185 && n(aN1.montant_paye_ttc) === 222, aN1);
@@ -118,10 +123,10 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('réponse : dépense 185, montant payé 185, HT 185, TTC 222', n(r.depense && r.depense.montant) === 185 && n(r.montant_paye) === 185 && n(r.montant_paye_ht) === 185 && n(r.montant_paye_ttc) === 222, r);
   test('libellé de la dépense : « 185 € payés ; 222 € TTC comptabilité »', /185(\.00)? € payés/.test(dN1.comment) && /222(\.00)? € TTC comptabilité/.test(dN1.comment), dN1.comment);
   test('caisse (038b) : 185 € déduits des espèces de la tournée pour cet achat', Number((await un(P, "select interne.l038b_depenses_especes('T1') as d")).d) === 222 + 185);
-  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pN1, 185, 'especes', null, 185]);
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pN1, 185, 'especes:paye_reel', null, null]);
   test('rejoué (file d\'attente) : « deja », rien en double', r.ok && r.deja === true && (await nb("public.depenses where id like 'drop-%'")) === 2, r);
   const pN2 = await piece('#N2');
-  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pN2, 190, 'cb', null, 190]);
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pN2, 190, 'cb:paye_reel', null, null]);
   const alN2 = await alerteEcart('#N2');
   test('payé 190 au lieu de 185 HT prévus : alerte d\'écart +5, comparée au HT', r.ok && n(r.ecart) === 5 && alN2 && n(alN2.montant) === 5 && /190(\.00)? € .*185(\.00)? € HT prévus/.test(alN2.message), { r, alN2 });
   test('… dépense 190 en CB, coût HT 190, TTC 228', n((await depense('#N2')).montant) === 190 && (await depense('#N2')).mode_paie === 'CB'
@@ -158,6 +163,19 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && n((await achat('#V3')).montant_paye_ht) === 190 && n((await achat('#V3')).montant_paye_ttc) === 228, r);
   r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [await piece('#R1'), 200, 'especes', null, 201]);
   test('HT supérieur au montant : refusé « montant_ht_invalide » (inchangé)', r.ok === false && r.erreur === 'montant_ht_invalide', r);
+  // avis Codex sur 3eef305, point 3 : un ANCIEN envoi avec un HT de facture ÉGAL au TTC reste lu selon la 041 (plus de comparaison de montants)
+  const pV4 = await piece('#V4');
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pV4, 185, 'especes', null, 185]);
+  test('ancien envoi HT = TTC (185 / 185) : règle de la 041 (dépense 185, HT 185, TTC 185, écart −37 comparé au TTC attendu, pas « payé réel »)', r.ok && r.paye_reel_ht === false
+    && n((await depense('#V4')).montant) === 185 && n((await achat('#V4')).montant_paye_ht) === 185 && n((await achat('#V4')).montant_paye_ttc) === 185 && n((await alerteEcart('#V4')).montant) === -37, { r, al: await alerteEcart('#V4') });
+  const pR3 = await piece('#R3');
+  for (const [mode, ht, attendu] of [['especes:paye_reel', 150, 'montant_ht_invalide'], ['especes:autre', null, 'mode_invalide'], [':paye_reel', null, 'mode_invalide'], ['virement:paye_reel', null, 'mode_invalide'], ['  CB:PAYE_REEL  ', 0, 'montant_ht_invalide']]) {
+    r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pR3, 185, mode, null, ht]);
+    if (!(r.ok === false && r.erreur === attendu)) test('marqueur mal formé ou HT contradictoire refusé (' + mode + ' / ' + ht + ')', false, r);
+  }
+  test('marqueur mal formé (especes:autre, :paye_reel, virement:paye_reel) ou HT contradictoire avec le marqueur : refusé, rien enregistré', (await achat('#R3')).statut === 'prevu' && !(await depense('#R3')));
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pR3, 185, '  CB:Paye_Reel ', null, 185]);
+  test('marqueur en majuscules / espaces, HT égal au montant : accepté (CB, payé réel 185, TTC 222)', r.ok && r.paye_reel_ht === true && (await depense('#R3')).mode_paie === 'CB' && n((await achat('#R3')).montant_paye_ttc) === 222, r);
 
   console.log('\n5. RETOUR ARRIÈRE (supabase/retours/049_enlevement_paye_reel_retour.sql) PUIS 049 DE NOUVEAU');
   let retour = null; try { retour = lireRetour('049_enlevement_paye_reel_retour.sql'); } catch (e) { /* absent */ }
@@ -168,6 +186,8 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('… après retour : plus de depense_montant (affichage de la 041)', pl && pl.achat && pl.achat.depense_montant === undefined, pl && pl.achat);
   r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [await piece('#R2'), 185, 'especes', null, 185]);
   test('après retour : règle de la 041 (TTC enregistré = 185, alerte d\'écart −37 comparée au TTC)', r.ok && n((await achat('#R2')).montant_paye_ttc) === 185 && n((await alerteEcart('#R2')).montant) === -37, r);
+  r = await rpc('livreur', 'public.drop_enlever_payer($1, $2, $3, $4, $5)', [pM0, 185, 'especes:paye_reel', null, null]);
+  test('après retour : le marqueur de la v7.5.217 est de nouveau REFUSÉ (« mode_invalide »), rien enregistré', r.ok === false && r.erreur === 'mode_invalide' && (await achat('#M0')).statut === 'prevu', r);
   err = await appliquer('049', lireMigration('049_enlevement_paye_reel.sql'));
   test('049 réappliquée après le retour', err === null, err);
   pl = await achatLu('livreur', '#N1');

@@ -109,6 +109,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   let A = await rpc('admin', 'public.liv_achats_auto($1)', [AUJ]);
   const l0 = (A.achats || []).find((x) => x.cmd_id === '#L0'), l1 = (A.achats || []).find((x) => x.cmd_id === '#L1');
   test('liste du jour : achat d\'avant signalé (dépense 222 ≠ payé 185), point de caisse non validé', l0 && Number(l0.depense_montant) === 222 && l0.a_regulariser === true && l0.caisse_validee === false, l0);
+  test('achat jamais corrigé : montant payé NON ambigu (paye_ambigu = false : prix prévu HT payé)', l0 && l0.paye_ambigu === false, l0);
   test('achat enregistré sous la 048 : non signalé (dépense 185 = payé 185)', l1 && Number(l1.depense_montant) === 185 && l1.a_regulariser === false, l1);
   let r = await rpc('admin', 'public.liv_achat_auto_corriger_paye($1, $2, $3)', [a0.id, 185, 'Régularisation : dépense ramenée au montant payé']);
   const d0b = await un(P, 'select * from public.depenses where id = $1', [a0.depense_id]);
@@ -122,6 +123,13 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   let a1b = await un(P, 'select * from public.achats_fournisseur where id = $1', [a1.id]);
   test('ANCIENNE appli (liv_achat_auto_corriger, montant = TTC) : sens de la 044 gardé — dépense 222, HT 185, TTC 222 (pas 266,40)', r.ok
     && Number((await un(P, 'select montant from public.depenses where id = $1', [d1.id])).montant) === 222 && Number(a1b.montant_paye_ht) === 185 && Number(a1b.montant_paye_ttc) === 222, { r, a1b });
+  // avis Codex sur 3eef305, point 2 (cas #2309, données fictives) : un ancien appareil a saisi le VRAI paiement (185) comme TTC
+  r = await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [a1.id, 185, 'ancien appareil : 185 saisis']);
+  a1b = await un(P, 'select * from public.achats_fournisseur where id = $1', [a1.id]);
+  A = await rpc('admin', 'public.liv_achats_auto($1)', [AUJ]);
+  let l1c = (A.achats || []).find((x) => x.cmd_id === '#L1');
+  test('cas #2309 : ancienne correction « 185 » lue comme TTC → dépense 185, HT 154,17 ; signalé ET montant payé AMBIGU (paye_ambigu = true)',
+    r.ok && Number(a1b.montant_paye_ht) === 154.17 && l1c && Number(l1c.depense_montant) === 185 && l1c.a_regulariser === true && l1c.paye_ambigu === true, { r, l1c });
   r = await rpc('admin', 'public.liv_achat_auto_corriger_paye($1, $2, $3)', [a1.id, 180, 'ticket fictif : 180 payés']);
   a1b = await un(P, 'select * from public.achats_fournisseur where id = $1', [a1.id]);
   const d1b = await un(P, 'select * from public.depenses where id = $1', [d1.id]);
@@ -130,6 +138,9 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('commentaire de la dépense mis en cohérence avec le nouveau montant (avis Codex, point 4)', /180(\.00)? € payés/.test(d1b.comment) && /216(\.00)? € TTC/.test(d1b.comment)
     && !/185(\.00)? € payés/.test(d1b.comment) && /ticket fictif/.test(d1b.comment), d1b.comment);
   test('réponse : montant payé, HT et TTC', Number(r.montant_paye) === 180 && Number(r.montant_paye_ht) === 180 && Number(r.montant_paye_ttc) === 216, r);
+  A = await rpc('admin', 'public.liv_achats_auto($1)', [AUJ]);
+  l1c = (A.achats || []).find((x) => x.cmd_id === '#L1');
+  test('après la correction au montant payé (048) : plus signalé, plus ambigu (la DERNIÈRE correction porte la règle 048)', l1c && l1c.a_regulariser === false && l1c.paye_ambigu === false, l1c);
   test('journal de la correction : avant / après, montant payé', (await nb("public.drop_journal where action = 'auto_achat_corrige' and (details ->> 'apres_paye')::numeric = 180")) === 1);
   test('correction refusée au livreur ; montant invalide, vide ou mal formé refusé ; motif trop court refusé',
     (await rpc('livreur', 'public.liv_achat_auto_corriger_paye($1, $2, $3)', [a1.id, 150, 'essai fictif'])).erreur === 'admin_requis'

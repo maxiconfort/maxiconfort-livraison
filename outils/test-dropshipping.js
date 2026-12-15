@@ -198,7 +198,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     const up = bac._envois.find((e) => /storage\/v1\/object\/drop-tickets\/livreur-test\/D1\/ticket-1-/.test(e.url));
     const rp = bac._envois.find((e) => /rpc\/drop_enlever_payer/.test(e.url));
     test('photo envoyée dans le dossier du livreur (stockage privé)', !!up && up.method === 'POST');
-    test('« Enlevé et payé » envoyé (v7.5.217) : pièce, montant RÉELLEMENT payé 165 en dépense (p_montant_ttc) ET en coût HT (p_montant_ht), espèces, chemin du ticket', rp && rp.body.p_piece_id === 1 && rp.body.p_montant_ttc === 165 && rp.body.p_montant_ht === 165 && rp.body.p_mode === 'especes' && /^livreur-test\/D1\/ticket-1-\d+\.jpg$/.test(rp.body.p_ticket_path), rp && rp.body);
+    test('« Enlevé et payé » envoyé (v7.5.217) : pièce, montant RÉELLEMENT payé 165 (p_montant_ttc), MARQUEUR explicite « especes:paye_reel » (049), HT vide, chemin du ticket', rp && rp.body.p_piece_id === 1 && rp.body.p_montant_ttc === 165 && rp.body.p_montant_ht === null && rp.body.p_mode === 'especes:paye_reel' && /^livreur-test\/D1\/ticket-1-\d+\.jpg$/.test(rp.body.p_ticket_path), rp && rp.body);
     test('dépense de la tournée ajoutée sur le téléphone = montant réellement payé 165 (caisse du livreur)', bac.depenses.length === 1 && bac.depenses[0].modePaie === 'Espèces' && bac.depenses[0].tourneeId === 'T-1' && bac.depenses[0].montant === 165);
     test('message : montant payé, écart avec le prix prévu HT (165 − 160 = +5)', bac._toasts.some((t) => /Enlevé et payé : 165 € payés \(espèces\) — écart \+5 € avec le prix prévu \(160 € HT\)/.test(t[0])), bac._toasts);
     test('rien ne reste dans la file après la réponse de la base', bac.offlineQueue.length === 0);
@@ -209,7 +209,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     bP.dropOuvrirEnlevement('#D1', 1); eP['drop-enl-montant'] = Object.assign(fauxElement('x'), { value: '160' }); bP.dropEnlMode('cb'); vm.runInContext('_dropEnl.photo = { taille: 1 };', bP);
     await bP.dropValiderEnlevement(); await attendre();
     const rp2 = bP._envois.find((e) => /drop_enlever_payer/.test(e.url));
-    test('photo non envoyée : enlèvement enregistré SANS chemin (le bureau est prévenu), mode CB', rp2 && rp2.body.p_ticket_path === null && rp2.body.p_mode === 'cb' && bP._toasts.some((t) => /Photo du ticket non envoyée/.test(t[0])));
+    test('photo non envoyée : enlèvement enregistré SANS chemin (le bureau est prévenu), mode CB', rp2 && rp2.body.p_ticket_path === null && rp2.body.p_mode === 'cb:paye_reel' && bP._toasts.some((t) => /Photo du ticket non envoyée/.test(t[0])));
     // hors réseau : gardé dans la file, rejoué plus tard sans double effet (fonction idempotente)
     const { bac: bH, els: eH } = nouveauBac({ reponse: () => 'reseau' });
     bH.dropActif = true; bH.commandes = [{ id: '#D1', livreur: 'LIVREUR-TEST' }];
@@ -243,7 +243,7 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     bac.dropEnlMode('especes'); vm.runInContext('_dropEnl.photo = { taille: 1 };', bac);
     await bac.dropValiderEnlevement(); await attendre();
     const rp = bac._envois.find((e) => /rpc\/drop_enlever_payer/.test(e.url));
-    test('validé tel quel : la base reçoit 185 en dépense de la tournée (p_montant_ttc) et en coût HT (p_montant_ht), jamais 222', rp && rp.body.p_montant_ttc === 185 && rp.body.p_montant_ht === 185, rp && rp.body);
+    test('validé tel quel : la base reçoit 185 payés (p_montant_ttc) avec le marqueur « especes:paye_reel » (dépense ET coût HT = 185), jamais 222', rp && rp.body.p_montant_ttc === 185 && rp.body.p_montant_ht === null && rp.body.p_mode === 'especes:paye_reel', rp && rp.body);
     test('caisse du livreur : dépense 185 (ce qu\'il a réellement sorti), aucun écart affiché', bac.depenses.length === 1 && bac.depenses[0].montant === 185
       && bac._toasts.some((t) => /Enlevé et payé : 185 € payés \(espèces\)$/.test(t[0])), bac._toasts);
     test('arrêt d\'enlèvement : « à payer 185 € (HT) », TTC 222 en information', /à payer <strong>185 € \(HT\)<\/strong> <small>\(222 € TTC, comptabilité\)/.test(hArret), hArret);
@@ -486,7 +486,8 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
       && bac.dropRaisonLivraison(bac.dropPieces['#D1'], {}, true, true) === '');
     test('rejeu de la file : un « livré » attend la confirmation de ses pièces', /item\.type === 'commande' && item\.data && \(item\.data\.statut === 'livré' \|\| item\.data\.statut === 'livre'\)[\s\S]{0,160}drop\|conf:/.test(CODE_REJEU));
   }
-  test('caisse (v7.5.217, décision de Borhen du 15/12) : l\'enlèvement envoie le montant RÉELLEMENT payé en dépense (p_montant_ttc) ET en coût HT (p_montant_ht)', /p_montant_ttc: m\.montant/.test(CODE_DROP) && /p_montant_ht: m\.montant/.test(CODE_DROP));
+  test('caisse (v7.5.217, décision de Borhen du 15/12 ; avis Codex sur 3eef305, point 3) : l\'enlèvement envoie le montant RÉELLEMENT payé avec le MARQUEUR explicite « :paye_reel » (049), plus de HT égal au montant', /p_montant_ttc: m\.montant/.test(CODE_DROP) && /p_mode: e\.mode \+ ':paye_reel'/.test(CODE_DROP) && /p_montant_ht: null/.test(CODE_DROP) && !/p_montant_ht: m\.montant/.test(CODE_DROP));
+  test('marqueur refusé par une base sans la 049 (« mode_invalide ») : message clair au livreur (base pas à jour, ticket à garder)', /mode_invalide: '[^']*049/.test(CODE_DROP));
 
   {
     // avis chatgpt-review n° 3 sur 77441b6 : livraison partielle — vente reconnue = pièces livrées seulement (calcul par la base)

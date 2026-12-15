@@ -2499,7 +2499,7 @@ Maxiconfort — {TEL_CONTACT}</textarea>
         <div style="background:var(--ol);border:1.5px solid var(--orange);border-radius:var(--rl);padding:16px">
           <div style="font-size:11px;font-weight:800;color:var(--od);text-transform:uppercase;letter-spacing:.4px;margin-bottom:6px">💵 Caisse Espèces</div>
           <div style="font-size:28px;font-weight:900;color:var(--od)" id="sante-caisse">0 €</div>
-          <div style="font-size:11px;color:var(--t2);margin-top:4px">Tiroir physique · ✅ Permanent</div>
+          <div style="font-size:11px;color:var(--t2);margin-top:4px" id="sante-caisse-info">Tiroir physique · ✅ Permanent</div>
         </div>
         <!-- BANQUE -->
         <div style="background:var(--bl);border:1.5px solid var(--blue);border-radius:var(--rl);padding:16px">
@@ -6523,8 +6523,13 @@ function dropAchatsAutoHtmlDe(A) {
       ' : payé <strong>' + dropEur(a.montant_paye_ht) + '</strong> <span style="color:var(--t3)">(' + dropEur(a.montant_paye_ttc) + ' TTC (comptabilité))</span>' + (a.depense_id ? '' : ' <span style="color:var(--orange)">sans dépense de tournée</span>') + (annule ? ' — ANNULÉ' : '') +
       // v7.5.217 (avis Codex sur 832325d, point 1 ; champs de la 048) : dépense de caisse enregistrée au TTC (règle de la 044) ≠ payé
       (!annule && a.a_regulariser === true ? '<br><span style="color:var(--orange);font-weight:700">⚠️ Dépense de caisse ' + dropEur(a.depense_montant) + ' ≠ payé ' + dropEur(a.montant_paye_ht) + ' (ancienne règle : TTC) — ' +
-        (a.caisse_validee ? 'point de caisse validé : régularisation impossible ici' : 'à régulariser avant la validation du point de caisse') + '</span>' : '') + '</span>' +
-      (annule ? '' : (a.a_regulariser === true && !a.caisse_validee && parseFloat(a.montant_paye_ht) > 0 ? '<button class="btn btn-sm" onclick="dropAchatAutoRegulariser(' + a.id + ',' + caisseR2(a.montant_paye_ht) + ')">⚖️ Régulariser à ' + dropEur(a.montant_paye_ht) + '</button>' : '') +
+        (a.caisse_validee ? 'point de caisse validé : régularisation impossible ici' : 'à régulariser avant la validation du point de caisse') +
+        // (avis Codex sur 3eef305, point 2) corrigé par un ancien appareil (ou indicateur absent) : montant payé INCONNU, rien de proposé
+        (a.paye_ambigu !== false ? ' — montant réellement payé inconnu (corrigé par un ancien appareil) : à saisir d\'après le ticket' : '') + '</span>' : '') + '</span>' +
+      (annule ? '' : (a.a_regulariser === true && !a.caisse_validee && /^\d+$/.test(String(a.id)) ? (function() {
+          var prop = (a.paye_ambigu === false && dropMontant(a.montant_paye_ht).ok) ? dropMontant(a.montant_paye_ht).montant : null;
+          return '<button class="btn btn-sm" onclick="dropAchatAutoRegulariser(' + a.id + ',' + prop + ')">⚖️ Régulariser' + (prop != null ? ' (' + dropEur(prop) + ' proposé)' : ' : saisir le montant payé') + '</button>';
+        })() : '') +
         '<button class="btn btn-sm" onclick="dropAchatAutoCorriger(' + a.id + ')">✏️ Montant</button><button class="btn btn-sm" onclick="dropAchatAutoAnnuler(' + a.id + ')">✖ Annuler</button>') + '</div>';
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Aucun achat automatique ce jour.</div>';
   if (al.length) h += '<div class="card-t" style="margin:10px 0 6px;color:var(--orange)">⚠️ Anomalies à régulariser (' + al.length + ')</div>' + al.map(function(x) {
@@ -6680,11 +6685,17 @@ function dropAchatAutoCorrigerFin(r, msgOk) {
   else toast('⛔ ' + dropMessageErreur(r && r.corps), 'err');
 }
 // (avis Codex sur 832325d, point 1) régularisation d'une dépense automatique enregistrée au TTC avant la 048 : ramenée au montant payé
-async function dropAchatAutoRegulariser(id, montant) {
-  var m = dropMontant(montant, 'le montant payé');
+// (avis Codex sur 3eef305, point 2) le montant réellement payé est TOUJOURS saisi et vérifié par l'administrateur (champ
+// obligatoire) : pré-rempli seulement s'il n'est pas ambigu (achat jamais corrigé : prix prévu HT payé), VIDE sinon (correction
+// par un ancien appareil : 185 payés saisis comme TTC → 154,17 HT, qu'il ne faut surtout pas proposer).
+async function dropAchatAutoRegulariser(id, proposition) {
+  var p = dropMontant(proposition, 'le montant payé');
+  var saisie = prompt('Montant RÉELLEMENT payé par le livreur (€, d\'après le ticket) — obligatoire :', p.ok ? String(p.montant) : '');
+  if (saisie === null || saisie === undefined) return;   // annulé
+  var m = dropMontant(saisie, 'le montant réellement payé');
   if (!m.ok) { toast('⛔ ' + m.erreur, 'err'); return; }
   if (!confirm('Régulariser cet achat automatique ?\nLa dépense de caisse du livreur est ramenée à ' + dropEur(m.montant) + ' (montant réellement payé) ; le TTC reste pour la comptabilité.')) return;
-  var r = await dropRpc('liv_achat_auto_corriger_paye', { p_achat: id, p_montant_paye: m.montant, p_motif: 'Régularisation 048 : dépense ramenée au montant payé (enregistrée au TTC)' });
+  var r = await dropRpc('liv_achat_auto_corriger_paye', { p_achat: id, p_montant_paye: m.montant, p_motif: 'Régularisation 048 : dépense ramenée au montant payé saisi (' + (p.ok ? 'prix prévu HT confirmé' : 'montant d\'après le ticket') + ')' });
   dropAchatAutoCorrigerFin(r, '✅ Dépense régularisée à ' + dropEur(m.montant));
 }
 async function dropAchatAutoAnnuler(id) {
@@ -6955,7 +6966,9 @@ var DROP_ERREURS = {
   pas_une_piece_tampon_livree: 'Pièce non concernée (ni stock tampon, ni livrée)', deja_sortie: 'Stock déjà retiré pour cette pièce',
   admin_requis: 'Réservé à l\'administrateur',
   // v7.5.212 (achats automatiques, migration 044)
-  pas_automatique: 'Achat saisi à la main : il se corrige par la fiche de la commande', achat_annule: 'Achat déjà annulé', achat_introuvable: 'Achat introuvable'
+  pas_automatique: 'Achat saisi à la main : il se corrige par la fiche de la commande', achat_annule: 'Achat déjà annulé', achat_introuvable: 'Achat introuvable',
+  // v7.5.217 (avis Codex sur 3eef305, point 3) : marqueur « :paye_reel » refusé = base sans la migration 049
+  mode_invalide: 'Paiement NON enregistré : base pas à jour (migration 049) ou mode de paiement invalide — gardez le ticket et prévenez le bureau'
 };
 function dropMessageErreur(corps) { var e = corps && corps.erreur; return DROP_ERREURS[e] || ('Refus de la base' + (e ? ' (' + e + ')' : '')); }
 
@@ -7203,13 +7216,15 @@ async function dropValiderEnlevement() {
   var chemin = dropCheminTicket(cmd.livreur || livNom || '', e.cmdId, e.piece.id);
   var photoOk = await dropEnvoyerPhoto(chemin, e.photo);
   if (!photoOk) toast('⚠️ Photo du ticket non envoyée : le bureau est prévenu (ticket à garder)', 'info');
-  // v7.5.217 : montant RÉELLEMENT payé = dépense de la tournée (p_montant_ttc : c'est ce que la 041 met en dépense) ET coût HT
-  // (p_montant_ht ; sinon la base calculerait payé ÷ 1,20, l'erreur que corrige la 048 pour les achats automatiques)
-  var res = await dropPoser('enl:' + e.piece.id, 'drop_enlever_payer', { p_piece_id: e.piece.id, p_montant_ttc: m.montant, p_mode: e.mode, p_ticket_path: photoOk ? chemin : null, p_montant_ht: m.montant }, e.cmdId);
+  // v7.5.217 : montant RÉELLEMENT payé (p_montant_ttc) = dépense de la tournée ET coût HT. (avis Codex sur 3eef305, point 3) le
+  // nouveau format est signalé par un MARQUEUR EXPLICITE dans p_mode (« especes:paye_reel » / « cb:paye_reel », migration 049),
+  // jamais déduit des montants ; une base sans la 049 le refuse (« mode_invalide ») au lieu de le lire comme un TTC.
+  var res = await dropPoser('enl:' + e.piece.id, 'drop_enlever_payer', { p_piece_id: e.piece.id, p_montant_ttc: m.montant, p_mode: e.mode + ':paye_reel', p_ticket_path: photoOk ? chemin : null, p_montant_ht: null }, e.cmdId);
   dropFermerEnlevement();
   var ec = e.prevu > 0 ? dropEcart(e.prevu, m.montant) : 0;   // payé − prix prévu HT
   if (res === 'ok') toast('✅ Enlevé et payé : ' + dropEur(m.montant) + ' payés (' + (e.mode === 'cb' ? 'CB' : 'espèces') + ')' + (ec ? ' — écart ' + (ec > 0 ? '+' : '') + dropEur(ec) + ' avec le prix prévu (' + dropEur(e.prevu) + ' HT)' : ''), 'ok');
   else if (res === 'reessayer') toast('📵 Enregistré sur le téléphone : envoyé dès le retour du réseau', 'info');
+  else if (res === 'refus') toast('⛔ Paiement NON enregistré par la base (détail dans les notifications) : gardez le ticket, prévenez le bureau', 'err');
   dropRafraichir();
 }
 
@@ -12556,7 +12571,13 @@ async function santeRender() {
 
   // Bloc 1 : 3 cases
   var caisse = santeCalculerCaisseEspeces();
-  document.getElementById('sante-caisse').textContent = caisse.toLocaleString('fr-FR') + ' €';
+  // v7.5.217 (avis Codex sur 3eef305, point 4) : même affichage que la caisse générale : solde négatif en rouge + « Caisse négative »
+  var caisseAff = caisseSoldeAffiche(caisse), caisseEl = document.getElementById('sante-caisse');
+  caisseEl.textContent = caisseAff.texte;
+  caisseEl.style.color = caisseAff.couleur || 'var(--od)';
+  caisseEl.title = caisseAff.alerte;
+  var caisseInfoEl = document.getElementById('sante-caisse-info');
+  if (caisseInfoEl) { caisseInfoEl.textContent = caisseAff.negatif ? caisseAff.alerte : 'Tiroir physique · ✅ Permanent'; caisseInfoEl.style.color = caisseAff.negatif ? 'var(--red)' : 'var(--t2)'; }
   // v7.5.7 : recalcul total des comptes avant affichage
   santeRecalcTotalBanque();
   document.getElementById('sante-banque').textContent = santeSoldeBanque.toLocaleString('fr-FR') + ' €';
@@ -17306,6 +17327,67 @@ function caisseDateIso(d) {
 function caisseCompte(d, depart) { var j = caisseDateIso(d); return !!j && j >= (depart || CAISSE_DEPART); }
 function caisseDepartTexte(depart) { var p = String(depart || CAISSE_DEPART).split('-'); return p[2] + '/' + p[1] + '/' + p[0]; }
 function caisseR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }
+// (avis Codex sur 3eef305, point 4) solde affiché tel quel, MÊME NÉGATIF : −30 € en rouge + « Caisse négative » (jamais 0 € masqué).
+// Utilisé par la Caisse générale et la page Santé.
+function caisseSoldeAffiche(n) {
+  var v = caisseR2(n), neg = v < 0;
+  return { valeur: v, negatif: neg, texte: (neg ? '−' : '') + Math.abs(v).toLocaleString('fr-FR') + ' €', couleur: neg ? 'var(--red)' : '',
+           alerte: neg ? '⚠️ Caisse négative : les dépenses dépassent les espèces remises — à vérifier (remise oubliée, dépense en double ou mal saisie)' : '' };
+}
+// Jour LOCAL d'un horodatage (encaisseAt) : « AAAA-MM-JJ… » sans fuseau = jour écrit ; avec fuseau (Z, +01:00) = jour local de l'appareil.
+function caisseJourLocal(s) {
+  if (typeof s !== 'string' || !caisseDateIso(s)) return '';
+  if (!/(Z|[+-]\d{2}:?\d{2})$/.test(s.trim())) return caisseDateIso(s);
+  var d = new Date(s.trim()); if (isNaN(d.getTime())) return '';
+  var p = function(n) { return (n < 10 ? '0' : '') + n; };
+  return caisseDateIso(d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()));
+}
+// (avis Codex sur 3eef305, point 1) DATE EFFECTIVE DE LIVRAISON d'une commande (la date de la commande peut être antérieure :
+// commande créée le 12, livrée le 14). Par ordre : tournée où son arrêt est LIVRÉ (la plus récente), tournée de l'encaissement
+// (encaisseTournee), jour de l'encaissement au « Livré » (encaisseAt), date de livraison de la commande (date). Une date
+// antérieure à la création de la commande (dateCmd) est impossible : '' (ignorée, signalée à vérifier). Rien de valide : ''.
+function caisseDateLivraison(c, listeTournees) {
+  if (!c) return '';
+  var l = Array.isArray(listeTournees) ? listeTournees : [], d = '';
+  l.forEach(function(t) {
+    var td = t && caisseDateIso(t.date);
+    if (!td || !Array.isArray(t.stops)) return;
+    if (t.stops.some(function(s) { return s && s.cmdId && s.cmdId === c.id && s.statut === 'livré'; }) && td > d) d = td;
+  });
+  if (!d && c.encaisseTournee) { var te = l.find(function(t) { return t && t.id === c.encaisseTournee; }); d = (te && caisseDateIso(te.date)) || ''; }
+  if (!d) d = caisseJourLocal(c.encaisseAt);
+  if (!d) d = caisseDateIso(c.date);
+  var dc = caisseDateIso(c.dateCmd);
+  return (d && dc && d < dc) ? '' : d;
+}
+// Espèces des commandes livrées payées SANS arrêt dans une tournée (v7.4.2), comptées selon leur date EFFECTIVE de livraison
+// (depuis le départ). Date absente ou impossible : non comptées, signalées « à vérifier » (montant, nombre). Pure.
+// Hypothèse : une commande sans arrêt n'a pas de date de tournée ; l'encaissement (encaisseAt) date le « Livré ».
+function caisseEspecesOrphelines(livrees, listeTournees, depart) {
+  var r = { montant: 0, aVerifier: 0, nbAVerifier: 0 }, l = Array.isArray(listeTournees) ? listeTournees : [];
+  (livrees || []).forEach(function(c) {
+    if (!c) return;
+    var esp = getMontantEspecesCmd(c);
+    if (!(esp > 0)) return;
+    var trouvee = l.some(function(t) {
+      if (!t || !t.stops) return false;
+      return t.stops.some(function(s) {
+        if (!s) return false;
+        if (s.cmdId && s.cmdId === c.id) return true;
+        if (!s.cmdId && s.client && c.client && t.livreur === c.livreur && String(s.client).toLowerCase() === String(c.client).toLowerCase()) return true;
+        return false;
+      });
+    });
+    if (trouvee) return;
+    var d = caisseDateLivraison(c, l);
+    // à vérifier seulement si elle peut concerner la caisse depuis le départ (créée depuis le départ, ou date de création inconnue) :
+    // une saisie rétroactive d'avant le départ reste archivée
+    if (!d) { var dc = caisseDateIso(c.dateCmd); if (!dc || caisseCompte(dc, depart)) { r.aVerifier += esp; r.nbAVerifier++; } return; }
+    if (caisseCompte(d, depart)) r.montant += esp;
+  });
+  r.montant = caisseR2(r.montant); r.aVerifier = caisseR2(r.aVerifier);
+  return r;
+}
 // Espèces d'une tournée (arrêts livrés) et dépenses du livreur payées en espèces (toutes celles de la tournée, comme la base à la
 // validation) : net = ce qu'il doit remettre (jamais négatif ici).
 function caisseNetTournee(t, deps, listeTournees) {
@@ -17340,7 +17422,9 @@ function caisseTotaux(o) {
     if (dansPeriode(caisseDateIso(d.date))) { if (d.modePaie === 'Espèces') r.depCaisseEsp += m; else if (d.modePaie === 'CB') r.depCaisseCb += m; }
   });
   ['collectees', 'remises', 'enAttente', 'soldeRemises', 'depCaisseEsp', 'depCaisseCb', 'depCaisseEspSolde'].forEach(function(k) { r[k] = caisseR2(r[k]); });
-  r.solde = Math.max(0, caisseR2((o.ouverture != null ? o.ouverture : CAISSE_SOLDE_OUVERTURE) + r.soldeRemises - r.depCaisseEspSolde));
+  // (avis Codex sur 3eef305, point 4) solde RÉEL, même négatif (plus de Math.max(0, …) qui affichait 0 € pour un déficit)
+  r.solde = caisseR2((o.ouverture != null ? o.ouverture : CAISSE_SOLDE_OUVERTURE) + r.soldeRemises - r.depCaisseEspSolde);
+  r.negatif = r.solde < 0;
   return r;
 }
 // Retours de tournée (rtInfosTournee) : ceux depuis le départ (traités comme avant) et les archivés (avant le départ).
@@ -17363,9 +17447,13 @@ function caisseArchiveHtmlDe(archives) {
         '<span style="white-space:nowrap">espèces ' + paiEur(x.especes) + ' · dépenses ' + paiEur(x.depEspLv) + ' · net ' + paiEur(x.aRemettre) + '</span></div>';
     }).join('') + '</details>';
 }
-// Bloc « Caisse générale » : toujours affiché (0 € dit clairement). tot = caisseTotaux(…), orphelines = espèces sans tournée depuis le départ.
-function caisseGeneraleHtmlDe(tot, orphelines) {
+// Bloc « Caisse générale » : toujours affiché (0 € dit clairement). tot = caisseTotaux(…), orph = caisseEspecesOrphelines(…) (ou,
+// ancien appel, le montant des espèces sans tournée depuis le départ).
+function caisseGeneraleHtmlDe(tot, orph) {
   var fr = function(n) { return (caisseR2(n)).toLocaleString('fr-FR') + ' €'; };
+  var orphelines = (orph && typeof orph === 'object') ? caisseR2(orph.montant) : caisseR2(orph);
+  var aVerif = (orph && typeof orph === 'object') ? caisseR2(orph.aVerifier) : 0, nbVerif = (orph && typeof orph === 'object') ? (orph.nbAVerifier || 0) : 0;
+  var sa = caisseSoldeAffiche(tot.solde);
   var collectees = caisseR2((tot.collectees || 0) + (orphelines || 0));
   var pctRemis = collectees > 0 ? Math.round(tot.remises / collectees * 100) : 0;
   var att = tot.enAttente || 0;
@@ -17404,6 +17492,10 @@ function caisseGeneraleHtmlDe(tot, orphelines) {
         '<div style="color:var(--t2)">Ces espèces sont marquées "livrées payées" dans les commandes mais ne sont liées à aucune tournée. Probablement des commandes orphelines ou des stops supprimés.</div>' +
       '</div>' +
     '</div>' : '') +
+    (aVerif > 0 ? '<div style="background:#FFF4E5;border:1.5px dashed var(--orange);border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12px">' +
+      '<div style="font-weight:800;color:#A65A00;margin-bottom:2px">⚠️ ' + fr(aVerif) + ' d\'espèces à vérifier (' + nbVerif + ' commande' + (nbVerif > 1 ? 's' : '') + ' sans tournée, NON comptées)</div>' +
+      '<div style="color:var(--t2)">Date de livraison absente, ou antérieure à la création de la commande : impossible de savoir si elles concernent la caisse depuis le ' + caisseDepartTexte(tot.depart) + '.</div>' +
+    '</div>' : '') +
     ((tot.depCaisseEsp > 0 || tot.depCaisseCb > 0) ? '<div style="display:grid;grid-template-columns:' + ((tot.depCaisseEsp > 0 && tot.depCaisseCb > 0) ? '1fr 1fr' : '1fr') + ';gap:8px;margin-bottom:12px">' +
       (tot.depCaisseEsp > 0 ? '<div style="background:var(--rl);border-radius:10px;padding:8px;text-align:center">' +
         '<div style="font-size:14px;font-weight:700;color:var(--rd)">💵 − ' + fr(tot.depCaisseEsp) + '</div>' +
@@ -17414,13 +17506,14 @@ function caisseGeneraleHtmlDe(tot, orphelines) {
         '<div style="font-size:10px;color:var(--bd)">Dép. CB société</div>' +
       '</div>' : '') +
     '</div>' : '') +
-    '<div style="background:var(--green);border-radius:12px;padding:14px;display:flex;justify-content:space-between;align-items:center">' +
+    '<div style="background:' + (sa.negatif ? 'var(--red)' : 'var(--green)') + ';border-radius:12px;padding:14px;display:flex;justify-content:space-between;align-items:center">' +
       '<div style="color:#fff">' +
-        '<div style="font-size:14px;font-weight:700">💰 Solde caisse réel</div>' +
+        '<div style="font-size:14px;font-weight:700">' + (sa.negatif ? '⚠️ Caisse négative' : '💰 Solde caisse réel') + '</div>' +
         '<div style="font-size:11px;opacity:0.9">' + (CAISSE_SOLDE_OUVERTURE ? fr(CAISSE_SOLDE_OUVERTURE) + ' à l\'ouverture + ' : '') + fr(tot.soldeRemises) + ' remis − ' + fr(tot.depCaisseEspSolde) + ' dép. (depuis le ' + caisseDepartTexte(tot.depart) + ')</div>' +
       '</div>' +
-      '<div style="color:#fff;font-size:24px;font-weight:900">' + fr(tot.solde) + '</div>' +
+      '<div style="color:#fff;font-size:24px;font-weight:900">' + sa.texte + '</div>' +
     '</div>' +
+    (sa.negatif ? '<div style="color:var(--red);font-size:12px;font-weight:700;margin-top:8px">' + sa.alerte + '</div>' : '') +
   '</div>';
 }
 // CAISSE-DEPART-FIN
@@ -17706,27 +17799,10 @@ function finRender() {
     // v7.5.217 : calcul DEPUIS LA DATE DE DÉPART DE LA CAISSE (bloc CAISSE-DEPART : Collectées, Remises, En attente de la période,
     // tournées datées du départ ou après ; Solde depuis le départ). Avant le départ : repli archivé, rien de supprimé.
     var caisseTot = caisseTotaux({ tournees: tournees, depenses: depenses, remises: caissesRemises, range: range });
-    var especesOrphelines = 0; // espèces sans tournée associée, livrées depuis le départ (à signaler dans le détail)
-    // v7.4.2 : vraies espèces orphelines = commandes Espèces (ou Mixte) livrées
-    // payées qui n'ont AUCUN stop dans une tournée (pas un faux positif lié
-    // aux dépenses qui faisait apparaitre les dep tournée comme orphelines).
-    especesOrphelines = 0;
-    livrees.forEach(function(c) {
-      if (!c || !caisseCompte(c.date)) return; // v7.5.217 : avant le départ de la caisse = archivé
-      var montantEsp = getMontantEspecesCmd(c);
-      if (montantEsp <= 0) return;
-      // Verifier si la commande a un stop dans une tournée
-      var trouvee = (tournees||[]).some(function(t) {
-        if (!t || !t.stops) return false;
-        return t.stops.some(function(s) {
-          if (s.cmdId && s.cmdId === c.id) return true;
-          if (!s.cmdId && s.client && c.client && t.livreur === c.livreur &&
-              (s.client||'').toLowerCase() === (c.client||'').toLowerCase()) return true;
-          return false;
-        });
-      });
-      if (!trouvee) especesOrphelines += montantEsp;
-    });
+    // v7.4.2 : vraies espèces orphelines = commandes Espèces (ou Mixte) livrées payées qui n'ont AUCUN stop dans une tournée.
+    // v7.5.217 (avis Codex sur 3eef305, point 1) : comptées selon leur DATE EFFECTIVE DE LIVRAISON depuis le départ de la caisse
+    // (bloc CAISSE-DEPART) ; date absente ou impossible : signalées « à vérifier », non comptées.
+    var especesOrphelines = caisseEspecesOrphelines(livrees, tournees);
 
     // Bloc Caisse générale (v7.1 - 3 cases distinctes) — v7.5.217 : toujours affiché, solde depuis le départ de la caisse
     // (« 0 € » affiché clairement quand il n'y a rien) ; calcul et présentation dans le bloc CAISSE-DEPART.

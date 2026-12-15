@@ -17,7 +17,8 @@
 --      public.liv_achat_auto_corriger (044) est GARDÉE telle quelle (avis Codex sur 832325d, point 2) : un appareil au cache ancien
 --      lui envoie un TTC et garde donc le sens de la 044 (dépense = TTC saisi, HT = TTC ÷ 1,20, commentaire non réécrit).
 --   3. public.liv_achats_auto (liste du jour, 044) : + depense_montant, a_regulariser (dépense ≠ payé HT : achat enregistré au TTC
---      avant la 048, ou corrigé au TTC par un ancien appareil) et caisse_validee. Lecture seule.
+--      avant la 048, ou corrigé au TTC par un ancien appareil), caisse_validee et paye_ambigu (dernière correction faite par
+--      l'ancienne fonction : montant réellement payé inconnu, à saisir d'après le ticket ; rien n'est proposé). Lecture seule.
 --
 -- Non modifié : achat saisi à la main par le livreur (041, drop_enlever_payer : voir la 049) ; tables ; droits ; bénéfice (calculé
 -- sur le HT, qui reste le prix payé) ; dépenses déjà enregistrées (AUCUNE donnée réécrite par cette migration : un achat passé est
@@ -132,7 +133,13 @@ begin
                   'statut', a.statut, 'depense_id', a.depense_id, 'tournee_id', a.tournee_id, 'livreur', a.livreur, 'paye_at', a.paye_at,
                   'depense_montant', d.montant,
                   'a_regulariser', (a.statut = 'paye' and d.id is not null and a.montant_paye_ht is not null and round(d.montant, 2) <> round(a.montant_paye_ht, 2)),
-                  'caisse_validee', coalesce(interne.l044_caisse_validee(a.id), false)) order by a.id)
+                  'caisse_validee', coalesce(interne.l044_caisse_validee(a.id), false),
+                  -- avis Codex sur 3eef305, point 2 : montant payé AMBIGU si la DERNIÈRE correction vient de l'ancienne fonction (044,
+                  -- montant lu comme TTC, journal sans « regle ») : le vrai paiement a pu être saisi comme TTC (185 → 154,17 HT).
+                  -- L'appli ne propose alors AUCUN montant : il est saisi d'après le ticket. Jamais corrigé : prix prévu HT payé.
+                  'paye_ambigu', coalesce((select not coalesce(j.details ? 'regle', false) from public.drop_journal j
+                                            where j.achat_id = a.id and j.action = 'auto_achat_corrige' order by j.id desc limit 1), false))
+                  order by a.id)
                 from public.achats_fournisseur a left join public.commande_pieces q on q.id = a.piece_id
                 left join public.fournisseurs f on f.id = a.fournisseur_id left join public.commandes c on c.id = a.cmd_id
                 left join public.depenses d on d.id = a.depense_id

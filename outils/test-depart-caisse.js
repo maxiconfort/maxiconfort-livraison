@@ -35,6 +35,8 @@ function nouveauBac() {
     vm.runInContext(extraireFonction(f), bac);
   }
   vm.runInContext(extraireBloc('// ── CAISSE-DEPART-DEBUT', '// CAISSE-DEPART-FIN'), bac);
+  { const i = html.indexOf('var DROP_MONTANT_MAX ='); vm.runInContext(html.slice(i, html.indexOf('\n', i)), bac); }
+  vm.runInContext(extraireFonction('function dropMontant('), bac);
   return bac;
 }
 
@@ -159,18 +161,77 @@ essai('achats', () => {
     && !/create or replace function public\.liv_achat_auto_corriger\(/.test(sql), m);
 });
 
+console.log('\n9. AVIS CODEX SUR 3eef305 (point 1) : ESPÈCES SANS TOURNÉE DATÉES PAR LA LIVRAISON EFFECTIVE');
+essai('date de livraison', () => {
+  const b = nouveauBac();
+  const tl = [T('T-L', '2026-12-14', ['#L1'])];
+  test('arrêt livré dans une tournée : date de CETTE tournée (14), pas la date prévue de la commande (12)', b.caisseDateLivraison(CMD('#L1', 100, { date: '2026-12-12', dateCmd: '2026-12-10' }), tl) === '2026-12-14');
+  const tr = [T('T-R1', '2026-12-12', [], { stops: [{ cmdId: '#R1', statut: 'reporté' }] }), T('T-R2', '2026-12-15', ['#R1'])];
+  test('commande reportée : seule la tournée où l\'arrêt est LIVRÉ compte (15)', b.caisseDateLivraison(CMD('#R1', 100, { date: '2026-12-12' }), tr) === '2026-12-15');
+  test('sans arrêt livré : tournée de l\'encaissement (encaisseTournee)', b.caisseDateLivraison(CMD('#Q1', 100, { date: '2026-12-12', encaisseTournee: 'T-L' }), tl) === '2026-12-14');
+  test('sans tournée : jour de l\'encaissement à la livraison (encaisseAt, jour local)', b.caisseDateLivraison(CMD('#O1', 100, { date: '2026-12-12', dateCmd: '2026-12-12', encaisseAt: '2026-12-14T15:00:00' }), []) === '2026-12-14');
+  test('sinon : date de livraison de la commande', b.caisseDateLivraison(CMD('#O2', 100, { date: '2026-12-15' }), []) === '2026-12-15');
+  test('livrée « le 13 » mais créée le 14 : impossible → aucune date (ignorée)', b.caisseDateLivraison(CMD('#O3', 100, { dateCmd: '2026-12-14', date: '2026-12-13' }), []) === '');
+  test('sans aucune date, ou dates mal formées / impossibles : aucune date', b.caisseDateLivraison(CMD('#O4', 100, { date: '' }), []) === ''
+    && b.caisseDateLivraison(CMD('#O5', 100, { date: '2026-02-30', encaisseAt: 'n/a' }), []) === '' && b.caisseDateLivraison(null, null) === '');
+  test('tournée sans date ou mal formée : ignorée, on passe à l\'indice suivant', b.caisseDateLivraison(CMD('#L1', 100, { date: '2026-12-16' }), [T('T-Z', '15/12/2026', ['#L1'])]) === '2026-12-16');
+});
+essai('espèces sans tournée', () => {
+  const b = nouveauBac();
+  const cmds = [
+    CMD('#O1', 120, { date: '2026-12-12', dateCmd: '2026-12-12', encaisseAt: '2026-12-14T15:00:00' }), // créée le 12, livrée le 14 (sans tournée)
+    CMD('#O3', 70, { dateCmd: '2026-12-14', date: '2026-12-13' }),   // livrée avant d'être créée : impossible
+    CMD('#O4', 40, { date: '' }),                                      // sans date
+    CMD('#O5', 25, { date: '2026-12-10', dateCmd: '2026-12-09' }),   // livrée avant le départ : archivée
+    CMD('#O6', 60, { date: '2026-12-15', paie: 'CB' }),               // CB : pas d'espèces
+    CMD('#L1', 100, { date: '2026-12-12' }),                           // a son arrêt dans une tournée : pas « sans tournée »
+    CMD('#O7', 33, { dateCmd: '2026-12-05', date: '2026-12-01' }),   // saisie rétroactive d'avant le départ : archivée, pas « à vérifier »
+    CMD('#O8', 15, { date: '2026-12-16', encaisseAt: '2026-12-13T10:00:00', dateCmd: '2026-12-11' }), // encaissée le 13 : avant le départ
+    null,
+  ];
+  const o = b.caisseEspecesOrphelines(cmds, [T('T-L', '2026-12-14', ['#L1'])]);
+  test('créée le 12, livrée le 14 : comptée (120) — elle disparaissait avec la date de la commande', o.montant === 120, o);
+  test('date impossible (créée le 14, livrée le 13) et sans date : PAS comptées, signalées « à vérifier » (70 + 40, 2 commandes)', o.aVerifier === 110 && o.nbAVerifier === 2, o);
+  const h = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), o);
+  test('Caisse générale : Collectées 120 €, anomalie « sans tournée associée », ligne « à vérifier » 110 €', />120 €</.test(h) && /sans tournée associée/.test(h) && /110 €/.test(h) && /à vérifier/.test(h), h);
+  test('ancien appel avec un nombre : toujours accepté', /50 €/.test(b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 50)));
+  const src = extraireBloc('function finRender()', '} // fin finRender');
+  test('finRender : espèces sans tournée par caisseEspecesOrphelines (plus de filtre sur la date de la commande)', /caisseEspecesOrphelines\(/.test(src) && !/caisseCompte\(c\.date\)/.test(src));
+});
+
+console.log('\n10. AVIS CODEX SUR 3eef305 (point 4) : SOLDE NÉGATIF AFFICHÉ, JAMAIS 0 €');
+essai('solde négatif', () => {
+  const b = nouveauBac();
+  b.tournees = []; b.caissesRemises = {}; b.depenses = [DEP('c9', 30, { livreur: 'CAISSE', date: '2026-12-15' })];
+  const r = b.caisseTotaux({ tournees: b.tournees, depenses: b.depenses, remises: b.caissesRemises });
+  test('0 € d\'ouverture, 30 € de dépenses de caisse, aucune remise : solde −30 (plus 0)', r.solde === -30 && r.negatif === true, r);
+  const h = b.caisseGeneraleHtmlDe(r, 0);
+  test('Caisse générale : « −30 € » en rouge et « Caisse négative »', /−30 €/.test(h) && /Caisse négative/.test(h) && /var\(--red\)/.test(h), h.slice(-900));
+  const s = b.caisseSoldeAffiche(-30), p = b.caisseSoldeAffiche(360), z = b.caisseSoldeAffiche(0);
+  test('affichage commun : −30 € rouge + alerte ; 360 € et 0 € sans alerte', s.texte === '−30 €' && s.negatif && /Caisse négative/.test(s.alerte) && /red/.test(s.couleur)
+    && p.texte === '360 €' && !p.negatif && p.alerte === '' && z.texte === '0 €' && !z.negatif, { s, p, z });
+  test('page Santé : même solde (−30)', b.santeCalculerCaisseEspeces() === -30, b.santeCalculerCaisseEspeces());
+  const src = extraireFonction('async function santeRender()');
+  test('page Santé : affichage par caisseSoldeAffiche (rouge + alerte)', /caisseSoldeAffiche\(caisse\)/.test(src), src.slice(0, 400));
+  const bloc = extraireBloc('// ── CAISSE-DEPART-DEBUT', '// CAISSE-DEPART-FIN');
+  test('plus de Math.max(0, …) sur le solde de la caisse', !/solde = Math\.max\(0/.test(bloc));
+  const b2 = nouveauBac(); jeu(b2);
+  test('solde positif (jeu habituel) : pas d\'alerte « Caisse négative »', !/Caisse négative/.test(b2.caisseGeneraleHtmlDe(b2.caisseTotaux({ tournees: b2.tournees, depenses: b2.depenses, remises: b2.caissesRemises }), 0)));
+});
+
 console.log('\n8. AVIS CODEX SUR 832325d : RÉGULARISATION DES ANCIENNES DÉPENSES AU TTC, DEUX VERSIONS DE L\'APPLI');
 function bacAchats(reponse) {
   const b = nouveauBac(); b._rpc = []; b._toasts = []; b._confirm = true; b._prompts = [];
   b.dropRpc = async (fn, params) => { b._rpc.push({ fn, params }); return reponse ? reponse(fn, params) : { httpOk: true, corps: { ok: true } }; };
-  b.toast = (m, t) => b._toasts.push([m, t]); b.confirm = () => b._confirm; b.prompt = () => b._prompts.shift();
+  b._promptDefs = [];
+  b.toast = (m, t) => b._toasts.push([m, t]); b.confirm = () => b._confirm; b.prompt = (msg, def) => { b._promptDefs.push(def); return b._prompts.shift(); };
   b.dropBeneficeRelire = () => { b._relu = (b._relu || 0) + 1; };
   b.dropMessageErreur = (c) => (c && (c.erreur || c.code)) || 'erreur';
   { const i = html.indexOf('var DROP_MONTANT_MAX ='); vm.runInContext(html.slice(i, html.indexOf('\n', i)), b); }
-  for (const f of ['function dropMontant(', 'async function dropAchatAutoCorriger(id)', 'function dropAchatAutoCorrigerFin(r, msgOk)', 'async function dropAchatAutoRegulariser(id, montant)']) vm.runInContext(extraireFonction(f), b);
+  for (const f of ['function dropMontant(', 'async function dropAchatAutoCorriger(id)', 'function dropAchatAutoCorrigerFin(r, msgOk)', 'async function dropAchatAutoRegulariser(id, proposition)']) vm.runInContext(extraireFonction(f), b);
   return b;
 }
-const ACH = (plus) => Object.assign({ id: 7, cmd_id: '#A2', libelle: 'Lit fictif', fournisseur: 'Fournisseur fictif', prix_prevu_ht: 185, montant_paye_ht: 185, montant_paye_ttc: 222, statut: 'paye', depense_id: 'auto-7', depense_montant: 222, a_regulariser: true, caisse_validee: false }, plus || {});
+const ACH = (plus) => Object.assign({ id: 7, cmd_id: '#A2', libelle: 'Lit fictif', fournisseur: 'Fournisseur fictif', prix_prevu_ht: 185, montant_paye_ht: 185, montant_paye_ttc: 222, statut: 'paye', depense_id: 'auto-7', depense_montant: 222, a_regulariser: true, caisse_validee: false, paye_ambigu: false }, plus || {});
 essai('régularisation', () => {
   const b = nouveauBac();
   const h = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH()], alertes: [] });
@@ -182,16 +243,35 @@ essai('régularisation', () => {
   test('dépense conforme : rien de signalé', !/à régulariser/.test(hn) && !/dropAchatAutoRegulariser/.test(hn));
   const hx = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ a_regulariser: undefined, depense_montant: undefined })], alertes: [] });
   test('base sans la 048 (champs absents) : rien de signalé, affichage d\'avant', !/à régulariser/.test(hx) && /payé <strong>185 €/.test(hx));
+  // avis Codex sur 3eef305, point 2 (cas #2309, données fictives) : ancien appareil, 185 réellement payés saisis comme TTC → HT 154,17
+  const h9 = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ montant_paye_ht: 154.17, montant_paye_ttc: 185, depense_montant: 185, paye_ambigu: true })], alertes: [] });
+  test('cas #2309 (corrigé par un ancien appareil) : AUCUN montant calculé proposé (ni 154,17 dans le bouton), saisie d\'après le ticket',
+    /dropAchatAutoRegulariser\(7,null\)/.test(h9) && !/dropAchatAutoRegulariser\(7,154/.test(h9) && /ticket/.test(h9) && /inconnu/.test(h9), h9);
+  const hu = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ paye_ambigu: undefined })], alertes: [] });
+  test('indicateur d\'ambiguïté absent ou mal formé : traité comme ambigu (rien de proposé)', /dropAchatAutoRegulariser\(7,null\)/.test(hu), hu);
+  const hm = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ montant_paye_ht: 'abc' })], alertes: [] });
+  test('montant payé mal formé : rien de proposé', /dropAchatAutoRegulariser\(7,null\)/.test(hm) || !/dropAchatAutoRegulariser/.test(hm), hm);
 });
 (async () => {
-  let b = bacAchats();
+  let b = bacAchats(); b._prompts = ['185'];
   await b.dropAchatAutoRegulariser(7, 185);
-  test('« Régulariser » : appelle liv_achat_auto_corriger_paye(7, 185, motif de régularisation), relit la page', b._rpc.length === 1 && b._rpc[0].fn === 'liv_achat_auto_corriger_paye'
-    && b._rpc[0].params.p_achat === 7 && b._rpc[0].params.p_montant_paye === 185 && /Régularisation/.test(b._rpc[0].params.p_motif) && b._relu === 1, b._rpc);
-  b = bacAchats(); b._confirm = false; await b.dropAchatAutoRegulariser(7, 185);
+  test('« Régulariser » (non ambigu) : champ PRÉ-REMPLI à 185, montant confirmé puis liv_achat_auto_corriger_paye(7, 185, motif), relit la page', b._promptDefs[0] === '185' && b._rpc.length === 1 && b._rpc[0].fn === 'liv_achat_auto_corriger_paye'
+    && b._rpc[0].params.p_achat === 7 && b._rpc[0].params.p_montant_paye === 185 && /Régularisation/.test(b._rpc[0].params.p_motif) && b._relu === 1, { d: b._promptDefs, rpc: b._rpc });
+  b = bacAchats(); b._prompts = ['185'];
+  await b.dropAchatAutoRegulariser(7, null);
+  test('cas #2309 : champ VIDE (rien de proposé) ; le montant saisi (185, ticket) est envoyé, jamais 154,17', b._promptDefs[0] === '' && b._rpc.length === 1 && b._rpc[0].params.p_montant_paye === 185, { d: b._promptDefs, rpc: b._rpc });
+  b = bacAchats(); b._prompts = [''];
+  await b.dropAchatAutoRegulariser(7, null);
+  test('saisie OBLIGATOIRE : champ laissé vide → rien envoyé, message', b._rpc.length === 0 && b._toasts.length === 1, b._toasts);
+  b = bacAchats(); b._prompts = [null];
+  await b.dropAchatAutoRegulariser(7, 185);
+  test('saisie annulée : rien envoyé', b._rpc.length === 0);
+  b = bacAchats(); b._prompts = ['185']; b._confirm = false; await b.dropAchatAutoRegulariser(7, 185);
   test('« Régulariser » annulé par l\'administrateur : rien envoyé', b._rpc.length === 0);
-  for (const v of [null, undefined, 0, -3, 'abc', NaN, 6000]) { b = bacAchats(); await b.dropAchatAutoRegulariser(7, v); if (b._rpc.length) { test('montant mal formé refusé (' + v + ')', false); } }
-  test('« Régulariser » avec un montant vide, nul, négatif, non numérique ou > 5 000 : rien envoyé', true);
+  for (const v of ['0', '-3', 'abc', '6000', '  ', '1e9']) { b = bacAchats(); b._prompts = [v]; await b.dropAchatAutoRegulariser(7, null); if (b._rpc.length) { test('montant mal formé refusé (' + v + ')', false); } }
+  test('« Régulariser » avec un montant saisi vide, nul, négatif, non numérique ou > 5 000 : rien envoyé', true);
+  for (const v of [undefined, 0, -3, 'abc', NaN, 6000]) { b = bacAchats(); b._prompts = [null]; await b.dropAchatAutoRegulariser(7, v); if (b._promptDefs[0] !== '') { test('proposition mal formée non pré-remplie (' + v + ')', false, b._promptDefs); } }
+  test('proposition mal formée (absente, nulle, négative, non numérique, > 5 000) : champ vide', true);
   b = bacAchats(); b._prompts = ['180', 'ticket fictif : 180 payés'];
   await b.dropAchatAutoCorriger(7);
   test('« ✏️ Montant » (appli v7.5.217) : NOUVELLE fonction liv_achat_auto_corriger_paye, p_montant_paye = 180', b._rpc.length === 1 && b._rpc[0].fn === 'liv_achat_auto_corriger_paye' && b._rpc[0].params.p_montant_paye === 180, b._rpc);

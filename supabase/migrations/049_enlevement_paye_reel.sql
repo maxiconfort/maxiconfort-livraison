@@ -6,13 +6,16 @@
 -- Règle de Borhen (même que la 048) : la caisse déduit ce que le livreur a RÉELLEMENT payé ; le TTC ne sert qu'à la comptabilité.
 --
 -- Ce que change la 049 (une seule fonction remplacée, MÊME signature, rien d'autre) : public.drop_enlever_payer.
---   • NOUVEAU FORMAT (appli v7.5.217) = p_montant_ht renseigné ET égal à p_montant_ttc : c'est le montant réellement payé.
+--   • NOUVEAU FORMAT (appli v7.5.217) = MARQUEUR EXPLICITE dans p_mode : « especes:paye_reel » ou « cb:paye_reel » (avis Codex
+--       sur 3eef305, point 3 : plus aucune déduction à partir des montants). p_montant_ttc = montant RÉELLEMENT payé, p_montant_ht
+--       vide (ou égal, sinon refusé « montant_ht_invalide »).
 --       dépense de la tournée = ce montant (caisse, inchangé) ; montant_paye_ht = ce montant (coût, marge) ;
 --       montant_paye_ttc = ce montant × (1 + TVA) (comptabilité) ; alerte d'écart = payé − prix prévu HT.
---   • ANCIEN FORMAT (appareil au cache ancien, envoi resté en file hors ligne : HT vide, ou HT de la facture < TTC) :
---       règle de la 041 INCHANGÉE (dépense = TTC saisi, HT = saisi ou TTC ÷ 1,20, écart comparé au TTC attendu).
--- Limite connue : un ancien appareil qui aurait saisi un HT de facture ÉGAL au TTC est lu comme nouveau format ; la dépense et le coût
--- HT restent ceux saisis, seuls le TTC comptable (× 1,20) et la base de l'écart (HT prévu) diffèrent.
+--       Le marqueur est REFUSÉ (« mode_invalide », rien enregistré) par une base sans la 049 ou après son retour arrière :
+--       un paiement de la v7.5.217 n'est jamais lu comme un TTC.
+--   • ANCIEN FORMAT (p_mode « especes » / « cb » sans marqueur : appareil au cache ancien, envoi resté en file hors ligne), Y COMPRIS
+--       un HT de facture égal au TTC : règle de la 041 INCHANGÉE (dépense = TTC saisi, HT = saisi ou TTC ÷ 1,20, écart comparé
+--       au TTC attendu).
 -- Aucune donnée réécrite (pas de rétro-correction) ; tables, droits et autres fonctions inchangés.
 -- Rejouable (create or replace). RETOUR ARRIÈRE : supabase/retours/049_enlevement_paye_reel_retour.sql (définition de la 041).
 -- ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -20,8 +23,13 @@
 create or replace function public.drop_enlever_payer(p_piece_id bigint, p_montant_ttc numeric, p_mode text, p_ticket_path text,
   p_montant_ht numeric default null)
 returns json language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare p record; c record; a record; f record; v_mode text := interne.l041_mode(p_mode); v_dep text; v_ecart numeric;
-  v_tva numeric := interne.l041_tva(); v_ttc numeric; v_ht numeric; v_attendu numeric; v_lib text; v_reel boolean; v_paye numeric;
+declare p record; c record; a record; f record;
+  -- MARQUEUR EXPLICITE (avis Codex sur 3eef305, point 3) : « <mode>:paye_reel » (casse et espaces autour ignorés) = nouveau format
+  v_reel boolean := lower(btrim(coalesce(p_mode, ''))) like '%:paye_reel';
+  v_mode text := interne.l041_mode(case when lower(btrim(coalesce(p_mode, ''))) like '%:paye_reel'
+                                        then left(lower(btrim(p_mode)), length(lower(btrim(p_mode))) - length(':paye_reel')) else p_mode end);
+  v_dep text; v_ecart numeric;
+  v_tva numeric := interne.l041_tva(); v_ttc numeric; v_ht numeric; v_attendu numeric; v_lib text; v_paye numeric;
 begin
   if public.session_role() is null or public.session_role() not in ('admin', 'livreur') then
     return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
@@ -37,8 +45,9 @@ begin
   v_ttc := round(p_montant_ttc, 2);
   if p_montant_ht is not null and (p_montant_ht <= 0 or round(p_montant_ht, 2) > v_ttc) then
     return json_build_object('ok', false, 'erreur', 'montant_ht_invalide'); end if;
-  -- 049 : nouveau format = montant réellement payé (HT) envoyé dans les deux paramètres
-  v_reel := p_montant_ht is not null and round(p_montant_ht, 2) = v_ttc;
+  -- 049 : nouveau format = MARQUEUR dans p_mode (jamais déduit des montants) ; un HT éventuel doit alors être égal au montant payé
+  if v_reel and p_montant_ht is not null and round(p_montant_ht, 2) <> v_ttc then
+    return json_build_object('ok', false, 'erreur', 'montant_ht_invalide'); end if;
   v_paye := v_ttc;                                                     -- dépense de la tournée = ce qui est sorti de la caisse
   if v_reel then
     v_ht := v_paye;
