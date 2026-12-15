@@ -24,12 +24,15 @@
 --
 -- RETOUR ARRIÈRE (à exécuter tel quel ; aucune commande n'est modifiée ; joué par outils/test-050-pglite.js) :
 --   begin;
---   drop trigger if exists commandes_reports_garde on public.commandes;
 --   drop function if exists public.ajouter_report(text, jsonb);
---   drop function if exists interne.l050_reports_garde();
 --   commit;
---   -- La colonne peut rester (l'appli ne l'envoie jamais ; ancienne version de l'appli : ignorée). Pour l'effacer AUSSI (perte de
---   -- la trace des reports, irréversible) : alter table public.commandes drop column if exists reports;
+--   -- Seul l'AJOUT est retiré (l'appli garde alors ses nouveaux reports sur l'appareil, comme sans la migration). La PROTECTION de
+--   -- la colonne (déclencheur commandes_reports_garde + interne.l050_reports_garde) est VOLONTAIREMENT GARDÉE (avis Codex sur
+--   -- 6132f34, point E) : sans elle, une écriture ordinaire pourrait modifier ou vider les traces conservées. Elle ne gêne rien
+--   -- (seule la colonne reports est concernée ; serveur et maintenance non concernés). Retrait COMPLET, seulement si les traces
+--   -- doivent disparaître aussi (irréversible, décision de Borhen) :
+--   --   drop trigger if exists commandes_reports_garde on public.commandes; drop function if exists interne.l050_reports_garde();
+--   --   alter table public.commandes drop column if exists reports;
 
 alter table public.commandes add column if not exists reports jsonb not null default '[]'::jsonb;
 

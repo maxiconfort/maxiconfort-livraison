@@ -158,9 +158,15 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await db.exec('reset role');
   test('retour arrière exécuté tel quel', er === null, er);
   const reste = await un(P, "select (select count(*)::int from pg_proc where proname in ('ajouter_report', 'l050_reports_garde')) as f, (select count(*)::int from pg_trigger where tgname = 'commandes_reports_garde') as t");
-  test('fonction et déclencheur retirés ; trace conservée (colonne laissée)', reste.f === 0 && reste.t === 0 && (await reports('#R1')).length === 2, reste);
+  test('retour arrière (avis Codex sur 6132f34, point E) : fonction d\'ajout retirée, PROTECTION de la colonne GARDÉE (garde + déclencheur), trace conservée', reste.f === 1 && reste.t === 1 && (await reports('#R1')).length === 2, reste);
   e = await echec('admin', "update public.commandes set statut = 'en-attente' where id = '#R1'");
   test('après le retour arrière, l\'enregistrement ordinaire fonctionne', e === null, e);
+  e = await echec('admin', "update public.commandes set reports = '[]'::jsonb where id = '#R1'");
+  test('après le retour arrière, une écriture ordinaire qui VIDE la trace : sans effet (trace intacte)', e === null && (await reports('#R1')).length === 2, e);
+  e = await echec('livreur', "update public.commandes set reports = '[{\"id\":\"faux\",\"type\":\"report\"}]'::jsonb where id = '#R1'");
+  test('après le retour arrière, une écriture ordinaire qui MODIFIE la trace : sans effet', e === null && !(await reports('#R1')).some((x) => x.id === 'faux'), e);
+  r = await echec('admin', "select public.ajouter_report('#R1', '{}'::jsonb)");
+  test('après le retour arrière, plus aucun ajout possible (fonction absente)', r !== null && /ajouter_report/.test(r), r);
   const iAC = sql.indexOf('-- AUTO-CONTRÔLE');
   await db.exec('set role l41i_postgres'); er = null; try { if (iAC < 0) throw new Error('bloc AUTO-CONTRÔLE introuvable'); await db.exec(sql.slice(iAC)); er = 'aucune erreur'; } catch (x) { er = x.message; } await db.exec('reset role');
   test('AUTO-CONTRÔLE de fin : rejoué sur une base SANS la fonction ni le déclencheur, il ARRÊTE (erreur claire)', iAC > 0 && /050/.test(er) && er !== 'aucune erreur', er);

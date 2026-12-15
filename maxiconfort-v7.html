@@ -4192,7 +4192,7 @@ async function offlineQueueFlush() {
           && (remaining.concat(offlineQueue)).some(function(x) { return oqCle(x) === 'drop|conf:' + item.data.id; })) { remaining.push(item); continue; }
       var _ctx = { ts: Number(item.ts) || 0, role: item.role }; // v7.5.195 : contexte transmis en paramètre
       try {
-        if (item.type === 'commande') { var _rq = await sbSaveCommande(item.data, { ts: _ctx.ts, role: _ctx.role, depuisFile: true }); if (_rq && _rq.definitif) { refuses++; continue; } } // v7.5.135 : refus définitif retiré de la file ; erreur passagère levée (gardée)
+        if (item.type === 'commande') { var _rq = await sbSaveCommande(item.data, { ts: _ctx.ts, role: _ctx.role, depuisFile: true }); if (_rq && _rq.definitif) { refuses++; if (typeof rptStatutRefuseDiffere === 'function') { try { rptStatutRefuseDiffere(item.data.id); } catch(_e) {} } /* v7.5.219 : report du livreur lié à ce statut retiré */ continue; } } // v7.5.135 : refus définitif retiré de la file ; erreur passagère levée (gardée)
         else if (item.type === 'tournee') await sbSaveTournee(item.data);
         else if (item.type === 'depense') await sbSaveDepense(item.data);
         else if (item.type === 'produit') await sbSaveProduit(item.data, oqOptsProduit(item, _rOrig)); // v7.5.194 : version = date de mise en file
@@ -4213,6 +4213,7 @@ async function offlineQueueFlush() {
   }
   if (refuses > 0) toast('⛔ ' + refuses + ' commande(s) refusée(s) par la base : retirée(s) de la file, voir les notifications', 'err');
   try { oqSignalerPurge(); } catch(e) {} // v7.5.198 : anciennes mises à jour du livreur écartées pendant ce rejeu
+  try { if (typeof rptEnvoyer === 'function') rptEnvoyer(); } catch(e) {} // v7.5.219 : reports du livreur dont le statut vient d'être accepté
   var ind = document.getElementById('offline-indicator');
   if (offlineQueue.length === 0) {
     if (ind) ind.style.display = 'none';
@@ -10697,9 +10698,10 @@ function rptEtat(c, traces, aujourdhui, maintenantMs, origineTournee) {
   var fini = c.statut === 'livré' || c.statut === 'annulé';
   var dateOk = rptDateOk(c.date);
   // nouvelle date CONFIRMÉE par le bureau : dernier changement de date consigné (après le report s'il y en a un) = date de la commande
-  var confirmee = function(apres) { var d = null; tr.forEach(function(x) { if (x.type === 'date' && (!apres || String(x.quand || '') > apres)) d = x; }); return !!(d && dateOk && d.vers === c.date); };
+  // (point D, retour 2) « après » = position dans la liste triée (heures égales : ordre d'ajout gardé), pas une comparaison stricte d'heures
+  var confirmee = function(apresR) { var d = null, vu = !apresR; tr.forEach(function(x) { if (x === apresR) { vu = true; return; } if (vu && x.type === 'date') d = x; }); return !!(d && dateOk && d.vers === c.date); };
   if (R) {
-    var fixee = dateOk && ((rptDateOk(R.de) && c.date > R.de) || confirmee(String(R.quand || '')));
+    var fixee = dateOk && ((rptDateOk(R.de) && c.date > R.de) || confirmee(R));
     if (fixee) e.dateRetenue = c.date; else e.proposee = R.vers || null;
     if (fini) return e;
     if (!fixee) { var ms = Date.parse(R.quand || ''); e.niveau = (!isNaN(ms) && maintenantMs - ms >= RPT_RELANCE_MS) ? 'a_fixer_24h' : 'a_fixer'; }
@@ -10712,7 +10714,7 @@ function rptEtat(c, traces, aujourdhui, maintenantMs, origineTournee) {
   if (c._syncRefus) return e;
   var orig = rptDateOk(origineTournee) ? origineTournee : null;
   e.origine = orig || (dateOk ? c.date : null);
-  if (dateOk && (confirmee('') || (orig && c.date > orig))) {
+  if (dateOk && (confirmee(null) || (orig && c.date > orig))) {
     e.dateRetenue = c.date;
     if (c.date < aujourdhui) e.niveau = 'date_passee';
     return e;
@@ -10771,19 +10773,40 @@ function rptAlertesHtml(al, qui) {
 //  - arrêt reporté / absent (tournée d'origine) : « Reporté au 14/12 » (date retenue), date proposée « à fixer par le bureau »,
 //    ou « date à fixer » en rouge ;
 //  - autre arrêt dont la commande vient d'un report antérieur (tournée de la nouvelle date) : « Reporté du 12/12 » (+ « 2e report »).
+// v7.5.219 (avis Codex sur 6132f34, points C et G) : DESTINATION d'un report R = la date fixée APRÈS lui, dans l'ordre des
+// traces : 1er changement de date consigné (même antérieur à l'origine : prévue le 20, replanifiée au 19), sinon jour d'origine du
+// report suivant (12 → 14 → 17 : le report du 12 mène au 14), sinon date actuelle de la commande si elle est postérieure à
+// l'origine (ancienne trace sans changement de date consigné). null = pas encore fixée.
+function rptDestination(tr, R, c) {
+  if (!R) return null;
+  var liste = rptNettoyer(tr), i = liste.indexOf(R);
+  if (i < 0) liste.forEach(function(x, k) { if (x.id === R.id) i = k; });
+  for (var k = i + 1; k >= 1 && k < liste.length; k++) {
+    var x = liste[k];
+    if (x.type === 'date') { if (rptDateOk(x.vers)) return x.vers; continue; } // date effacée : on continue
+    if (rptEstReport(x) && rptDateOk(x.de) && x.de !== R.de) return x.de;
+  }
+  if (c && rptDateOk(c.date) && rptDateOk(R.de) && c.date > R.de) return c.date;
+  return null;
+}
+// Report parti de la tournée t (par son identifiant, sinon par sa date) : le dernier
+function rptReportDeTournee(tr, t) { var R = null; rptNettoyer(tr).forEach(function(e) { if (rptEstReport(e) && (e.tournee ? e.tournee === t.id : (rptDateOk(e.de) && e.de === t.date))) R = e; }); return R; }
 function rptPastilleArret(t, s, c, traces) {
   if (!t || !s) return null;
   var tr = rptNettoyer(traces);
   if (s.statut === 'reporté' || s.statut === 'absent') {
     var lib = s.statut === 'absent' ? '🔔 Client absent' : '📅 Reporté';
-    if (c && rptDateOk(c.date) && rptDateOk(t.date) && c.date > t.date) return { type: 'origine', classe: 'violet', texte: (s.statut === 'absent' ? lib + ' — reporté au ' : '📅 Reporté au ') + rptCourt(c.date) };
+    var Rt = rptReportDeTournee(tr, t);
+    var dest = Rt ? rptDestination(tr, Rt, c) : ((c && rptDateOk(c.date) && rptDateOk(t.date) && c.date > t.date) ? c.date : null);
+    if (dest && dest !== t.date) return { type: 'origine', classe: 'violet', texte: (s.statut === 'absent' ? lib + ' — reporté au ' : '📅 Reporté au ') + rptCourt(dest) };
+    if (dest && dest === t.date) return { type: 'origine', classe: 'violet', texte: lib + ' — date confirmée au ' + rptCourt(dest) + ' par le bureau' }; // date égale confirmée : jamais « à fixer »
     var R = rptDernierReport(tr), prop = s.reportAu || (R && R.de === t.date ? R.vers : null);
     if (prop) return { type: 'origine', classe: 'orange', texte: lib + ' — le client propose le ' + rptCourt(prop) + ' : date à fixer par le bureau' };
     return { type: 'origine', classe: 'rouge', texte: '⚠️ ' + (s.statut === 'absent' ? 'Client absent' : 'Reporté') + ' — date à fixer' };
   }
   if (!rptDateOk(t.date)) return null;
   var D = null;
-  tr.forEach(function(e) { if (rptEstReport(e) && rptDateOk(e.de) && e.de < t.date && e.tournee !== t.id) D = e; });
+  tr.forEach(function(e) { if (rptEstReport(e) && rptDateOk(e.de) && e.tournee !== t.id && e.de !== t.date && rptDestination(tr, e, c) === t.date) D = e; });
   if (!D) return null;
   var nb = rptNbReports(tr);
   return { type: 'destination', classe: 'violet', texte: '↪ Reporté du ' + rptCourt(D.de) + (nb >= 2 ? ' · ' + nb + 'e report' : '') };
@@ -10801,10 +10824,10 @@ function rptFantomes(t, cmds, tracesDe) {
   var r = [];
   (Array.isArray(cmds) ? cmds : []).forEach(function(c) {
     if (!c || !c.id || dans[c.id]) return;
-    var R = null;
-    rptNettoyer(tracesDe(c.id)).forEach(function(e) { if (rptEstReport(e) && (e.tournee ? e.tournee === t.id : e.de === t.date)) R = e; });
+    var trc = rptNettoyer(tracesDe(c.id)), R = rptReportDeTournee(trc, t);
     if (!R) return;
-    var vers = (rptDateOk(c.date) && c.date > t.date) ? c.date : null;
+    var vers = rptDestination(trc, R, c); // points C et G : la destination de CE report, pas la date actuelle
+    if (vers === t.date) vers = null;
     r.push({ cmdId: c.id, client: c.client || '', type: R.type, vers: vers, proposee: vers ? null : (R.vers || null), statut: c.statut || '' });
   });
   return r;
@@ -10869,14 +10892,44 @@ function rptAttenteEcrire(l) { try { mxEcrire(RPT_ATTENTE_CLE, JSON.stringify(l)
 function rptTraces(cmdId) { return rptFusion(RPT_TRACES[cmdId], rptAttente().filter(function(x) { return x.cmd === cmdId; }).map(function(x) { return x.e; })); }
 function rptIdsAvecTraces() { var k = {}; Object.keys(RPT_TRACES).forEach(function(id) { if ((RPT_TRACES[id] || []).length) k[id] = true; }); rptAttente().forEach(function(x) { k[x.cmd] = true; }); return Object.keys(k); }
 function rptPar() { var r = (typeof role !== 'undefined' && role) ? role : ''; var n = (typeof livNom !== 'undefined' && livNom) ? livNom : ''; return { role: r, nom: n }; }
-// Ajoute une entrée (file de l'appareil, jamais en double) puis tente l'envoi
-function rptNoter(cmdId, e) {
+// Ajoute une entrée (file de l'appareil, jamais en double) puis tente l'envoi.
+// opts.lie (v7.5.219, avis Codex sur 6132f34, point B) : report du LIVREUR lié à son statut « reporté » / « absent » : l'entrée
+// n'est envoyée que lorsque le statut de la commande n'attend plus dans la file hors ligne (offlineQueue) ; statut refusé par la
+// base (tout de suite ou au rejeu de la file : rptStatutRefuseDiffere, ou commande marquée _syncRefus / _statutRefuse) = entrée
+// retirée sans envoi. Une ancienne entrée sans « lie » est envoyée comme avant.
+function rptNoter(cmdId, e, opts) {
   if (!cmdId || !rptEntreeValide(e)) return;
   var l = rptAttente();
   var deja = l.some(function(x) { return x.cmd === cmdId && x.e.id === e.id; }) || (RPT_TRACES[cmdId] || []).some(function(x) { return x && x.id === e.id; });
-  if (!deja) { l.push({ cmd: cmdId, e: e }); rptAttenteEcrire(l); }
+  if (!deja) { var it = { cmd: cmdId, e: e }; if (opts && opts.lie) it.lie = true; l.push(it); rptAttenteEcrire(l); }
   try { rptEnvoyer(); } catch (er) {}
   try { if (typeof renderDash === 'function') renderDash(); } catch (er) {}
+}
+// Statut de la commande encore dans la file hors ligne (pas encore accepté ni refusé par la base)
+function rptStatutEnFile(cmdId) {
+  try { return typeof offlineQueue !== 'undefined' && Array.isArray(offlineQueue) && offlineQueue.some(function(it) { return it && it.type === 'commande' && it.data && it.data.id === cmdId; }); } catch (e) { return false; }
+}
+// Statut de la commande refusé par la base (marques posées par sbSaveCommande / cmdRemettreStatut)
+function rptStatutRefuse(cmdId) {
+  try { var c = (typeof commandes !== 'undefined' && Array.isArray(commandes)) ? commandes.find(function(x) { return x && x.id === cmdId; }) : null; return !!(c && (c._syncRefus || c._statutRefuse)); } catch (e) { return false; }
+}
+// Rejeu de la file hors ligne : le statut de cette commande a été REFUSÉ définitivement → ses reports liés partent à la poubelle
+function rptStatutRefuseDiffere(cmdId) {
+  if (!cmdId) return;
+  var l = rptAttente(), reste = l.filter(function(x) { return !(x.cmd === cmdId && x.lie); });
+  if (reste.length === l.length) return;
+  rptAttenteEcrire(reste);
+  Object.keys(RPT_ECHECS).forEach(function(k) { if (k.indexOf(cmdId + '|') === 0) delete RPT_ECHECS[k]; });
+  console.warn('[reports] statut refusé par la base : report du livreur retiré sans envoi', cmdId);
+  try { if (typeof renderDash === 'function') renderDash(); } catch (e) {}
+}
+// Mise à jour de la mémoire des traces ; pendant une lecture paginée, elle est aussi notée dans le journal de lecture
+// (v7.5.219, avis Codex sur 6132f34, point F : rejouée sur l'instantané avant le remplacement de la mémoire)
+var _rptLecture = 0, _rptMajLecture = {};
+function rptMemoriser(cmdId, liste) {
+  var l = rptNettoyer(liste);
+  RPT_TRACES[cmdId] = l;
+  if (_rptLecture > 0) _rptMajLecture[cmdId] = rptFusion(_rptMajLecture[cmdId], l);
 }
 // Envoi de la file (un seul envoi à la fois). Fonction absente → gardée (pas de renvoi en boucle avant la prochaine lecture) ;
 // coupure → gardée ; réussite → trace de la base gardée en mémoire.
@@ -10884,46 +10937,62 @@ function rptNoter(cmdId, e) {
 // trop d'entrées, date passée — la même entrée serait refusée à chaque renvoi) retirent l'entrée de la file, avec un message
 // d'erreur. Session expirée (session_requise), commande pas encore connue de la base (commande_introuvable, ex. créée hors ligne),
 // réponse inconnue, erreur du serveur : entrée GARDÉE pour renvoi, échec signalé (message à l'écran + « non enregistrée » sur la fiche).
+// v7.5.219 (avis Codex sur 6132f34, point A) : une entrée ajoutée PENDANT un envoi est envoyée dans la foulée (relance) ; seules les
+// entrées jamais tentées dans la série en cours sont relancées (aucune rafale sur des échecs), RPT_RELANCES_MAX relances au plus.
 var RPT_REFUS_DEFINITIFS = ['entree_invalide', 'interdit', 'trop_d_entrees', 'date_passee'];
 var RPT_ECHECS = {};                        // 'commande|identifiant' -> raison du dernier envoi non accepté (signalement)
+var RPT_RELANCES_MAX = 3;
 function rptClasserRefus(erreur) { return RPT_REFUS_DEFINITIFS.indexOf(String(erreur == null ? '' : erreur)) > -1 ? 'definitif' : 'reessayer'; }
 function rptRaisonEchec(erreur, status) {
   if (status) return 'erreur du serveur (HTTP ' + status + ')';
   return { session_requise: 'session expirée : reconnectez-vous', commande_introuvable: 'commande pas encore connue de la base' }[erreur] || ('réponse inattendue' + (erreur ? ' (' + erreur + ')' : ''));
 }
-function rptEnvoyer() {
+function rptEnvoyer(_serie) {
   if (_rptEnvoi) return _rptEnvoi;
   if (RPT_COLONNE === false || !rptAttente().length) return Promise.resolve();
+  var serie = _serie || { tentes: {}, relances: 0 };
+  var cle = function(x) { return x.cmd + '|' + x.e.id; };
   _rptEnvoi = (async function() {
-    var nouveauxEchecs = [];
-    var echec = function(x, raison) { var k = x.cmd + '|' + x.e.id; if (RPT_ECHECS[k] !== raison) nouveauxEchecs.push(raison); RPT_ECHECS[k] = raison; };
+    var nouveauxEchecs = [], arret = false;
+    var echec = function(x, raison) { var k = cle(x); if (RPT_ECHECS[k] !== raison) nouveauxEchecs.push(raison); RPT_ECHECS[k] = raison; };
+    await null; // _rptEnvoi est posé avant toute requête : un appel pendant l'envoi ne lance jamais un 2e envoi en parallèle
     try {
-      var l = rptAttente();
+      var l = rptAttente().filter(function(x) { return !serie.tentes[cle(x)]; });
       for (var i = 0; i < l.length; i++) {
         var x = l[i], r, txt = '', j = null;
+        serie.tentes[cle(x)] = true;
+        if (x.lie) {
+          if (rptStatutRefuse(x.cmd)) { rptStatutRefuseDiffere(x.cmd); continue; } // statut refusé : jamais envoyée
+          if (rptStatutEnFile(x.cmd)) continue;                                      // statut pas encore accepté : gardée
+        }
         try {
           r = await fetch(SUPABASE_URL + '/rest/v1/rpc/ajouter_report', { method: 'POST',
             headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY, 'Content-Type': 'application/json' },
             body: JSON.stringify({ p_cmd: x.cmd, p_entree: x.e }) });
           try { txt = await r.text(); j = txt ? JSON.parse(txt) : null; } catch (e) { j = null; }
-        } catch (e) { return; } // coupure : tout reste dans la file (hors ligne : pas un échec à signaler)
-        if (r.status === 404) { RPT_COLONNE = false; return; } // migration 050 non appliquée
+        } catch (e) { arret = true; return; } // coupure : tout reste dans la file (hors ligne : pas un échec à signaler)
+        if (r.status === 404) { RPT_COLONNE = false; arret = true; return; } // migration 050 non appliquée
         if (!r.ok || !j || typeof j !== 'object') { echec(x, rptRaisonEchec(null, r.ok ? 0 : r.status) || 'réponse vide'); continue; } // gardée
         var sansCelle = function() { return rptAttente().filter(function(y) { return !(y.cmd === x.cmd && y.e.id === x.e.id); }); };
-        if (j.ok) { RPT_COLONNE = true; delete RPT_ECHECS[x.cmd + '|' + x.e.id]; if (Array.isArray(j.reports)) RPT_TRACES[x.cmd] = rptNettoyer(j.reports); rptAttenteEcrire(sansCelle()); continue; }
+        if (j.ok) { RPT_COLONNE = true; delete RPT_ECHECS[cle(x)]; if (Array.isArray(j.reports)) rptMemoriser(x.cmd, j.reports); rptAttenteEcrire(sansCelle()); continue; }
         if (rptClasserRefus(j.erreur) === 'definitif') {
-          rptAttenteEcrire(sansCelle()); delete RPT_ECHECS[x.cmd + '|' + x.e.id];
+          rptAttenteEcrire(sansCelle()); delete RPT_ECHECS[cle(x)];
           console.warn('[reports] refusé par la base :', x.cmd, j.erreur);
           try { toast('⛔ Report de la commande ' + x.cmd + ' NON enregistré : refusé par la base (' + j.erreur + ').', 'err'); } catch (e) {}
           continue;
         }
         console.warn('[reports] refusé par la base :', x.cmd, j.erreur);
         echec(x, rptRaisonEchec(j.erreur, 0));
-        if (j.erreur === 'session_requise') break; // les suivantes échoueraient pareil : renvoyées après la reconnexion
+        if (j.erreur === 'session_requise') { arret = true; break; } // les suivantes échoueraient pareil : renvoyées après la reconnexion
       }
     } finally {
       _rptEnvoi = null;
       if (nouveauxEchecs.length) { try { toast('⚠️ Report non enregistré dans la base (' + nouveauxEchecs[0] + ') — gardé sur cet appareil, renvoi automatique.', 'err'); } catch (e) {} }
+      // point A : entrées arrivées pendant cet envoi (jamais tentées dans la série) → une relance, bornée
+      if (!arret && serie.relances < RPT_RELANCES_MAX && rptAttente().some(function(y) { return !serie.tentes[cle(y)]; })) {
+        serie.relances++;
+        try { rptEnvoyer(serie); } catch (e) {}
+      }
     }
   })();
   return _rptEnvoi;
@@ -10931,6 +11000,8 @@ function rptEnvoyer() {
 // Lecture des traces (requête légère : seulement les commandes qui en ont), puis envoi de la file.
 // v7.5.219 (avis Codex sur 2710884, point 3) : lecture PAGINÉE (triée par identifiant, limit / offset) jusqu'à une page vide ;
 // la mémoire n'est remplacée qu'après une lecture COMPLÈTE. Panne, réponse invalide ou lecture trop longue : ancienne mémoire gardée.
+// v7.5.219 (avis Codex sur 6132f34, point F) : les mises à jour reçues PENDANT la lecture (temps réel, ajout accepté par la base)
+// sont rejouées sur l'instantané avant le remplacement (traces en ajout seul : l'union garde la version la plus récente).
 var RPT_PAGE = 1000, RPT_PAGES_MAX = 200;
 async function rptLireToutesLesTraces() {
   var m = {}, off = 0;
@@ -10941,7 +11012,7 @@ async function rptLireToutesLesTraces() {
     var rows = await r.json();
     if (!Array.isArray(rows)) return null;
     if (!rows.length) return { traces: m };
-    rows.forEach(function(x) { if (x && x.id) m[x.id] = rptNettoyer(x.reports); });
+    rows.forEach(function(x) { if (x && x.id) m[x.id] = rptFusion(m[x.id], x.reports); });
     off += rows.length;
   }
   return null; // trop de pages : lecture incomplète, rien remplacé
@@ -10950,11 +11021,17 @@ async function rptCharger(force) {
   var maint = Date.now();
   if (!force && maint - _rptChargeA < RPT_CHARGE_MIN_MS) { if (RPT_COLONNE !== false && rptAttente().length) return rptEnvoyer(); return; }
   _rptChargeA = maint;
+  _rptLecture++;
   try {
     var lu = await rptLireToutesLesTraces();
     if (lu && lu.absente) { RPT_COLONNE = false; return; }
-    if (lu && lu.traces) { RPT_TRACES = lu.traces; RPT_COLONNE = true; }
+    if (lu && lu.traces) {
+      var m = lu.traces;
+      Object.keys(_rptMajLecture).forEach(function(id) { m[id] = rptFusion(m[id], _rptMajLecture[id]); });
+      RPT_TRACES = m; RPT_COLONNE = true;
+    }
   } catch (e) { /* coupure : ancienne mémoire gardée, la file est quand même tentée */ }
+  finally { _rptLecture--; if (_rptLecture <= 0) { _rptLecture = 0; _rptMajLecture = {}; } }
   await rptEnvoyer();
   try { if (typeof renderDash === 'function') renderDash(); } catch (e) {}
   // v7.5.219 : badges « Date à fixer » de la liste des commandes remis à jour si la page est ouverte (filtres gardés par renderCmds)
@@ -10964,14 +11041,14 @@ async function rptCharger(force) {
 function rptDepuisLigne(r) {
   if (!r || !r.id || !Object.prototype.hasOwnProperty.call(r, 'reports')) return;
   if (!Array.isArray(r.reports)) return;
-  RPT_TRACES[r.id] = rptNettoyer(r.reports); RPT_COLONNE = true;
+  rptMemoriser(r.id, r.reports); RPT_COLONNE = true;
 }
 // Raccordements : report du livreur (fenêtre « Livraison reportée » / « Client absent »)
 function rptApresReportLivreur(t, s, c, statut, date) {
   if (!t || !s || !s.cmdId) return;
   var type = statut === 'absent' ? 'absent' : 'report';
   var de = rptDateOk(t.date) ? t.date : (c && rptDateOk(c.date) ? c.date : null), vers = rptDateOk(date) ? date : null;
-  rptNoter(s.cmdId, rptCreer(type, de, vers, rptPar(), null, t.id, rptIdLivreur(s.cmdId, t.id, type, de, vers)));
+  rptNoter(s.cmdId, rptCreer(type, de, vers, rptPar(), null, t.id, rptIdLivreur(s.cmdId, t.id, type, de, vers)), { lie: true }); // point B : envoyée après l'acceptation du statut
 }
 // Statut « reporté » posé au bureau (fiche commande), après l'enregistrement accepté
 function rptApresStatutBureau(c, ancien, st) {
@@ -10983,7 +11060,17 @@ function rptApresStatutBureau(c, ancien, st) {
 // Changement de la date de livraison (fiche, ajout à une tournée du Suivi) ; une première date posée n'est pas un changement
 function rptApresChangementDate(cmdId, ancienne, nouvelle) {
   if (typeof role !== 'undefined' && role === 'livreur') return; // changement de date = bureau seulement (avis Codex sur 2710884, point 5 ; la base le refuse aussi)
-  if (!cmdId || !rptDateOk(ancienne) || String(ancienne) === String(nouvelle || '')) return;
+  if (!cmdId || String(ancienne || '') === String(nouvelle || '')) return;
+  if (!rptDateOk(ancienne)) {
+    // v7.5.219 (avis Codex sur 6132f34, point D) : PREMIÈRE date posée sur une commande reportée (report sans date initiale) :
+    // consignée (aucune → nouvelle) ; pour une commande jamais reportée, une première date n'est pas un changement (rien noté)
+    if (!rptDateOk(nouvelle)) return;
+    var c = (typeof commandes !== 'undefined' && Array.isArray(commandes)) ? commandes.find(function(x) { return x && x.id === cmdId; }) : null;
+    var reportee = rptTraces(cmdId).some(rptEstReport) || !!(c && (c.statut === 'reporté' || c.statut === 'absent'));
+    if (!reportee) return;
+    rptNoter(cmdId, rptCreer('date', null, nouvelle, rptPar(), null, null));
+    return;
+  }
   rptNoter(cmdId, rptCreer('date', ancienne, nouvelle, rptPar(), null, null));
 }
 // « Fixer la date » : la modification habituelle de la commande (même chemin : SMS de tournée, tournée de la nouvelle date, trace)
