@@ -57,6 +57,9 @@
 --       Une LIVRAISON perdue (livraison et secours en échec, alerte et journal écrits) rend PARTIEL le jour de la panne, tant
 --       qu'aucune livraison n'est inscrite après la panne À CE JOUR-LÀ (alerte vue ou non) : une livraison réussie un autre jour
 --       ne régularise pas le jour de la panne ; de même un retrait en échec tant qu'aucun retrait n'est inscrit après la panne À CE JOUR-LÀ.
+--       Une livraison confirmée en même temps qu'un retrait DÛ (annulée, litige ouvert) dont l'écriture échoue est journalisée
+--       comme panne de livraison ET de retrait (details.retrait) : chacune est suivie à part, et seul un retrait inscrit après la
+--       panne à ce jour-là règle le retrait (une livraison, de secours ou refaite, ne le règle jamais).
 --       Une relivraison de secours ne masque donc plus une livraison et un retour perdus avant elle. Une panne que seule
 --       l'alerte pourrait signaler (journal et secours en panne) est refusée (b) : jamais de cycle sans trace durable.
 --
@@ -199,6 +202,8 @@ create or replace function interne.l045_gls_suivi() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
 declare v_der record; v_jour date := (now() at time zone 'Europe/Paris')::date;
   v_fermes text[] := array['indemnise','refuse','clos','close','cloture','resolu','termine','ferme']; v_err text; v_signale boolean := false; v_trace text; v_alerte boolean := false;
+  -- (avis Codex sur 506493a) RETRAIT DÛ en même temps qu'une livraison confirmée : litige ouvert ou commande annulée
+  v_du boolean := (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)) or coalesce(new.statut, '') in ('annulé', 'annule');
 begin
   if upper(coalesce(nullif(btrim(new.transporteur), ''), 'RANOU')) <> 'GLS' then return null; end if;
   -- 046 : « livré » posé SANS confirmation du suivi (gls-sync écrit les deux ensemble) : vente non comptée, donc signalée
@@ -225,7 +230,7 @@ begin
       perform interne.l045_gls_livre_inserer(new.id, v_jour);           -- (10e avis, 2) même calcul que la reprise explicite
       select * into v_der from public.gls_benefice_evenements where cmd_id = new.id order by id desc limit 1;
       -- litige DÉJÀ ouvert ou commande DÉJÀ annulée (avis Codex sur a1b11b5) quand la livraison est confirmée : retirée aussitôt
-      if (coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes)) or coalesce(new.statut, '') in ('annulé', 'annule') then
+      if v_du then
         insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, cout_ht, cout_inconnu, colis, gls_ht, taux_pct, colis_ht, benefice, etat)
         values (new.id, 'retour', v_jour, v_der.vente_ttc, v_der.vente_ht, v_der.cout_ht, v_der.cout_inconnu, v_der.colis, v_der.gls_ht, v_der.taux_pct, v_der.colis_ht, v_der.benefice, v_der.etat);
         return null;
@@ -260,7 +265,10 @@ begin
     exception when others then raise warning '046 : alerte du suivi GLS de % impossible (%)', new.id, v_err;
     end;
     begin   -- (avis Codex sur 2469ff8) CHAQUE panne dit si SA propre alerte a été écrite : jamais déduit de la date de l'alerte
-      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err, 'alerte', v_alerte, 'transition',   -- TYPE de la transition en échec
+      -- (avis Codex sur 506493a) livraison confirmée avec un retrait DÛ (annulée, litige ouvert) : la panne est AUSSI une panne de
+      -- retrait (retrait = vrai), suivie comme telle par liv_benefice_jour, même si la livraison (ou son secours) s'inscrit ensuite
+      perform interne.l041_journal('gls_suivi_erreur', new.id, null, null, null, jsonb_build_object('erreur', v_err, 'alerte', v_alerte, 'retrait',
+        v_du and coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre', 'transition',   -- TYPE de la transition en échec
         case when coalesce(new.gls_livraison_etat, '') = 'livre' and coalesce(old.gls_livraison_etat, '') <> 'livre' then 'livre' when coalesce(new.gls_livraison_etat, '') = 'retour' and coalesce(old.gls_livraison_etat, '') <> 'retour' then 'retour'
              when coalesce(new.statut, '') in ('annulé', 'annule') and coalesce(old.statut, '') not in ('annulé', 'annule') then 'annule' when coalesce(new.litige_statut, '') is distinct from coalesce(old.litige_statut, '') then 'litige' else 'autre' end));
       v_signale := true;
@@ -275,8 +283,7 @@ begin
                        else jsonb_build_array(jsonb_build_object('produit', new.produit, 'qte', new.qte)) end), true);
         -- livraison « incomplète » : son jour est PARTIEL ; mais elle ne signale PAS un retrait dû (litige ouvert, annulation) :
         -- dans ce cas seul le journal vaut signal (avis Codex sur 8b15ad3 et 2824a9e)
-        v_signale := v_signale or not ((coalesce(new.litige_statut, '') <> '' and lower(new.litige_statut) <> all (v_fermes))
-                                       or coalesce(new.statut, '') in ('annulé', 'annule'));
+        v_signale := v_signale or not v_du;
       end if;
     exception when others then
       raise warning '045 : suivi GLS de % non enregistré (%)', new.id, v_err;
@@ -345,9 +352,11 @@ begin
       -- pas, et J2 (vente bien comptée) n'est pas rendu incertain pour cette raison
       -- (avis Codex sur ae64256) MÊME règle, une seule expression, pour un RETRAIT perdu (retour, annulation, litige) : seul le jour de
       -- la panne J1 est incertain, tant qu'aucun retrait n'y est inscrit après elle ; un retrait inscrit à J2 ne régularise pas J1
-      or exists (select 1 from public.drop_journal k where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and k.details ->> 'transition' in ('retour', 'annule', 'litige', 'livre')
-                   and to_char(k.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date and not exists (select 1 from public.gls_benefice_evenements t
-                     where t.cmd_id = k.cmd_id and t.cree_at >= k.cree_at and t.jour = p_date::date and t.nature = case when k.details ->> 'transition' = 'livre' then 'livre' else 'retour' end));
+      -- (avis Codex sur 506493a) une panne peut devoir DEUX écritures (livraison ET retrait dû, details.retrait) : chacune est suivie à
+      -- part ; seul un RETRAIT inscrit après la panne à J1 règle le retrait, jamais une livraison (secours ou refaite)
+      or exists (select 1 from public.drop_journal k cross join lateral (values ('livre', k.details ->> 'transition' = 'livre'), ('retour', k.details ->> 'transition' in ('retour', 'annule', 'litige') or k.details ->> 'retrait' = 'true')) d(nat, du)
+                   where k.cmd_id = x.cmd_id and k.action = 'gls_suivi_erreur' and d.du and to_char(k.cree_at at time zone 'Europe/Paris', 'YYYY-MM-DD') = p_date
+                     and not exists (select 1 from public.gls_benefice_evenements t where t.cmd_id = k.cmd_id and t.cree_at >= k.cree_at and t.jour = p_date::date and t.nature = d.nat));
   v_cyc := coalesce(v_cyc, '{}');
   -- (avis Codex sur 82ea965, 2) MÊME périmètre pour les marques et leur comptage : une commande « #TEST… » marquée (comptée, sans
   -- exception de préfixe) est absente des lignes de la 045 → sa ligne est AJOUTÉE, hors bilan (montant « — », jamais compté) ;

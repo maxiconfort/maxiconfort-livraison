@@ -719,6 +719,51 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     const R1b = await rpc('admin', 'public.liv_benefice_jour($1)', [j + '2']);
     test('… ' + id + ' date corrigée (retrait inscrit à J1) : J1 plus incertain', R1b.benefice_partiel === false && R1b.gls_cycles_incertains === 0, [R1b.benefice_partiel, R1b.gls_cycles_incertains]);
   }
+  // (avis Codex sur 506493a) LIVRAISON et RETRAIT DÛ écrits dans la MÊME mise à jour (livré + annulé / litige) : l'échec du retrait
+  // dû est classé et suivi comme panne de RETRAIT (details.retrait) ; seul un retrait inscrit après elle À J1 la règle, jamais une
+  // livraison (de secours ou refaite) ; mêmes règles si c'est la livraison qui échoue, ou les deux, et pour des pannes en double
+  const jourR = async (d) => { const x = await rpc('admin', 'public.liv_benefice_jour($1)', [d]); return [x.benefice_partiel, x.gls_cycles_incertains]; };
+  const memeMaj = async (id, nature, set, j1) => { await cmd(id, [{ produitId: 'pa', qte: 1 }], 120); await panne(id, nature);
+    let e = null; try { await maj(id, set); } catch (x) { e = x.message; } await daterDernier(id, 'gls_suivi_erreur', j1 + ' 12:00 Europe/Paris');
+    await q(P, 'update public.gls_benefice_evenements set jour = $2 where cmd_id = $1', [id, j1]); await voir(id); return e; };
+  const detailsDe = async (id) => (await q(P, "select details from public.drop_journal where cmd_id = $1 and action = 'gls_suivi_erreur' order by id", [id])).map((x) => x.details);
+  // 1. livraison écrite, RETRAIT en échec dans la même mise à jour (tout est annulé ensemble) : secours de livraison créé
+  errT = await memeMaj('#T35', 'retour', "gls_livraison_etat = 'livre', statut = 'annulé'", '2017-01-01'); await finPanne('#T35');
+  const d35 = await detailsDe('#T35');
+  test('livré + annulé, retrait en échec : panne classée livraison ET retrait dû (details.retrait), secours seul inscrit, J1 PARTIEL',
+    errT === null && d35.length === 1 && d35[0].transition === 'livre' && d35[0].retrait === true && (await ev('#T35')).map((x) => x.nature).join(',') === 'livre'
+    && (await jourR('2017-01-01')).join() === 'true,1', { errT, d35, j: await jourR('2017-01-01') });
+  // 2. les DEUX en échec (livraison, retrait, secours) ; livraison refaite ensuite et datée J1, retrait inscrit à J2 : J1 PARTIEL
+  errT = await memeMaj('#T36', null, "gls_livraison_etat = 'livre', statut = 'annulé'", '2017-02-01'); await finPanne('#T36');
+  await maj('#T36', "gls_livraison_etat = 'en_transit'"); await maj('#T36', "gls_livraison_etat = 'livre'");
+  await q(P, "update public.gls_benefice_evenements set jour = case nature when 'livre' then date '2017-02-01' else date '2017-02-02' end where cmd_id = '#T36'");
+  const A36 = await jourR('2017-02-01'), B36 = await jourR('2017-02-02');
+  test('livré + annulé, tout en échec ; livraison inscrite à J1 mais retrait à J2 : J1 PARTIEL (le retrait dû y manque), J2 non partiel pour cette raison',
+    errT === null && (await detailsDe('#T36'))[0].retrait === true && A36.join() === 'true,1' && B36.join() === 'false,0', { errT, A36, B36 });
+  await q(P, "update public.gls_benefice_evenements set jour = '2017-02-01' where cmd_id = '#T36'");
+  test('… retrait inscrit à J1 aussi : J1 plus incertain', (await jourR('2017-02-01')).join() === 'false,0', await jourR('2017-02-01'));
+  // 3. l'INVERSE : la livraison échoue (le retrait n'est jamais écrit), annulation ET litige ensemble ; correction en deux temps
+  errT = await memeMaj('#T37', 'livre', "gls_livraison_etat = 'livre', statut = 'annulé', litige_statut = 'ouvert'", '2017-03-01'); await finPanne('#T37');
+  await maj('#T37', "gls_livraison_etat = 'en_transit'"); await maj('#T37', "gls_livraison_etat = 'livre'");
+  await q(P, "update public.gls_benefice_evenements set jour = case nature when 'livre' then date '2017-03-01' else date '2017-03-02' end where cmd_id = '#T37'");
+  const A37 = await jourR('2017-03-01');
+  await q(P, "update public.gls_benefice_evenements set jour = '2017-03-01' where cmd_id = '#T37'");
+  test('livré + annulé + litige, LIVRAISON en échec : retrait dû classé ; un seul retrait inscrit ; J1 PARTIEL tant que le retrait est à J2, normal une fois à J1',
+    errT === null && (await detailsDe('#T37'))[0].retrait === true && (await ev('#T37')).map((x) => x.nature).join(',') === 'livre,retour'
+    && A37.join() === 'true,1' && (await jourR('2017-03-01')).join() === 'false,0', { errT, A37, e: await ev('#T37') });
+  // 4. pannes en DOUBLE le même jour (deux mises à jour en échec) : chacune doit être réglée par un retrait inscrit après elle
+  errT = await memeMaj('#T38', null, "gls_livraison_etat = 'livre', statut = 'annulé'", '2017-04-01');
+  await maj('#T38', "gls_livraison_etat = 'en_transit'"); await maj('#T38', "gls_livraison_etat = 'livre'"); await finPanne('#T38');
+  await daterDernier('#T38', 'gls_suivi_erreur', '2017-04-01 13:00 Europe/Paris'); await voir('#T38');
+  const A38 = await jourR('2017-04-01');
+  await maj('#T38', "gls_livraison_etat = 'en_transit'"); await maj('#T38', "gls_livraison_etat = 'livre'");
+  await q(P, "update public.gls_benefice_evenements set jour = '2017-04-01' where cmd_id = '#T38'");
+  test('deux pannes (livré + annulé) le même jour : PARTIEL, puis normal une fois livraison ET retrait inscrits à J1 après elles',
+    errT === null && (await detailsDe('#T38')).filter((x) => x.retrait === true).length === 2 && A38.join() === 'true,1' && (await jourR('2017-04-01')).join() === 'false,0',
+    { errT, d: await detailsDe('#T38'), A38, B: await jourR('2017-04-01') });
+  // témoin : livraison seule en échec (aucun retrait dû) → retrait non classé
+  errT = await memeMaj('#T39', null, "gls_livraison_etat = 'livre', statut = 'livré'", '2017-05-01'); await finPanne('#T39');
+  test('témoin : livraison seule en échec (rien d\'annulé) → details.retrait faux', errT === null && (await detailsDe('#T39'))[0].retrait === false, await detailsDe('#T39'));
   // correction par « Reprendre » : livraison inscrite (plus « perdue ») mais aux valeurs du jour de la reprise → règle e : PARTIEL (secours)
   await livraisonPerdue('#T30', '2015-02-01 12:00 Europe/Paris'); await voir('#T30');
   const J30 = await rpc('admin', 'public.liv_benefice_jour($1)', ['2015-02-01']);
