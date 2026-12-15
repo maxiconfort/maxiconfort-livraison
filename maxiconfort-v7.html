@@ -6486,7 +6486,8 @@ function dropAchatsAutoHtmlDe(A) {
     var annule = a.statut !== 'paye';
     return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--brd);font-size:12px' + (annule ? ';opacity:.55' : '') + '"><span style="flex:1">' +
       '<a href="#" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\');return false">' + dropEchap(a.cmd_id) + '</a> — ' + dropEchap(a.libelle || '?') + ' chez ' + dropEchap(a.fournisseur || '?') +
-      ' : <strong>' + dropEur(a.montant_paye_ttc) + ' TTC</strong> (' + dropEur(a.montant_paye_ht) + ' HT)' + (a.depense_id ? '' : ' <span style="color:var(--orange)">sans dépense de tournée</span>') + (annule ? ' — ANNULÉ' : '') + '</span>' +
+      // v7.5.216 (migration 048) : le livreur déduit de sa caisse le montant RÉELLEMENT payé (prix du fournisseur HT) ; TTC = comptabilité
+      ' : payé <strong>' + dropEur(a.montant_paye_ht) + '</strong> <span style="color:var(--t3)">(' + dropEur(a.montant_paye_ttc) + ' TTC (comptabilité))</span>' + (a.depense_id ? '' : ' <span style="color:var(--orange)">sans dépense de tournée</span>') + (annule ? ' — ANNULÉ' : '') + '</span>' +
       (annule ? '' : '<button class="btn btn-sm" onclick="dropAchatAutoCorriger(' + a.id + ')">✏️ Montant</button><button class="btn btn-sm" onclick="dropAchatAutoAnnuler(' + a.id + ')">✖ Annuler</button>') + '</div>';
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Aucun achat automatique ce jour.</div>';
   if (al.length) h += '<div class="card-t" style="margin:10px 0 6px;color:var(--orange)">⚠️ Anomalies à régulariser (' + al.length + ')</div>' + al.map(function(x) {
@@ -6557,7 +6558,8 @@ function encVerdictLivreur(lv, infos) {
            aValider: ts.filter(function(t) { return t.eligible; }).map(function(t) { return t.key; }) };
 }
 // En-tête et blocs par livreur. Pure : b = liv_benefice_jour (ou null), blocs = encVerdictLivreur[], jour = 'AAAA-MM-JJ'.
-function encSimpleHtmlDe(b, blocs, jour) {
+// v7.5.216 : archive = jour d'avant le départ de la caisse (CAISSE_DEPART) : aucun bloc livreur, aucun bouton, mention claire.
+function encSimpleHtmlDe(b, blocs, jour, archive) {
   var eur = function(n) { return dropEur(n); };
   var dire = function(p) { return p.type === 'il_manque' ? 'il manque ' + eur(p.montant) : p.type === 'je_dois' ? 'je lui dois ' + eur(p.montant) : p.type === 'il_doit' ? 'il me doit ' + eur(p.montant) : 'réglé'; };
   var couleur = function(t) { return t === 'il_manque' ? 'var(--red)' : (t === 'je_dois' ? 'var(--orange)' : (t === 'il_doit' ? 'var(--blue)' : 'var(--green)')); };
@@ -6579,7 +6581,9 @@ function encSimpleHtmlDe(b, blocs, jour) {
     if (b.gls_en_route && b.gls_en_route.nombre) h += '<div style="font-size:13px;color:var(--t2);margin-top:6px">🚚 En route GLS : ' + b.gls_en_route.nombre + ' commande(s)' + (b.gls_en_route.colis != null ? ', ' + b.gls_en_route.colis + ' colis' : '') + (b.gls_en_route.colis_inconnus ? ' (+ ' + b.gls_en_route.colis_inconnus + ' à colis inconnus)' : '') + ' — ' + eur(b.gls_en_route.vente_ttc) + ' (hors bénéfice)</div>';
   }
   h += '</div>';
-  if (!(blocs || []).length) h += '<div class="card" style="padding:16px;font-size:14px;color:var(--t3)">Aucune tournée ce jour-là.</div>';
+  if (archive) h += '<div class="card enc-archive" style="padding:16px;font-size:14px;color:var(--t3)">🗄️ Jour d\'avant le ' + (typeof caisseDepartTexte === 'function' ? caisseDepartTexte() : 'départ de la caisse') + ' : caisse archivée (hors caisse, rien à remettre). Détail consultable dans « Voir le détail » → Retour de tournée.</div>';
+  else if (!(blocs || []).length) h += '<div class="card" style="padding:16px;font-size:14px;color:var(--t3)">Aucune tournée ce jour-là.</div>';
+  if (archive) return h + '</div>';
   (blocs || []).forEach(function(x) {
     var phrases = (x.phrases && x.phrases.length) ? x.phrases : [x.verdict];
     var coul = couleur(phrases[0].type);
@@ -6608,7 +6612,9 @@ function encSimpleRendre() {
   if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; if (det) det.open = true; return; }
   if (det && !det._encInit) { det.open = false; det._encInit = true; }   // fermé par défaut (l'administrateur peut l'ouvrir)
   var jour = dropBenef.date || (function() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
-  var ts = (typeof tournees !== 'undefined' ? tournees : []).filter(function(t) { return t && (t.date || t.date_tournee) === jour; });
+  // v7.5.216 : jour d'avant le départ de la caisse = archivé : aucun verdict, aucun montant attendu, aucun bouton
+  var archive = !caisseCompte(jour);
+  var ts = archive ? [] : (typeof tournees !== 'undefined' ? tournees : []).filter(function(t) { return t && (t.date || t.date_tournee) === jour; });
   var infos = (typeof rtInfosTournee === 'function') ? ts.map(rtInfosTournee) : [];
   // (PR 34, c) montants attendus du jour choisi dans une table À PART (finRender réinitialise la sienne) : validerRemiseCaisse lit
   // les deux ; aRembourser = ce qu'il a avancé (remboursement)
@@ -6617,11 +6623,13 @@ function encSimpleRendre() {
   var parLv = {};
   infos.forEach(function(x) { var k = String(x.lv || '?').toUpperCase(); (parLv[k] = parLv[k] || { lv: x.lv, l: [] }).l.push(x); });
   var blocs = Object.keys(parLv).sort().map(function(k) { return encVerdictLivreur(parLv[k].lv, parLv[k].l); });
-  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour);
+  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour, archive);
 }
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {
-  var m = dropMontant(prompt('Montant RÉELLEMENT payé TTC (€) :'), 'le montant payé TTC');
+  // v7.5.216 (migration 048) : montant RÉELLEMENT payé par le livreur = sa dépense de tournée et le coût de l'article ; le TTC
+  // (comptabilité) est recalculé par la base. Sans la 048, la base le prend encore pour un TTC (ancienne règle de la 044).
+  var m = dropMontant(prompt('Montant RÉELLEMENT payé par le livreur (€, ce qu\'il a sorti de sa caisse) :'), 'le montant payé');
   if (!m.ok) { toast(m.erreur, 'err'); return; }
   var motif = String(prompt('Motif de la correction (obligatoire, 5 caractères au moins) :') || '').trim();
   var r = await dropRpc('liv_achat_auto_corriger', { p_achat: id, p_montant_ttc: m.montant, p_motif: motif });
@@ -12476,32 +12484,11 @@ function santeCalculerEncours() {
 
 // Calculer la caisse especes permanente (formule v7.3.9)
 function santeCalculerCaisseEspeces() {
-  // Reuse de la logique de finRender : especesRemisesPermanent - depCaisseEspPermanent
+  // v7.5.216 : MÊME solde que la caisse générale de finRender (bloc CAISSE-DEPART : depuis la date de départ de la caisse)
   if (!Array.isArray(commandes) || !Array.isArray(tournees)) return 0;
   var caissesRem = (typeof caissesRemises !== 'undefined' ? caissesRemises : {}) || {};
   var depAll = (typeof depenses !== 'undefined' ? depenses : []) || [];
-  var especesRemisesPerm = 0;
-  Object.keys(caissesRem).forEach(function(key){
-    if (!key.startsWith('t_')) return;
-    var rem = caissesRem[key];
-    if (!rem || !rem.validee) return;
-    var tIdP = key.replace('t_','');
-    var tP = tournees.find(function(tt){ return tt.id === tIdP; });
-    if (!tP) return;
-    // v7.5.15 : utilise getCmdsLivresParTournee pour eviter le double comptage
-    var cmdsTP = getCmdsLivresParTournee(tP);
-    var espTP = (cmdsTP||[]).reduce(function(s,c){ return s + getMontantEspecesCmd(c); }, 0);
-    var depEspTP = depAll.filter(function(d){
-      var matchTP = rtDepenseDeTournee(d, tP, tournees); // v7.5.135 : attribution unique
-      return (d.livreur||'').toLowerCase() === (tP.livreur||'').toLowerCase()
-             && (d.livreur||'').toUpperCase() !== 'CAISSE'
-             && d.modePaie !== 'CB' && matchTP;
-    }).reduce(function(s,d){ return s+d.montant; }, 0);
-    especesRemisesPerm += Math.max(0, espTP - depEspTP);
-  });
-  var depCaisseEspPerm = depAll.filter(function(d){ return (d.livreur||'').toUpperCase()==='CAISSE' && d.modePaie==='Espèces'; })
-                               .reduce(function(s,d){ return s+d.montant; }, 0);
-  return Math.max(0, especesRemisesPerm - depCaisseEspPerm);
+  return caisseTotaux({ tournees: tournees, depenses: depAll, remises: caissesRem }).solde;
 }
 
 // Rendu principal Sante
@@ -17238,6 +17225,138 @@ function getCmdsLivresParTournee(t) {
   });
 }
 
+// ── CAISSE-DEPART-DEBUT — v7.5.216 (15/12/2026, décision de Borhen) : DATE DE DÉPART DE LA CAISSE.
+// Avant cette date, encaissements, remises, dépenses du livreur et tournées RESTENT en base (jamais supprimés) mais ne comptent plus
+// dans la caisse générale (Collectées, Remises, En attente, Solde caisse réel), le Retour de tournée (« à remettre », arrêts sans
+// résultat), la page Encaissements simple ni la case Caisse de la page Santé : ils restent consultables dans le repli
+// « Avant le 14/12/2026 (archivé) ». Rattachement : une tournée compte selon SA date (jour local, chaîne AAAA-MM-JJ : aucune
+// conversion de fuseau) ; une dépense du livreur suit sa tournée ; une dépense de la caisse (livreur « CAISSE ») compte selon sa
+// propre date ; date absente ou mal formée = jamais comptée. Solde de la caisse au départ : CAISSE_SOLDE_OUVERTURE. Pures.
+var CAISSE_DEPART = '2026-12-14';
+var CAISSE_SOLDE_OUVERTURE = 0;
+function caisseDateIso(d) { var s = (typeof d === 'string') ? d.trim() : ''; return /^\d{4}-\d{2}-\d{2}(?:$|T|\s)/.test(s) ? s.slice(0, 10) : ''; }
+function caisseCompte(d, depart) { var j = caisseDateIso(d); return !!j && j >= (depart || CAISSE_DEPART); }
+function caisseDepartTexte(depart) { var p = String(depart || CAISSE_DEPART).split('-'); return p[2] + '/' + p[1] + '/' + p[0]; }
+function caisseR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }
+// Espèces d'une tournée (arrêts livrés) et dépenses du livreur payées en espèces (toutes celles de la tournée, comme la base à la
+// validation) : net = ce qu'il doit remettre (jamais négatif ici).
+function caisseNetTournee(t, deps, listeTournees) {
+  var esp = (getCmdsLivresParTournee(t) || []).reduce(function(s, c) { return s + getMontantEspecesCmd(c); }, 0);
+  var lv = String((t && t.livreur) || '').toLowerCase();
+  var dep = (deps || []).filter(function(d) {
+    return d && String(d.livreur || '').toLowerCase() === lv && String(d.livreur || '').toUpperCase() !== 'CAISSE' && d.modePaie !== 'CB' && rtDepenseDeTournee(d, t, listeTournees);
+  }).reduce(function(s, d) { return s + (parseFloat(d.montant) || 0); }, 0);
+  return { especes: esp, depenses: dep, net: Math.max(0, esp - dep) };
+}
+// o = { tournees, depenses, remises (caissesRemises), range { du, au } (période affichée, facultative), depart, ouverture }.
+// Collectées / Remises / En attente : tournées de la période ET depuis le départ ; Solde : depuis le départ, quelle que soit la période.
+function caisseTotaux(o) {
+  o = o || {};
+  var depart = o.depart || CAISSE_DEPART, rem = o.remises || {}, deps = o.depenses || [], range = o.range || null, liste = o.tournees || [];
+  var dansPeriode = function(d) { return !range || (d >= range.du && d <= range.au); };
+  var r = { depart: depart, collectees: 0, remises: 0, enAttente: 0, soldeRemises: 0, depCaisseEsp: 0, depCaisseCb: 0, depCaisseEspSolde: 0, solde: 0, archives: [] };
+  liste.forEach(function(t) {
+    if (!t || !t.date) return;
+    if (!caisseCompte(t.date, depart)) { if (dansPeriode(t.date)) r.archives.push(t); return; }
+    var valide = !!(rem['t_' + t.id] && rem['t_' + t.id].validee);
+    var n = caisseNetTournee(t, deps, liste);
+    if (valide) r.soldeRemises += n.net;
+    if (!dansPeriode(t.date)) return;
+    r.collectees += n.especes;
+    if (valide) r.remises += n.net; else r.enAttente += n.net;
+  });
+  deps.forEach(function(d) {
+    if (!d || String(d.livreur || '').toUpperCase() !== 'CAISSE' || !caisseCompte(d.date, depart)) return;
+    var m = parseFloat(d.montant) || 0;
+    if (d.modePaie === 'Espèces') r.depCaisseEspSolde += m;
+    if (dansPeriode(caisseDateIso(d.date))) { if (d.modePaie === 'Espèces') r.depCaisseEsp += m; else if (d.modePaie === 'CB') r.depCaisseCb += m; }
+  });
+  ['collectees', 'remises', 'enAttente', 'soldeRemises', 'depCaisseEsp', 'depCaisseCb', 'depCaisseEspSolde'].forEach(function(k) { r[k] = caisseR2(r[k]); });
+  r.solde = Math.max(0, caisseR2((o.ouverture != null ? o.ouverture : CAISSE_SOLDE_OUVERTURE) + r.soldeRemises - r.depCaisseEspSolde));
+  return r;
+}
+// Retours de tournée (rtInfosTournee) : ceux depuis le départ (traités comme avant) et les archivés (avant le départ).
+function caisseRepartir(infos) {
+  var c = [], a = [];
+  (infos || []).forEach(function(x) { if (x && x.t && caisseCompte(x.t.date)) c.push(x); else if (x) a.push(x); });
+  return { courants: c, archives: a };
+}
+// Repli « Avant le 14/12/2026 (archivé) » : lecture seule, fermé par défaut, aucun bouton.
+function caisseArchiveHtmlDe(archives) {
+  if (!archives || !archives.length) return '';
+  var esc = function(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+  var l = archives.slice().sort(function(a, b) { return String((b.t && b.t.date) || '').localeCompare(String((a.t && a.t.date) || '')); });
+  return '<details class="caisse-archive" style="margin:14px 0 8px;background:var(--bg2);border-radius:12px;padding:10px 12px">' +
+    '<summary style="cursor:pointer;font-size:13px;font-weight:800;color:var(--t2)">🗄️ Avant le ' + caisseDepartTexte() + ' (archivé) — ' + l.length + ' tournée' + (l.length > 1 ? 's' : '') + ', hors caisse</summary>' +
+    '<div style="font-size:11px;color:var(--t3);margin:6px 0">Gardées en base, consultables ; elles ne comptent plus dans la caisse (départ au ' + caisseDepartTexte() + ', solde d\'ouverture ' + paiEur(CAISSE_SOLDE_OUVERTURE) + ').</div>' +
+    l.map(function(x) {
+      return '<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid var(--brd);font-size:12px;color:var(--t2)">' +
+        '<span>📅 ' + esc(x.t.date) + ' · ' + esc(x.t.id) + ' · ' + esc(x.lv || x.t.livreur || '') + ' — ' + (x.dejaRemis ? '✓ validée' : 'jamais validée') + '</span>' +
+        '<span style="white-space:nowrap">espèces ' + paiEur(x.especes) + ' · dépenses ' + paiEur(x.depEspLv) + ' · net ' + paiEur(x.aRemettre) + '</span></div>';
+    }).join('') + '</details>';
+}
+// Bloc « Caisse générale » : toujours affiché (0 € dit clairement). tot = caisseTotaux(…), orphelines = espèces sans tournée depuis le départ.
+function caisseGeneraleHtmlDe(tot, orphelines) {
+  var fr = function(n) { return (caisseR2(n)).toLocaleString('fr-FR') + ' €'; };
+  var collectees = caisseR2((tot.collectees || 0) + (orphelines || 0));
+  var pctRemis = collectees > 0 ? Math.round(tot.remises / collectees * 100) : 0;
+  var att = tot.enAttente || 0;
+  return '<div style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
+    '<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">' +
+      '<div style="width:36px;height:36px;border-radius:50%;background:var(--violet);color:var(--sur-violet);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">🏦</div>' +
+      '<div style="flex:1">' +
+        '<div style="font-size:16px;font-weight:800">Caisse générale <span style="font-size:11px;font-weight:700;color:var(--t3)">depuis le ' + caisseDepartTexte(tot.depart) + '</span></div>' +
+        '<div style="font-size:12px;color:var(--t2)">Remises validées : ' + fr(tot.remises) + ' sur ' + fr(collectees) + ' collectés (' + pctRemis + '%)</div>' +
+      '</div>' +
+    '</div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px">' +
+      '<div style="background:var(--ol);border-radius:10px;padding:10px;text-align:center">' +
+        '<div style="font-size:20px">💰</div>' +
+        '<div style="font-size:18px;font-weight:800;color:var(--od)">' + fr(collectees) + '</div>' +
+        '<div style="font-size:11px;color:var(--od);font-weight:700">Collectées</div>' +
+        '<div style="font-size:10px;color:var(--t3)">terrain</div>' +
+      '</div>' +
+      '<div style="background:var(--gl);border-radius:10px;padding:10px;text-align:center;border:2px solid var(--green)">' +
+        '<div style="font-size:20px">🏦</div>' +
+        '<div style="font-size:18px;font-weight:800;color:var(--gd)">' + fr(tot.remises) + '</div>' +
+        '<div style="font-size:11px;color:var(--gd);font-weight:700">Remises</div>' +
+        '<div style="font-size:10px;color:var(--t3)">caisse OK</div>' +
+      '</div>' +
+      '<div style="background:' + (att > 0 ? '#FFF4E5' : 'var(--bg2)') + ';border-radius:10px;padding:10px;text-align:center' + (att > 0 ? ';border:2px dashed var(--orange)' : '') + '" title="Espèces de tournées non encore validées (le livreur doit remettre l\'enveloppe)">' +
+        '<div style="font-size:20px">📦</div>' +
+        '<div style="font-size:18px;font-weight:800;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + '">' + fr(att) + '</div>' +
+        '<div style="font-size:11px;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + ';font-weight:700">En attente</div>' +
+        '<div style="font-size:10px;color:var(--t3)">tournées non validées</div>' +
+      '</div>' +
+    '</div>' +
+    (orphelines > 0 ? '<div style="background:#FFF4E5;border:1.5px dashed var(--orange);border-radius:10px;padding:10px 14px;margin-bottom:12px;display:flex;align-items:center;gap:10px">' +
+      '<span style="font-size:24px">⚠️</span>' +
+      '<div style="flex:1;font-size:12px">' +
+        '<div style="font-weight:800;color:#A65A00;margin-bottom:2px">Anomalie détectée : ' + fr(orphelines) + ' d\'espèces sans tournée associée</div>' +
+        '<div style="color:var(--t2)">Ces espèces sont marquées "livrées payées" dans les commandes mais ne sont liées à aucune tournée. Probablement des commandes orphelines ou des stops supprimés.</div>' +
+      '</div>' +
+    '</div>' : '') +
+    ((tot.depCaisseEsp > 0 || tot.depCaisseCb > 0) ? '<div style="display:grid;grid-template-columns:' + ((tot.depCaisseEsp > 0 && tot.depCaisseCb > 0) ? '1fr 1fr' : '1fr') + ';gap:8px;margin-bottom:12px">' +
+      (tot.depCaisseEsp > 0 ? '<div style="background:var(--rl);border-radius:10px;padding:8px;text-align:center">' +
+        '<div style="font-size:14px;font-weight:700;color:var(--rd)">💵 − ' + fr(tot.depCaisseEsp) + '</div>' +
+        '<div style="font-size:10px;color:var(--rd)">Dép. espèces caisse</div>' +
+      '</div>' : '') +
+      (tot.depCaisseCb > 0 ? '<div style="background:var(--bl);border-radius:10px;padding:8px;text-align:center">' +
+        '<div style="font-size:14px;font-weight:700;color:var(--bd)">💳 − ' + fr(tot.depCaisseCb) + '</div>' +
+        '<div style="font-size:10px;color:var(--bd)">Dép. CB société</div>' +
+      '</div>' : '') +
+    '</div>' : '') +
+    '<div style="background:var(--green);border-radius:12px;padding:14px;display:flex;justify-content:space-between;align-items:center">' +
+      '<div style="color:#fff">' +
+        '<div style="font-size:14px;font-weight:700">💰 Solde caisse réel</div>' +
+        '<div style="font-size:11px;opacity:0.9">' + (CAISSE_SOLDE_OUVERTURE ? fr(CAISSE_SOLDE_OUVERTURE) + ' à l\'ouverture + ' : '') + fr(tot.soldeRemises) + ' remis − ' + fr(tot.depCaisseEspSolde) + ' dép. (depuis le ' + caisseDepartTexte(tot.depart) + ')</div>' +
+      '</div>' +
+      '<div style="color:#fff;font-size:24px;font-weight:900">' + fr(tot.solde) + '</div>' +
+    '</div>' +
+  '</div>';
+}
+// CAISSE-DEPART-FIN
+
 function finRender() {
   // Guard allégé : continuer même si page finance pas visible
   try { if (typeof dropBeneficeCarte === 'function') dropBeneficeCarte(); } catch(e) {} // v7.5.212 : bénéfice du jour (administrateur)
@@ -17516,67 +17635,16 @@ function finRender() {
     var periodeKey = range.du;
 
     // ── CAISSE GÉNÉRALE - 3 INDICATEURS DISTINCTS (v7.1) ──
-    // 1) ESPÈCES COLLECTÉES (terrain - toutes commandes livrées payées espèces, inclut Mixte)
-    var especesCollectees = livrees.reduce(function(s,c){ return s + getMontantEspecesCmd(c); }, 0);
-
-    // 2) ESPÈCES REMISES EN CAISSE (uniquement tournées avec remise validée)
-    var especesRemises = 0;
-    Object.keys(caissesRemises||{}).forEach(function(key){
-      if (!key.startsWith('t_')) return;
-      var remise = caissesRemises[key];
-      if (!remise || !remise.validee) return;
-      var tId = key.replace('t_','');
-      var t = tournees.find(function(tt){ return tt.id === tId; });
-      if (!t) return;
-      // Vérifier que la tournée est dans la période courante
-      if (t.date < range.du || t.date > range.au) return;
-      // v7.5.15 : utilise le statut du STOP pour eviter le double comptage
-      var cmdsT = getCmdsLivresParTournee(t);
-      // v7.5.69 : getMontantEspecesCmd (inclut la part espèces d'un paiement Mixte) pour
-      // rester cohérent avec especesCollectees (~ligne 9987). AVANT : filtre paie==='Espèces'
-      // en dur -> la part espèces des Mixte était comptée en "collectées" mais pas en
-      // "remises" -> indicateur "espèces en attente" surestimé.
-      var espT = (cmdsT||[]).reduce(function(s,c){ return s+getMontantEspecesCmd(c); }, 0);
-      var depEspT = deps.filter(function(d){
-        var matchTournee = rtDepenseDeTournee(d, t, tournees); // v7.5.135 : attribution unique
-        return (d.livreur||'').toLowerCase() === (t.livreur||'').toLowerCase()
-               && (d.livreur||'').toUpperCase() !== 'CAISSE'
-               && d.modePaie !== 'CB' && matchTournee;
-      }).reduce(function(s,d){ return s+d.montant; }, 0);
-      especesRemises += Math.max(0, espT - depEspT);
-    });
-
-    // 3) ESPÈCES EN ATTENTE (v7.1.3 - calcul cohérent : tournées NON validées uniquement)
-    // Avant : especesCollectees - especesRemises (incluait les espèces orphelines sans tournée)
-    // Maintenant : on agrège les espèces nettes des tournées qui n'ont PAS de remise validée
-    var especesEnAttente = 0;
-    var especesOrphelines = 0; // espèces sans tournée associée (à signaler dans le détail)
-    (tournees||[]).forEach(function(t) {
-      if (!t || !t.date) return;
-      // Vérifier que la tournée est dans la période courante
-      if (t.date < range.du || t.date > range.au) return;
-      var key = 't_' + t.id;
-      var remise = caissesRemises[key];
-      // Ignorer les tournées déjà validées (elles sont dans especesRemises)
-      if (remise && remise.validee) return;
-      // v7.5.15 : utilise le statut du STOP pour eviter le double comptage
-      var cmdsT = getCmdsLivresParTournee(t);
-      // v7.3.3 : inclut les paiements Mixte via getMontantEspecesCmd
-      var espT = (cmdsT||[]).reduce(function(s,c){ return s + getMontantEspecesCmd(c); }, 0);
-      var depEspT = deps.filter(function(d){
-        var matchTournee = rtDepenseDeTournee(d, t, tournees); // v7.5.135 : attribution unique
-        return (d.livreur||'').toLowerCase() === (t.livreur||'').toLowerCase()
-               && (d.livreur||'').toUpperCase() !== 'CAISSE'
-               && d.modePaie !== 'CB' && matchTournee;
-      }).reduce(function(s,d){ return s+d.montant; }, 0);
-      especesEnAttente += Math.max(0, espT - depEspT);
-    });
+    // v7.5.216 : calcul DEPUIS LA DATE DE DÉPART DE LA CAISSE (bloc CAISSE-DEPART : Collectées, Remises, En attente de la période,
+    // tournées datées du départ ou après ; Solde depuis le départ). Avant le départ : repli archivé, rien de supprimé.
+    var caisseTot = caisseTotaux({ tournees: tournees, depenses: depenses, remises: caissesRemises, range: range });
+    var especesOrphelines = 0; // espèces sans tournée associée, livrées depuis le départ (à signaler dans le détail)
     // v7.4.2 : vraies espèces orphelines = commandes Espèces (ou Mixte) livrées
     // payées qui n'ont AUCUN stop dans une tournée (pas un faux positif lié
     // aux dépenses qui faisait apparaitre les dep tournée comme orphelines).
     especesOrphelines = 0;
     livrees.forEach(function(c) {
-      if (!c) return;
+      if (!c || !caisseCompte(c.date)) return; // v7.5.216 : avant le départ de la caisse = archivé
       var montantEsp = getMontantEspecesCmd(c);
       if (montantEsp <= 0) return;
       // Verifier si la commande a un stop dans une tournée
@@ -17592,112 +17660,9 @@ function finRender() {
       if (!trouvee) especesOrphelines += montantEsp;
     });
 
-    // Alias pour compatibilité avec le reste du code
-    var especesTotalMois = especesRemises; // ← ne compte QUE les remises validées
-    var depCaisseEsp = deps.filter(function(d){ return (d.livreur||'').toUpperCase()==='CAISSE' && d.modePaie==='Espèces'; })
-                           .reduce(function(s,d){ return s+d.montant; }, 0);
-    var depCaisseCb  = deps.filter(function(d){ return (d.livreur||'').toUpperCase()==='CAISSE' && d.modePaie==='CB'; })
-                           .reduce(function(s,d){ return s+d.montant; }, 0);
-
-    // ════════════════════════════════════════════════════════════
-    // v7.3.9 : SOLDE CAISSE PERMANENT (ignore le filtre periode)
-    // ════════════════════════════════════════════════════════════
-    // Le contenu PHYSIQUE du tiroir caisse est cumule sur toute l'histoire.
-    // Au passage au mois suivant, le solde ne doit PAS retomber a zero.
-    // Donc on calcule un solde "permanent" non filtre par la periode courante.
-    var especesRemisesPermanent = 0;
-    Object.keys(caissesRemises||{}).forEach(function(key){
-      if (!key.startsWith('t_')) return;
-      var rem = caissesRemises[key];
-      if (!rem || !rem.validee) return;
-      var tIdP = key.replace('t_','');
-      var tP = tournees.find(function(tt){ return tt.id === tIdP; });
-      if (!tP) return;
-      // v7.5.18 : utilise getCmdsLivresParTournee pour eviter double comptage
-      // (alignement avec santeCalculerCaisseEspeces fixe en v7.5.15)
-      var cmdsTP = getCmdsLivresParTournee(tP);
-      var espTP = (cmdsTP||[]).reduce(function(s,c){ return s + getMontantEspecesCmd(c); }, 0);
-      var depEspTP = (depenses||[]).filter(function(d){
-        var matchTP = rtDepenseDeTournee(d, tP, tournees); // v7.5.135 : attribution unique
-        return (d.livreur||'').toLowerCase() === (tP.livreur||'').toLowerCase()
-               && (d.livreur||'').toUpperCase() !== 'CAISSE'
-               && d.modePaie !== 'CB' && matchTP;
-      }).reduce(function(s,d){ return s+d.montant; }, 0);
-      especesRemisesPermanent += Math.max(0, espTP - depEspTP);
-    });
-    var depCaisseEspPermanent = (depenses||[]).filter(function(d){ return (d.livreur||'').toUpperCase()==='CAISSE' && d.modePaie==='Espèces'; })
-                                              .reduce(function(s,d){ return s+d.montant; }, 0);
-
-    // Bloc Caisse générale (v7.1 - 3 cases distinctes)
-    var blocCaisseGen = '';
-    // Afficher le bloc dès qu'il y a des espèces collectées OU des dépenses caisse OU un solde permanent
-    if (especesCollectees > 0 || depCaisseEsp > 0 || depCaisseCb > 0 || especesRemisesPermanent > 0 || depCaisseEspPermanent > 0) {
-      var pctRemis = especesCollectees > 0 ? Math.round(especesRemises / especesCollectees * 100) : 0;
-      // v7.3.9 : solde PERMANENT (tout l'historique), pas filtre par periode
-      var soldeReel = Math.max(0, especesRemisesPermanent - depCaisseEspPermanent);
-
-      blocCaisseGen = '<div style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
-        '<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">' +
-          '<div style="width:36px;height:36px;border-radius:50%;background:var(--violet);color:var(--sur-violet);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">🏦</div>' +
-          '<div style="flex:1">' +
-            '<div style="font-size:16px;font-weight:800">Caisse générale</div>' +
-            '<div style="font-size:12px;color:var(--t2)">Remises validées : ' + especesRemises.toLocaleString('fr-FR') + ' € sur ' + especesCollectees.toLocaleString('fr-FR') + ' € collectés (' + pctRemis + '%)</div>' +
-          '</div>' +
-        '</div>' +
-        // ── 3 CASES DISTINCTES ──
-        '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px">' +
-          // Case 1 : Collectées (terrain)
-          '<div style="background:var(--ol);border-radius:10px;padding:10px;text-align:center">' +
-            '<div style="font-size:20px">💰</div>' +
-            '<div style="font-size:18px;font-weight:800;color:var(--od)">' + especesCollectees.toLocaleString('fr-FR') + ' €</div>' +
-            '<div style="font-size:11px;color:var(--od);font-weight:700">Collectées</div>' +
-            '<div style="font-size:10px;color:var(--t3)">terrain</div>' +
-          '</div>' +
-          // Case 2 : Remises (validées en caisse)
-          '<div style="background:var(--gl);border-radius:10px;padding:10px;text-align:center;border:2px solid var(--green)">' +
-            '<div style="font-size:20px">🏦</div>' +
-            '<div style="font-size:18px;font-weight:800;color:var(--gd)">' + especesRemises.toLocaleString('fr-FR') + ' €</div>' +
-            '<div style="font-size:11px;color:var(--gd);font-weight:700">Remises</div>' +
-            '<div style="font-size:10px;color:var(--t3)">caisse OK</div>' +
-          '</div>' +
-          // Case 3 : En attente (chez livreurs)
-          '<div style="background:' + (especesEnAttente > 0 ? '#FFF4E5' : 'var(--bg2)') + ';border-radius:10px;padding:10px;text-align:center' + (especesEnAttente > 0 ? ';border:2px dashed var(--orange)' : '') + '" title="Espèces de tournées non encore validées (RANOU doit te remettre l\'enveloppe)">' +
-            '<div style="font-size:20px">📦</div>' +
-            '<div style="font-size:18px;font-weight:800;color:' + (especesEnAttente > 0 ? 'var(--orange)' : 'var(--t3)') + '">' + especesEnAttente.toLocaleString('fr-FR') + ' €</div>' +
-            '<div style="font-size:11px;color:' + (especesEnAttente > 0 ? 'var(--orange)' : 'var(--t3)') + ';font-weight:700">En attente</div>' +
-            '<div style="font-size:10px;color:var(--t3)">tournées non validées</div>' +
-          '</div>' +
-        '</div>' +
-        // ── v7.1.3 : ALERTE ESPÈCES ORPHELINES (anomalies à investiguer) ──
-        (especesOrphelines > 0 ? '<div style="background:#FFF4E5;border:1.5px dashed var(--orange);border-radius:10px;padding:10px 14px;margin-bottom:12px;display:flex;align-items:center;gap:10px">' +
-          '<span style="font-size:24px">⚠️</span>' +
-          '<div style="flex:1;font-size:12px">' +
-            '<div style="font-weight:800;color:#A65A00;margin-bottom:2px">Anomalie détectée : ' + especesOrphelines.toLocaleString('fr-FR') + ' € d\'espèces sans tournée associée</div>' +
-            '<div style="color:var(--t2)">Ces espèces sont marquées "livrées payées" dans les commandes mais ne sont liées à aucune tournée. Probablement des commandes orphelines ou des stops supprimés.</div>' +
-          '</div>' +
-        '</div>' : '') +
-        // ── DÉPENSES CAISSE (si existantes) ──
-        ((depCaisseEsp > 0 || depCaisseCb > 0) ? '<div style="display:grid;grid-template-columns:' + ((depCaisseEsp > 0 && depCaisseCb > 0) ? '1fr 1fr' : '1fr') + ';gap:8px;margin-bottom:12px">' +
-          (depCaisseEsp > 0 ? '<div style="background:var(--rl);border-radius:10px;padding:8px;text-align:center">' +
-            '<div style="font-size:14px;font-weight:700;color:var(--rd)">💵 − ' + depCaisseEsp.toLocaleString('fr-FR') + ' €</div>' +
-            '<div style="font-size:10px;color:var(--rd)">Dép. espèces caisse</div>' +
-          '</div>' : '') +
-          (depCaisseCb > 0 ? '<div style="background:var(--bl);border-radius:10px;padding:8px;text-align:center">' +
-            '<div style="font-size:14px;font-weight:700;color:var(--bd)">💳 − ' + depCaisseCb.toLocaleString('fr-FR') + ' €</div>' +
-            '<div style="font-size:10px;color:var(--bd)">Dép. CB société</div>' +
-          '</div>' : '') +
-        '</div>' : '') +
-        // ── SOLDE RÉEL CAISSE (permanent — toutes périodes confondues) ──
-        '<div style="background:var(--green);border-radius:12px;padding:14px;display:flex;justify-content:space-between;align-items:center">' +
-          '<div style="color:#fff">' +
-            '<div style="font-size:14px;font-weight:700">💰 Solde caisse réel</div>' +
-            '<div style="font-size:11px;opacity:0.9">Permanent : ' + especesRemisesPermanent.toLocaleString('fr-FR') + ' € remis − ' + depCaisseEspPermanent.toLocaleString('fr-FR') + ' € dép. (depuis le début)</div>' +
-          '</div>' +
-          '<div style="color:#fff;font-size:24px;font-weight:900">' + soldeReel.toLocaleString('fr-FR') + ' €</div>' +
-        '</div>' +
-      '</div>';
-    }
-
+    // Bloc Caisse générale (v7.1 - 3 cases distinctes) — v7.5.216 : toujours affiché, solde depuis le départ de la caisse
+    // (« 0 € » affiché clairement quand il n'y a rien) ; calcul et présentation dans le bloc CAISSE-DEPART.
+    var blocCaisseGen = caisseGeneraleHtmlDe(caisseTot, especesOrphelines);
     if (!tourneesLv.length && !livreursList.length) {
       caisseEl.innerHTML = blocCaisseGen || '<div style="padding:16px;text-align:center;color:var(--t3)">Aucune donnée sur cette période</div>';
     } else {
@@ -17715,11 +17680,14 @@ function finRender() {
       // v7.5.129 : toute tournée passée ou du jour non validée a son point de caisse (même sans espèces :
       // carte bleue, déjà payés, reportés, absents à vérifier) ; les tournées à venir restent en ligne compacte.
       var _rtAuj = (function(){ var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
-      var aTraiter = retInfos.filter(function(r){ return !r.dejaRemis && (r.aRemettre > 0 || ((r.t.date || '') <= _rtAuj && r.point.arrets > 0)); })
+      // v7.5.216 : tournées d'avant le départ de la caisse → repli archivé (lecture seule) ; « à traiter », « à remettre », alerte
+      // d'arrêts sans résultat et retours validés ne portent que sur les tournées datées du départ ou après
+      var retRep = caisseRepartir(retInfos), retCour = retRep.courants;
+      var aTraiter = retCour.filter(function(r){ return !r.dejaRemis && (r.aRemettre > 0 || ((r.t.date || '') <= _rtAuj && r.point.arrets > 0)); })
                              .sort(function(a,b){ return (b.t.date||'').localeCompare(a.t.date||''); });
-      var traitees = retInfos.filter(function(r){ return r.dejaRemis; })
+      var traitees = retCour.filter(function(r){ return r.dejaRemis; })
                              .sort(function(a,b){ return (b.t.date||'').localeCompare(a.t.date||''); });
-      var rienARem = retInfos.filter(function(r){ return !r.dejaRemis && aTraiter.indexOf(r) < 0; })
+      var rienARem = retCour.filter(function(r){ return !r.dejaRemis && aTraiter.indexOf(r) < 0; })
                              .sort(function(a,b){ return (b.t.date||'').localeCompare(a.t.date||''); });
       var totalARem = aTraiter.reduce(function(s,r){ return s + r.aRemettre; }, 0);
       function dFr(d){ return d ? new Date(d).toLocaleDateString('fr-FR') : '—'; }
@@ -17778,7 +17746,8 @@ function finRender() {
             '<button onclick="annulerRemiseCaisse(\'' + r.caisseKey + '\')" style="padding:4px 10px;border-radius:8px;border:1px solid var(--brd2);background:var(--card);color:var(--t2);font-size:11px;cursor:pointer;font-family:var(--font)">↩ Annuler</button></div>';
         }).join('');
       }
-      if (!html) html = '<div style="padding:16px;text-align:center;color:var(--t3)">Aucune tournée sur cette période</div>';
+      if (!html) html = '<div style="padding:16px;text-align:center;color:var(--t3)">Aucune tournée depuis le ' + caisseDepartTexte() + ' sur cette période</div>';
+      html += caisseArchiveHtmlDe(retRep.archives); // v7.5.216 : avant le départ de la caisse, consultable, sans bouton
       caisseEl.innerHTML = blocCaisseGen + html;
     }
   }

@@ -1,0 +1,116 @@
+// Banc de test RÉEL de la migration 048 (caisse du livreur : un achat automatique est déduit pour le montant RÉELLEMENT PAYÉ, le
+// prix du fournisseur HT ; le TTC ne sert qu'à la comptabilité) sur une base PostgreSQL JETABLE, EN MÉMOIRE (@electric-sql/pglite
+// 0.2.17 : rien n'est écrit sur le disque, aucune connexion à la vraie base).
+// Usage : node outils/test-048-pglite.js   (SAUTER_PGLITE=1 : « SAUTÉ », ne vaut jamais preuve)
+// VALEURS FICTIVES uniquement (dépôt PUBLIC) : aucun client, aucun fournisseur, aucun prix réel.
+// Schéma : relevé de la vraie base repris du banc d'intégration de la 041, puis 004 … 045 telles quelles, puis 048 (deux fois).
+const fs = require('fs'), path = require('path');
+const racine = path.join(__dirname, '..');
+const VERSION_ATTENDUE = '0.2.17';
+let PGlite;
+try { ({ PGlite } = require('@electric-sql/pglite')); } catch (e) {
+  if (process.env.SAUTER_PGLITE === '1') { console.log('BANC 048 SAUTÉ VOLONTAIREMENT (SAUTER_PGLITE=1) : la migration 048 n\'a PAS été testée.'); process.exit(0); }
+  console.error('ÉCHEC DU BANC 048 : dépendance @electric-sql/pglite absente — rien n\'a été testé.');
+  process.exit(2);
+}
+const lireMigration = (n) => fs.readFileSync(path.join(racine, 'supabase', 'migrations', n), 'utf8');
+let ok = 0, ko = 0;
+const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (det !== undefined ? ' — ' + JSON.stringify(det) : '')); } };
+
+const src = fs.readFileSync(path.join(__dirname, 'test-041-integration-pglite.js'), 'utf8');
+const i0 = src.indexOf('// RELEVÉ de la vraie base'), i1 = src.indexOf('(async () => {');
+if (i0 < 0 || i1 < i0) { console.error('ÉCHEC DU BANC 048 : relevé du banc d\'intégration introuvable.'); process.exit(2); }
+const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { RELEVE, SQL_ROLES, SQL_BASE };')();
+
+(async () => {
+  let pkg = { version: '?' };
+  try { let d = path.dirname(require.resolve('@electric-sql/pglite'));
+        while (!fs.existsSync(path.join(d, 'package.json')) && path.dirname(d) !== d) d = path.dirname(d);
+        pkg = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch (e) { /* version inconnue */ }
+  if (pkg.version !== VERSION_ATTENDUE) { console.error('ÉCHEC DU BANC 048 : pglite ' + pkg.version + ' ≠ ' + VERSION_ATTENDUE); process.exit(2); }
+  const db = new PGlite();
+  const SESS = { admin: ['admin', ''], collab: ['collab', ''], livreur: ['livreur', 'livreur-a'], aucune: ['', ''] };
+  async function contexte(qui) {
+    await db.exec('reset role');
+    const s = SESS[qui] || ['', ''];
+    await db.query("select set_config('l41i.session_role', $1, false), set_config('l41i.session_livreur', $2, false)", s);
+    if (qui === 'proprio') await db.exec('set role l41i_postgres'); else await db.exec('set role anon');
+  }
+  async function q(qui, sql, params) { await contexte(qui); try { return (await db.query(sql, params || [])).rows; } finally { await db.exec('reset role'); } }
+  async function echec(qui, sql, params) { await contexte(qui); try { await db.query(sql, params || []); return null; } catch (e) { return String(e && e.message || e); } finally { await db.exec('reset role'); } }
+  const un = async (qui, sql, params) => (await q(qui, sql, params))[0];
+  const rpc = async (qui, appel, params) => (await un(qui, 'select ' + appel + ' as r', params)).r;
+  const P = 'proprio';
+  const AUJ = (await db.query("select to_char(current_date, 'YYYY-MM-DD') as d")).rows[0].d;
+  const nb = async (sql, params) => Number((await un(P, 'select count(*)::int as n from ' + sql, params)).n);
+  const livrer = (qui, id) => echec(qui, "update public.commandes set statut = 'livré' where id = $1", [id]);
+  const cmd = (id, lignes, prix) => q(P, 'insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8)',
+    [id, 'Client fictif', JSON.stringify(lignes), prix, 'Livreur-A', 'RANOU', 'en-route', AUJ]);
+
+  console.log('\n1. SCHÉMA RELEVÉ, MIGRATIONS EN SERVICE, 038b → 045, PUIS 048 (deux fois)');
+  await db.exec(SQL_ROLES);
+  await db.exec('set role l41i_postgres');
+  await db.exec(SQL_BASE);
+  const m019 = lireMigration('019_incident_cles_2026-09-27.sql');
+  const iG = m019.indexOf('create or replace function public._garde_livreur_commandes()');
+  const fG = m019.indexOf('for each row execute function public._garde_livreur_commandes();', iG);
+  await db.exec(m019.slice(iG, fG) + 'for each row execute function public._garde_livreur_commandes();');
+  await db.exec('alter table public.commandes add column if not exists gls_livraison_etat text; alter table public.commandes add column if not exists gls_livraison_detail text; alter table public.commandes add column if not exists litige_statut text;');
+  let arret = false;
+  for (const m of ['004_add_composants_to_produits.sql', '020_depenses_livreur_restreint.sql', '024_stock_correspondance.sql', '025_stock_comptage_fiabilite.sql',
+                   '031_ancienne_offre.sql', '038b_depenses_verrou_caisse_validee.sql', '039_arrivages_prix_revient.sql', '040_deduction_stock_serveur.sql',
+                   '041_dropshipping_provenance.sql', '042_livre_garde_non_concernee.sql', '043_tournees_ordre_ecritures.sql', '044_livreur_automatique.sql',
+                   '045_encaissements_gls.sql', '048_caisse_achat_paye_reel.sql', '048_caisse_achat_paye_reel.sql']) {
+    let err = null; try { await db.exec(lireMigration(m)); } catch (e) { err = e.message; }
+    if (m.startsWith('048') || err) test('migration ' + m + ' appliquée telle quelle', err === null, err);
+    if (err) { arret = true; break; }
+  }
+  await db.exec('reset role');
+  if (arret) { console.log('\nRÉSULTAT : arrêt. ' + ok + ' réussis, ' + ko + ' échec(s)'); process.exit(1); }
+
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pl', 'Lit fictif', 'Lit', 400, 0), ('pk', 'Lit fictif K', 'Lit', 400, 0)");
+  await q('admin', "insert into public.fournisseurs (nom, adresse) values ('Fournisseur fictif', '1 rue Fictive')");
+  const F = (await un(P, 'select id from public.fournisseurs')).id;
+  await q('admin', 'insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) values ($1, $3, 185), ($2, $3, 100)', ['pl', 'pk', F]);
+  await q(P, "update public.parametres set valeur = '1' where cle = 'livreur_auto_actif'");
+
+  console.log('\n2. ACHAT AUTOMATIQUE AU « LIVRÉ » : LA CAISSE DU LIVREUR DÉDUIT LE MONTANT PAYÉ (185), PAS LE TTC (222)');
+  await cmd('#L1', [{ produitId: 'pl', qte: 1 }], 449);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T1', 'Livreur-A', $1, 'en cours', $2::jsonb)", [AUJ, JSON.stringify([{ cmdId: '#L1', client: 'Client fictif' }])]);
+  let e = await livrer('livreur', '#L1');
+  const a1 = await un(P, "select * from public.achats_fournisseur where cmd_id = '#L1'");
+  const d1 = a1 && await un(P, 'select * from public.depenses where id = $1', ['auto-' + a1.id]);
+  test('« livré » accepté, achat PAYÉ en espèces', e === null && a1 && a1.statut === 'paye' && a1.mode === 'especes', { e, a1 });
+  test('achat : coût HT 185 (montant payé), TTC 222 gardé pour la comptabilité', Number(a1.montant_paye_ht) === 185 && Number(a1.montant_paye_ttc) === 222, a1);
+  test('dépense de la tournée = 185 € (montant réellement payé), espèces, [AUTO], TTC cité pour la comptabilité', d1 && Number(d1.montant) === 185 && d1.mode_paie === 'Espèces'
+    && d1.tournee_id === 'T1' && /^\[AUTO\]/.test(d1.comment) && /185(\.00)? € payés/.test(d1.comment) && /222(\.00)? € TTC/.test(d1.comment), d1);
+  test('caisse (038b) : 185 € déduits des espèces de la tournée', Number((await un(P, "select interne.l038b_depenses_especes('T1') as d")).d) === 185);
+  test('bénéfice : coût figé = 185 HT (inchangé par la 048)', Number((await un(P, "select cout_ht from public.pieces_couts where cmd_id = '#L1'")).cout_ht) === 185);
+
+  console.log('\n3. CORRECTION PAR LE BUREAU : on saisit ce que le livreur a RÉELLEMENT payé');
+  let r = await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [a1.id, 180, 'ticket fictif : 180 payés']);
+  const a1b = await un(P, 'select * from public.achats_fournisseur where id = $1', [a1.id]);
+  test('correction à 180 : dépense 180 €, coût HT 180, TTC 216 (comptabilité)', r.ok && Number((await un(P, 'select montant from public.depenses where id = $1', [d1.id])).montant) === 180
+    && Number(a1b.montant_paye_ht) === 180 && Number(a1b.montant_paye_ttc) === 216, { r, a1b });
+  test('réponse : montant payé, HT et TTC', Number(r.montant_paye) === 180 && Number(r.montant_paye_ht) === 180 && Number(r.montant_paye_ttc) === 216, r);
+  test('journal de la correction : avant / après, montant payé', (await nb("public.drop_journal where action = 'auto_achat_corrige' and (details ->> 'apres_paye')::numeric = 180")) === 1);
+  test('correction refusée au livreur, montant invalide refusé', (await rpc('livreur', 'public.liv_achat_auto_corriger($1, $2, $3)', [a1.id, 150, 'essai fictif'])).erreur === 'admin_requis'
+    && (await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [a1.id, 0, 'essai fictif'])).erreur === 'montant_invalide'
+    && (await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [a1.id, null, 'essai fictif'])).erreur === 'montant_invalide');
+
+  console.log('\n4. POINT DE CAISSE VALIDÉ : rien ne change (règle de la 044 gardée)');
+  const c38 = await un(P, "select interne.l038b_depenses_especes('T1') as d, interne.l038b_arrets_caisse((select t.stops::jsonb from public.tournees t where t.id = 'T1')) as a");
+  test('point de caisse de T1 validé', (await echec('admin', "insert into public.caisse_remises (key_remise, livreur, periode, validee, par, controle_depenses, controle_arrets) values ('t_T1', 'Livreur-A', $1, true, 'admin', $2, $3)",
+    [AUJ, c38.d, JSON.stringify(c38.a)])) === null);
+  r = await rpc('admin', 'public.liv_achat_auto_corriger($1, $2, $3)', [a1.id, 170, 'essai fictif après validation']);
+  test('correction refusée « point_caisse_valide », dépense inchangée (180)', r.erreur === 'point_caisse_valide' && Number((await un(P, 'select montant from public.depenses where id = $1', [d1.id])).montant) === 180, r);
+
+  console.log('\n5. LIVREUR SIMPLIFIÉ ÉTEINT : comportement inchangé (aucun achat automatique)');
+  await q(P, "update public.parametres set valeur = '0' where cle = 'livreur_auto_actif'");
+  await cmd('#K1', [{ produitId: 'pk', qte: 1 }], 200);
+  e = await livrer('livreur', '#K1');
+  test('« livré » refusé DECOUPAGE_REQUIS (041), aucun achat ni dépense', /DECOUPAGE_REQUIS/.test(e || '') && (await nb("public.achats_fournisseur where cmd_id = '#K1'")) === 0, e);
+
+  console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})().catch((e) => { console.error('ÉCHEC DU BANC 048 : ' + (e && e.stack || e)); process.exit(1); });

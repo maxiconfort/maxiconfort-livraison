@@ -1,0 +1,155 @@
+// Banc de test « Date de départ de la caisse » (v7.5.216, 15/12/2026, décision de Borhen).
+// Usage : node outils/test-depart-caisse.js
+// Il EXTRAIT le vrai code de maxiconfort-v7.html (bloc CAISSE-DEPART, paiement PAI, calcul des espèces d'une tournée, page Santé,
+// page Encaissements simple, achats automatiques) et l'exécute dans un bac à sable : aucune connexion, aucune donnée réelle.
+// VALEURS FICTIVES uniquement (dépôt PUBLIC).
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+const racine = path.join(__dirname, '..');
+
+function extraireBloc(debut, fin) { const i = html.indexOf(debut), j = html.indexOf(fin, i); if (i < 0 || j < 0) throw new Error('bloc introuvable : ' + debut); return html.slice(i, j); }
+function extraireFonction(signature) {
+  const i = html.indexOf(signature); if (i < 0) throw new Error('fonction introuvable : ' + signature);
+  let k = html.indexOf('{', i), n = 0, dansChaine = null, ech = false;
+  for (let p = k; p < html.length; p++) { const ch = html[p];
+    if (dansChaine) { if (ech) ech = false; else if (ch === '\\') ech = true; else if (ch === dansChaine) dansChaine = null; continue; }
+    if (ch === '/' && html[p + 1] === '/') { p = html.indexOf('\n', p); continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { dansChaine = ch; continue; }
+    if (ch === '{') n++; else if (ch === '}') { n--; if (n === 0) return html.slice(i, p + 1); } }
+  throw new Error('accolade non refermée : ' + signature);
+}
+let ok = 0, ko = 0;
+function test(nom, cond, detail) { if (cond) { ok++; console.log('  OK    ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (detail !== undefined ? ' — ' + JSON.stringify(detail).slice(0, 400) : '')); } }
+function essai(nom, f) { try { f(); } catch (e) { ko++; console.log('  ÉCHEC ' + nom + ' — exception : ' + (e && e.message)); } }
+
+function nouveauBac() {
+  const bac = { console, Math, Date, JSON, parseFloat, parseInt, String, Array, Object, Number, isNaN, RegExp,
+    commandes: [], tournees: [], depenses: [], caissesRemises: {}, role: 'admin', findStopForCmd: () => null, window: {} };
+  vm.createContext(bac);
+  vm.runInContext(extraireBloc('var PAI_MODE_SITE', '// PAI-FIN'), bac);
+  // fonctions d'une ligne (expression régulière avec des guillemets : lue jusqu'à la fin de la ligne)
+  for (const f of ['function dropEchap(s)', 'function rtArrondi(n)', 'function dropEur(n)']) { const i = html.indexOf(f); if (i < 0) throw new Error('fonction introuvable : ' + f); vm.runInContext(html.slice(i, html.indexOf('\n', i)), bac); }
+  for (const f of ['function getMontantEspecesCmd(c)', 'function getCmdsLivresParTournee(t)', 'function rtDepenseDeTournee(d, t, listeTournees)',
+'function encVerdictTournee(x)', 'function encVerdictLivreur(lv, infos)',
+    'function encSimpleHtmlDe(b, blocs, jour, archive)', 'function santeCalculerCaisseEspeces()', 'function dropAchatsAutoHtmlDe(A)']) {
+    vm.runInContext(extraireFonction(f), bac);
+  }
+  vm.runInContext(extraireBloc('// ── CAISSE-DEPART-DEBUT', '// CAISSE-DEPART-FIN'), bac);
+  return bac;
+}
+
+// ---------- données FICTIVES ----------
+const CMD = (id, prix, plus) => Object.assign({ id, client: 'Client ' + id, prix, paie: 'Espèces', stpaie: 'Payé', montantEnc: prix, statut: 'livré', date: '2026-12-10', origine: 'LeBonCoin', refMarketplace: '', livreur: 'RANOU' }, plus || {});
+const T = (id, date, cmds, plus) => Object.assign({ id, date, livreur: 'RANOU', statut: 'terminée', stops: cmds.map((c) => ({ cmdId: c, client: 'Client ' + c, statut: 'livré' })) }, plus || {});
+const DEP = (id, montant, plus) => Object.assign({ id, montant, livreur: 'RANOU', modePaie: 'Espèces', cat: 'Achat fournisseur', date: '2026-12-14', comment: '' }, plus || {});
+function jeu(bac) {
+  bac.commandes = [
+    CMD('#A1', 300, { date: '2026-12-13' }),                   // tournée du 13 : AVANT le départ, jamais validée
+    CMD('#B1', 200, { date: '2026-12-14' }),                   // tournée du 14 non validée
+    CMD('#C1', 400, { date: '2026-12-14' }),                   // tournée du 14 VALIDÉE le 13 (remise datée avant le départ)
+    CMD('#D1', 500, { date: '2026-12-10' }),                   // tournée du 10 validée : ancienne caisse
+    CMD('#E1', 150, { date: '2026-12-15', paie: 'CB' }),       // CB : jamais dans les espèces
+  ];
+  bac.tournees = [
+    T('T-A', '2026-12-13', ['#A1']), T('T-B', '2026-12-14', ['#B1']), T('T-C', '2026-12-14', ['#C1'], { livreur: 'Ranou' }),
+    T('T-D', '2026-12-10', ['#D1']), T('T-E', '2026-12-15', ['#E1']), T('T-X', null, []), T('T-F', '2026-12-20', [], { statut: 'en cours' }),
+  ];
+  bac.depenses = [
+    DEP('d1', 50, { date: '2026-12-13', tourneeId: 'T-A' }),
+    DEP('auto-1', 185, { date: '2026-12-14', tourneeId: 'T-B' }),           // achat dropshipping payé en espèces (montant réel)
+    DEP('d-cb', 40, { date: '2026-12-14', tourneeId: 'T-B', modePaie: 'CB' }), // CB société : jamais déduite
+    DEP('d-sans-date', 10, { date: null, tourneeId: 'T-C' }),                 // dépense sans date rattachée à une tournée du 14 : suit sa tournée
+    DEP('c1', 30, { livreur: 'CAISSE', date: '2026-12-15' }),                 // dépense de la caisse après le départ
+    DEP('c2', 100, { livreur: 'CAISSE', date: '2026-12-01' }),                // dépense de la caisse avant le départ : ignorée
+    DEP('c3', 7, { livreur: 'CAISSE', date: '' }),                            // sans date : jamais comptée
+    DEP('c4', 9, { livreur: 'CAISSE', date: '15/12/2026' }),                  // mal formée : jamais comptée
+    DEP('c5', 20, { livreur: 'CAISSE', date: '2026-12-16', modePaie: 'CB' }),  // CB de la caisse : pas dans le solde espèces
+  ];
+  bac.caissesRemises = { 't_T-C': { validee: true, date: '2026-12-13T20:00:00Z' }, 't_T-D': { validee: true, date: '2026-12-10T20:00:00Z' } };
+}
+
+console.log('\n1. RÉGLAGE UNIQUE');
+essai('réglage', () => {
+  const b = nouveauBac();
+  test('date de départ = 2026-12-14, solde d\'ouverture = 0', b.CAISSE_DEPART === '2026-12-14' && b.CAISSE_SOLDE_OUVERTURE === 0);
+  test('la date de départ n\'est écrite qu\'UNE fois dans l\'appli (constante nommée)', html.split("'2026-12-14'").length - 1 === 1, html.split("'2026-12-14'").length - 1);
+  test('texte du départ : 14/12/2026', b.caisseDepartTexte() === '14/12/2026');
+});
+
+console.log('\n2. QUELLE DATE COMPTE (jour local, chaîne AAAA-MM-JJ)');
+essai('dates', () => {
+  const b = nouveauBac();
+  test('le 14 inclus compte, le 13 non', b.caisseCompte('2026-12-14') && !b.caisseCompte('2026-12-13'));
+  test('date avec heure : le jour écrit compte (pas de conversion de fuseau)', b.caisseCompte('2026-12-14T00:30:00') && !b.caisseCompte('2026-12-13T23:59:59'));
+  test('date absente, vide ou mal formée : jamais comptée', [null, undefined, '', '15/12/2026', 'n/a', 20261214, {}].every((d) => !b.caisseCompte(d)));
+});
+
+console.log('\n3. CAISSE GÉNÉRALE DEPUIS LE 14/12/2026 (période : décembre)');
+essai('totaux', () => {
+  const b = nouveauBac(); jeu(b);
+  const r = b.caisseTotaux({ tournees: b.tournees, depenses: b.depenses, remises: b.caissesRemises, range: { du: '2026-12-01', au: '2026-12-31' } });
+  test('Collectées = espèces des tournées depuis le 14 (200 + 400 ; CB et tournées d\'avant exclues)', r.collectees === 600, r);
+  test('Remises = tournée du 14 validée (400 − 10 de dépense sans date rattachée) ; la tournée du 10 validée n\'y est plus', r.remises === 390, r);
+  test('En attente = tournée du 14 non validée : 200 − 185 (achat payé, montant réel) ; la tournée du 13 jamais validée n\'y est plus', r.enAttente === 15, r);
+  test('Solde caisse réel = 0 (ouverture) + 390 remis − 30 dépense caisse du 15', r.solde === 360, r);
+  test('dépenses de la caisse de la période depuis le départ : espèces 30, CB 20 (avant le départ, sans date, mal formée : ignorées)', r.depCaisseEsp === 30 && r.depCaisseCb === 20, r);
+  test('archivé : les tournées d\'avant le 14 de la période (T-A, T-D), jamais supprimées', r.archives.map((t) => t.id).sort().join(',') === 'T-A,T-D', r.archives.map((t) => t.id));
+  test('rien n\'est modifié dans les données (tournées, dépenses, remises)', b.tournees.length === 7 && b.depenses.length === 9 && Object.keys(b.caissesRemises).length === 2);
+  const r2 = b.caisseTotaux({ tournees: b.tournees, depenses: b.depenses, remises: b.caissesRemises, range: { du: '2026-11-01', au: '2026-11-30' } });
+  test('le solde ne dépend pas de la période affichée (novembre : solde 360, collectées 0)', r2.solde === 360 && r2.collectees === 0 && r2.enAttente === 0, r2);
+});
+
+console.log('\n4. RIEN DEPUIS LE DÉPART : 0 € AFFICHÉ CLAIREMENT');
+essai('zéro', () => {
+  const b = nouveauBac(); jeu(b);
+  const avant = { tournees: b.tournees.filter((t) => t.date && t.date < '2026-12-14'), depenses: b.depenses.filter((d) => d.date && d.date < '2026-12-14'), remises: b.caissesRemises };
+  const r = b.caisseTotaux(Object.assign({ range: { du: '2026-12-01', au: '2026-12-31' } }, avant));
+  test('aucune donnée depuis le 14 : tout à 0', r.collectees === 0 && r.remises === 0 && r.enAttente === 0 && r.solde === 0, r);
+  const h = b.caisseGeneraleHtmlDe(r, 0);
+  test('bloc « Caisse générale » affiché même à 0 : « 0 € » et « depuis le 14/12/2026 »', /Solde caisse réel/.test(h) && /depuis le 14\/12\/2026/.test(h) && />0 €</.test(h), h.slice(0, 300));
+  test('le libellé « depuis le début » a disparu de l\'appli', html.indexOf('(depuis le début)') < 0);
+  const hv = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: b.tournees, depenses: b.depenses, remises: b.caissesRemises, range: { du: '2026-12-01', au: '2026-12-31' } }), 0);
+  test('avec des espèces : le solde est montré (360 €)', /360 €/.test(hv));
+});
+
+console.log('\n5. RETOUR DE TOURNÉE : AVANT LE 14 = ARCHIVÉ (consultable, sans bouton)');
+essai('archive', () => {
+  const b = nouveauBac(); jeu(b);
+  const infos = b.tournees.filter((t) => t.date).map((t) => ({ t, lv: t.livreur, cmdsLv: [], especes: 100, depEspLv: 0, aRemettre: 100, dejaRemis: !!b.caissesRemises['t_' + t.id], caisseKey: 't_' + t.id, point: { aValider: 2 } }));
+  const s = b.caisseRepartir(infos);
+  test('tournées d\'avant le 14 rangées à part ; celles du 14 et après restent à traiter', s.archives.map((x) => x.t.id).sort().join(',') === 'T-A,T-D' && s.courants.map((x) => x.t.id).sort().join(',') === 'T-B,T-C,T-E,T-F');
+  const h = b.caisseArchiveHtmlDe(s.archives);
+  test('repli « Avant le 14/12/2026 (archivé) » fermé par défaut, sans bouton de validation ni alerte d\'arrêts', /<details/.test(h) && !/<details[^>]*open/.test(h) && /Avant le 14\/12\/2026 \(archivé\)/.test(h)
+    && !/validerRemiseCaisse|annulerRemiseCaisse/.test(h) && !/sans résultat/.test(h), h);
+  test('le repli dit « jamais validée » / « validée » et cite chaque tournée', /T-A/.test(h) && /T-D/.test(h) && /jamais validée/.test(h) && /validée/.test(h));
+  test('pas de repli s\'il n\'y a rien avant le départ', b.caisseArchiveHtmlDe([]) === '');
+  const src = extraireBloc('function finRender()', '} // fin finRender');
+  test('finRender : « à traiter », « à remettre » et validés ne lisent que les tournées depuis le départ', /caisseRepartir\(retInfos\)/.test(src) && /caisseArchiveHtmlDe\(/.test(src) && /caisseTotaux\(/.test(src));
+});
+
+console.log('\n6. PAGE SANTÉ ET PAGE ENCAISSEMENTS SIMPLE : MÊME RÈGLE');
+essai('autres écrans', () => {
+  const b = nouveauBac(); jeu(b);
+  test('page Santé : caisse espèces = solde depuis le départ (360 ; « depuis le début » donnait 744)', b.santeCalculerCaisseEspeces() === 360, b.santeCalculerCaisseEspeces());
+  const h = b.encSimpleHtmlDe({ ok: true, benefice: 10, livraisons: 1 }, [], '2026-12-13', true);
+  test('Encaissements simple, jour d\'avant le 14 : « caisse archivée », aucun « il me doit », aucun bouton', /archivée/.test(h) && !/validerRemiseCaisse/.test(h) && !/il me doit/.test(h), h.slice(-400));
+  const h2 = b.encSimpleHtmlDe({ ok: true }, [], '2026-12-14');
+  test('Encaissements simple, jour du départ : affichage habituel', /Aucune tournée ce jour-là/.test(h2) && !/archivée/.test(h2));
+  const src = extraireFonction('function encSimpleRendre()');
+  test('encSimpleRendre : jour d\'avant le départ = archivé (caisseCompte), rien d\'attendu à valider', /caisseCompte\(jour\)/.test(src));
+});
+
+console.log('\n7. ACHATS DROPSHIPPING : LE LIVREUR DÉDUIT LE MONTANT RÉELLEMENT PAYÉ');
+essai('achats', () => {
+  const b = nouveauBac();
+  const hA = b.dropAchatsAutoHtmlDe({ ok: true, achats: [{ id: 7, cmd_id: '#A2', libelle: 'Lit fictif', fournisseur: 'Fournisseur fictif', prix_prevu_ht: 185, montant_paye_ht: 185, montant_paye_ttc: 222, statut: 'paye', depense_id: 'auto-7' }], alertes: [] });
+  test('fin de journée : « payé 185 € » en premier, TTC présenté pour la comptabilité seulement', /payé <strong>185 €<\/strong>/.test(hA) && /222 € TTC \(comptabilité\)/.test(hA), hA);
+  const src = extraireFonction('async function dropAchatAutoCorriger(id)');
+  test('correction : on saisit le montant RÉELLEMENT PAYÉ par le livreur (plus « TTC »)', /RÉELLEMENT payé par le livreur/.test(src) && !/payé TTC/.test(src), src.slice(0, 200));
+  const m = path.join(racine, 'supabase', 'migrations', '048_caisse_achat_paye_reel.sql');
+  const sql = fs.existsSync(m) ? fs.readFileSync(m, 'utf8') : '';
+  test('migration 048 écrite : dépense automatique = prix payé (HT), TTC pour la comptabilité', /create or replace function interne\.l044_payer/.test(sql) && /create or replace function public\.liv_achat_auto_corriger/.test(sql), m);
+});
+
+console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+process.exit(ko ? 1 : 0);
