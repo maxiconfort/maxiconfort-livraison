@@ -189,7 +189,8 @@ essai('espèces sans tournée', () => {
     CMD('#O8', 15, { date: '2026-12-16', encaisseAt: '2026-12-13T10:00:00', dateCmd: '2026-12-11' }), // encaissée le 13 : avant le départ
     null,
   ];
-  const o = b.caisseEspecesOrphelines(cmds, [T('T-L', '2026-12-14', ['#L1'])]);
+  b.commandes = cmds.filter(Boolean);
+  const o = b.caisseEspecesOrphelines(cmds, [T('T-L', '2026-12-14', ['#L1'])], { aujourdhui: '2026-12-31' });
   test('créée le 12, livrée le 14 : comptée (120) — elle disparaissait avec la date de la commande', o.montant === 120, o);
   test('date impossible (créée le 14, livrée le 13) et sans date : PAS comptées, signalées « à vérifier » (70 + 40, 2 commandes)', o.aVerifier === 110 && o.nbAVerifier === 2, o);
   const h = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), o);
@@ -197,6 +198,40 @@ essai('espèces sans tournée', () => {
   test('ancien appel avec un nombre : toujours accepté', /50 €/.test(b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 50)));
   const src = extraireBloc('function finRender()', '} // fin finRender');
   test('finRender : espèces sans tournée par caisseEspecesOrphelines (plus de filtre sur la date de la commande)', /caisseEspecesOrphelines\(/.test(src) && !/caisseCompte\(c\.date\)/.test(src));
+});
+
+console.log('\n11. AVIS SUR 9992d57 (A, B) : PÉRIODE APPLIQUÉE À LA DATE EFFECTIVE, DATES INDÉTERMINÉES TOUJOURS SIGNALÉES');
+essai('période et signalement', () => {
+  const b = nouveauBac();
+  const O1 = CMD('#O1', 120, { date: '2026-12-12', dateCmd: '2026-12-12', encaisseAt: '2026-12-14T15:00:00' });
+  const B9 = CMD('#B9', 80, { dateCmd: '2026-12-10', date: '' });                   // créée AVANT le départ, aucune date de livraison
+  const F1 = CMD('#F1', 45, { dateCmd: '2026-12-14', date: '2026-12-30' });         // « livrée » dans le futur : impossible
+  const R1 = CMD('#R1', 90, { date: '2026-12-12', encaisseAt: '2026-12-15T09:00:00' }); // reportée dans T-R1 puis livrée hors tournée
+  const L1 = CMD('#L1', 100, { date: '2026-12-12' });                                // livrée dans T-L
+  const N1 = CMD('#N1', 55, { date: '2026-12-15', statut: 'en-route' });            // pas livrée
+  const ts = [T('T-L', '2026-12-14', ['#L1']), T('T-R1', '2026-12-12', [], { stops: [{ cmdId: '#R1', statut: 'reporté' }, { cmdId: '#L1', statut: 'reporté' }] })];
+  const cmds = [O1, B9, F1, R1, L1, N1, O1];                                         // O1 en double
+  b.commandes = [O1, B9, F1, R1, L1, N1];
+  const opt = (range) => ({ aujourdhui: '2026-12-15', range });
+  const j14 = b.caisseEspecesOrphelines(cmds, ts, opt({ du: '2026-12-14', au: '2026-12-14' }));
+  const j12 = b.caisseEspecesOrphelines(cmds, ts, opt({ du: '2026-12-12', au: '2026-12-12' }));
+  test('période du 14 : la commande datée du 12 mais encaissée le 14 est comptée (120), une seule fois malgré le doublon', j14.montant === 120, j14);
+  test('période du 12 : elle n\'y est plus (0)', j12.montant === 0, j12);
+  const mois = b.caisseEspecesOrphelines(cmds, ts, opt({ du: '2026-12-01', au: '2026-12-31' }));
+  test('reportée dans une tournée puis livrée HORS tournée (encaissée le 15) : comptée (120 + 90), elle n\'était plus nulle part', mois.montant === 210, mois);
+  test('« à vérifier » quelle que soit la période : créée avant le départ sans date de livraison (80) + date future (45)', j12.aVerifier === 125 && j12.nbAVerifier === 2 && j14.aVerifier === 125 && mois.aVerifier === 125, { j12, j14, mois });
+  const tout = b.caisseEspecesOrphelines(cmds, ts, { aujourdhui: '2026-12-15' });
+  test('sans période : tout depuis le départ (210)', tout.montant === 210, tout);
+  const rD = b.caisseTotaux({ tournees: [], depenses: [DEP('c9', 30, { livreur: 'CAISSE', date: '2026-12-15' }), DEP('c9', 30, { livreur: 'CAISSE', date: '2026-12-15' }), DEP('c10', 5, { livreur: 'CAISSE', date: '2026-12-15' })], remises: {} });
+  test('dépense de caisse en double sur l\'appareil (même identifiant) : comptée une fois (solde −35, pas −65)', rD.solde === -35, rD);
+  const tRep = [T('T-V', '2026-12-12', [], { stops: [{ cmdId: '#V1', statut: 'reporté' }] })];
+  b.commandes = [CMD('#V1', 60, { date: '2026-12-12' }), CMD('#V2', 70, { date: '2026-12-12' })];
+  test('tournée dont aucun arrêt n\'est livré (tous reportés) : ne « prend » plus les commandes livrées du même jour (règle de secours réservée aux tournées sans arrêt détaillé)',
+    b.getCmdsLivresParTournee(tRep[0]).length === 0 && b.getCmdsLivresParTournee(T('T-W', '2026-12-12', [], { stops: [] })).length === 2, b.getCmdsLivresParTournee(tRep[0]).map((c) => c.id));
+  test('ancien appel (liste, tournées, date de départ) : accepté',b.caisseEspecesOrphelines(cmds, ts, '2026-12-15').montant === 90);
+  const src = extraireBloc('function finRender()', '} // fin finRender');
+  test('finRender : part des commandes livrées NON préfiltrées par la période (commandes), période appliquée à la date effective',
+    /livreesToutes = \(commandes \|\| \[\]\)\.filter/.test(src) && /caisseEspecesOrphelines\(livreesToutes, tournees, \{ range: range \}\)/.test(src), src.slice(src.indexOf('caisseEspecesOrphelines') - 300, src.indexOf('caisseEspecesOrphelines') + 120));
 });
 
 console.log('\n10. AVIS CODEX SUR 3eef305 (point 4) : SOLDE NÉGATIF AFFICHÉ, JAMAIS 0 €');
@@ -247,6 +282,16 @@ essai('régularisation', () => {
   const h9 = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ montant_paye_ht: 154.17, montant_paye_ttc: 185, depense_montant: 185, paye_ambigu: true })], alertes: [] });
   test('cas #2309 (corrigé par un ancien appareil) : AUCUN montant calculé proposé (ni 154,17 dans le bouton), saisie d\'après le ticket',
     /dropAchatAutoRegulariser\(7,null\)/.test(h9) && !/dropAchatAutoRegulariser\(7,154/.test(h9) && /ticket/.test(h9) && /inconnu/.test(h9), h9);
+  // avis sur 9992d57 (C) : « payé » = DÉPENSE ENREGISTRÉE (185), jamais le HT recalculé (154,17) ; ambiguïté signalée à part
+  test('cas #2309 : « payé 185 € » (dépense enregistrée), jamais « payé 154,17 € » ; ambiguïté signalée', /payé <strong>185 €<\/strong>/.test(h9) && !/payé <strong>154/.test(h9) && /inconnu/.test(h9), h9);
+  const hT = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH()], alertes: [] });
+  test('ancienne dépense au TTC : « payé » = dépense enregistrée (222 €), écart avec le coût HT (185 €) signalé', /payé <strong>222 €<\/strong>/.test(hT) && /≠ coût HT 185 €/.test(hT), hT);
+  const hA2 = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ depense_montant: null, depense_absente: true, a_regulariser: false })], alertes: [] });
+  test('dépense référencée mais introuvable (048) : « payé ? », « dépense de caisse introuvable », AUCUN bouton de régularisation', /payé <strong>\?<\/strong>/.test(hA2) && /introuvable/.test(hA2) && !/dropAchatAutoRegulariser/.test(hA2), hA2);
+  const hS = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ depense_id: null, depense_montant: null, a_regulariser: false })], alertes: [] });
+  test('achat sans dépense : « payé ? » et « sans dépense de tournée »', /payé <strong>\?<\/strong>/.test(hS) && /sans dépense de tournée/.test(hS), hS);
+  const hN = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ depense_montant: 185, a_regulariser: false, paye_ambigu: true })], alertes: [] });
+  test('ambigu mais dépense conforme : « payé 185 € » + mention séparée « montant réellement payé inconnu », pas de bouton', /payé <strong>185 €/.test(hN) && /inconnu/.test(hN) && !/dropAchatAutoRegulariser/.test(hN), hN);
   const hu = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ paye_ambigu: undefined })], alertes: [] });
   test('indicateur d\'ambiguïté absent ou mal formé : traité comme ambigu (rien de proposé)', /dropAchatAutoRegulariser\(7,null\)/.test(hu), hu);
   const hm = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ montant_paye_ht: 'abc' })], alertes: [] });

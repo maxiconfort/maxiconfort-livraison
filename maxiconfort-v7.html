@@ -6519,14 +6519,22 @@ function dropAchatsAutoHtmlDe(A) {
     var annule = a.statut !== 'paye';
     return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--brd);font-size:12px' + (annule ? ';opacity:.55' : '') + '"><span style="flex:1">' +
       '<a href="#" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\');return false">' + dropEchap(a.cmd_id) + '</a> — ' + dropEchap(a.libelle || '?') + ' chez ' + dropEchap(a.fournisseur || '?') +
-      // v7.5.217 (migration 048) : le livreur déduit de sa caisse le montant RÉELLEMENT payé (prix du fournisseur HT) ; TTC = comptabilité
-      ' : payé <strong>' + dropEur(a.montant_paye_ht) + '</strong> <span style="color:var(--t3)">(' + dropEur(a.montant_paye_ttc) + ' TTC (comptabilité))</span>' + (a.depense_id ? '' : ' <span style="color:var(--orange)">sans dépense de tournée</span>') + (annule ? ' — ANNULÉ' : '') +
-      // v7.5.217 (avis Codex sur 832325d, point 1 ; champs de la 048) : dépense de caisse enregistrée au TTC (règle de la 044) ≠ payé
-      (!annule && a.a_regulariser === true ? '<br><span style="color:var(--orange);font-weight:700">⚠️ Dépense de caisse ' + dropEur(a.depense_montant) + ' ≠ payé ' + dropEur(a.montant_paye_ht) + ' (ancienne règle : TTC) — ' +
-        (a.caisse_validee ? 'point de caisse validé : régularisation impossible ici' : 'à régulariser avant la validation du point de caisse') +
-        // (avis Codex sur 3eef305, point 2) corrigé par un ancien appareil (ou indicateur absent) : montant payé INCONNU, rien de proposé
-        (a.paye_ambigu !== false ? ' — montant réellement payé inconnu (corrigé par un ancien appareil) : à saisir d\'après le ticket' : '') + '</span>' : '') + '</span>' +
-      (annule ? '' : (a.a_regulariser === true && !a.caisse_validee && /^\d+$/.test(String(a.id)) ? (function() {
+      // v7.5.217 (migration 048 ; avis sur 9992d57, C) : « payé » = la DÉPENSE DE CAISSE ENREGISTRÉE (ce qui est déduit de la caisse),
+      // jamais le HT recalculé (un ancien appareil a pu faire 185 → 154,17) ; base sans les champs de la 048 : HT payé, comme avant
+      (function() {
+        var aChamp = a.depense_montant !== undefined, dm = parseFloat(a.depense_montant);
+        var paye = aChamp ? (a.depense_montant !== null && a.depense_montant !== '' && isFinite(dm) ? dropEur(dm) : '?') : dropEur(a.montant_paye_ht);
+        return ' : payé <strong>' + paye + '</strong> <span style="color:var(--t3)">(' + dropEur(a.montant_paye_ttc) + ' TTC (comptabilité))</span>' +
+          (!a.depense_id ? ' <span style="color:var(--orange)">sans dépense de tournée</span>'
+            : (a.depense_absente === true || (aChamp && paye === '?') ? ' <span style="color:var(--orange);font-weight:700">⚠️ dépense de caisse introuvable (' + dropEchap(a.depense_id) + ') : à vérifier au bureau</span>' : ''));
+      })() + (annule ? ' — ANNULÉ' : '') +
+      // v7.5.217 (avis Codex sur 832325d, point 1 ; champs de la 048) : dépense de caisse enregistrée au TTC (règle de la 044) ≠ coût HT
+      (!annule && a.a_regulariser === true ? '<br><span style="color:var(--orange);font-weight:700">⚠️ Dépense de caisse ' + dropEur(a.depense_montant) + ' ≠ coût HT ' + dropEur(a.montant_paye_ht) + ' (ancienne règle : TTC) — ' +
+        (a.caisse_validee ? 'point de caisse validé : régularisation impossible ici' : 'à régulariser avant la validation du point de caisse') + '</span>' : '') +
+      // (avis Codex sur 3eef305, point 2 ; avis sur 9992d57, C) ambiguïté signalée À PART : corrigé par un ancien appareil (ou
+      // indicateur absent alors qu'il faut régulariser) : montant réellement payé INCONNU, rien de proposé
+      (!annule && (a.paye_ambigu === true || (a.a_regulariser === true && a.paye_ambigu !== false)) ? '<br><span style="color:var(--orange)">ℹ️ Montant réellement payé inconnu (corrigé par un ancien appareil) : à vérifier d\'après le ticket</span>' : '') + '</span>' +
+      (annule ? '' : (a.a_regulariser === true && !a.caisse_validee && a.depense_absente !== true && /^\d+$/.test(String(a.id)) ? (function() {
           var prop = (a.paye_ambigu === false && dropMontant(a.montant_paye_ht).ok) ? dropMontant(a.montant_paye_ht).montant : null;
           return '<button class="btn btn-sm" onclick="dropAchatAutoRegulariser(' + a.id + ',' + prop + ')">⚖️ Régulariser' + (prop != null ? ' (' + dropEur(prop) + ' proposé)' : ' : saisir le montant payé') + '</button>';
         })() : '') +
@@ -6968,6 +6976,7 @@ var DROP_ERREURS = {
   // v7.5.212 (achats automatiques, migration 044)
   pas_automatique: 'Achat saisi à la main : il se corrige par la fiche de la commande', achat_annule: 'Achat déjà annulé', achat_introuvable: 'Achat introuvable',
   // v7.5.217 (avis Codex sur 3eef305, point 3) : marqueur « :paye_reel » refusé = base sans la migration 049
+  depense_introuvable: 'Dépense de caisse introuvable pour cet achat : rien n\'a été corrigé, anomalie signalée (à vérifier au bureau)',
   mode_invalide: 'Paiement NON enregistré : base pas à jour (migration 049) ou mode de paiement invalide — gardez le ticket et prévenez le bureau'
 };
 function dropMessageErreur(corps) { var e = corps && corps.erreur; return DROP_ERREURS[e] || ('Refus de la base' + (e ? ' (' + e + ')' : '')); }
@@ -17299,6 +17308,10 @@ function getCmdsLivresParTournee(t) {
     });
   }
   // 3) Fallback final : par date+livreur (cas tournees tres anciennes sans stops detailles)
+  // v7.5.217 (revue d'angles morts, avis sur 9992d57) : SEULEMENT pour une tournée sans arrêt détaillé. Une tournée dont les arrêts
+  // existent mais dont aucun n'est livré (tous reportés / échoués) ne « prend » plus les commandes livrées du même jour et du même
+  // livreur : une commande reportée puis livrée ailleurs était comptée dans cette tournée (parfois archivée avant le départ).
+  if (t.stops.some(function(s){ return s && (s.cmdId || s.client); })) return [];
   return commandes.filter(function(c){
     return c.livreur === t.livreur && c.date === t.date && c.statut === 'livré';
   });
@@ -17361,29 +17374,37 @@ function caisseDateLivraison(c, listeTournees) {
   return (d && dc && d < dc) ? '' : d;
 }
 // Espèces des commandes livrées payées SANS arrêt dans une tournée (v7.4.2), comptées selon leur date EFFECTIVE de livraison
-// (depuis le départ). Date absente ou impossible : non comptées, signalées « à vérifier » (montant, nombre). Pure.
-// Hypothèse : une commande sans arrêt n'a pas de date de tournée ; l'encaissement (encaisseAt) date le « Livré ».
-function caisseEspecesOrphelines(livrees, listeTournees, depart) {
+// (depuis le départ, dans la période affichée). Date absente, impossible ou future : non comptées, signalées « à vérifier »
+// (montant, nombre) QUELLE QUE SOIT la période. Hypothèse : une commande sans arrêt livré n'a pas de date de tournée ;
+// l'encaissement (encaisseAt) date le « Livré ».
+// (avis sur 9992d57, A et B) livrees = TOUTES les commandes livrées (jamais préfiltrées sur leur date de commande ou prévue).
+// « Sans tournée » = livrée mais comptée par AUCUNE tournée (même règle que les Collectées : getCmdsLivresParTournee) : une
+// commande reportée dans une tournée puis livrée hors tournée n'y échappe plus. Doublons de la liste comptés une fois.
+// o = { depart, range { du, au }, aujourdhui } (ancien appel : 3e argument = date de départ).
+function caisseAujourdhui() { var d = new Date(), p = function(n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
+function caisseEspecesOrphelines(livrees, listeTournees, o) {
+  o = (o && typeof o === 'object') ? o : { depart: o };
+  var depart = caisseDateIso(o.depart) || CAISSE_DEPART, range = o.range || null, auj = caisseDateIso(o.aujourdhui) || caisseAujourdhui();
   var r = { montant: 0, aVerifier: 0, nbAVerifier: 0 }, l = Array.isArray(listeTournees) ? listeTournees : [];
+  var enTournee = {}, vus = {};
+  l.forEach(function(t) { (getCmdsLivresParTournee(t) || []).forEach(function(c) { if (c && c.id != null) enTournee[c.id] = true; }); });
   (livrees || []).forEach(function(c) {
-    if (!c) return;
+    if (!c || c.statut !== 'livré') return;
+    if (c.id != null) { if (vus[c.id]) return; vus[c.id] = true; if (enTournee[c.id]) return; }
     var esp = getMontantEspecesCmd(c);
     if (!(esp > 0)) return;
-    var trouvee = l.some(function(t) {
-      if (!t || !t.stops) return false;
-      return t.stops.some(function(s) {
-        if (!s) return false;
-        if (s.cmdId && s.cmdId === c.id) return true;
-        if (!s.cmdId && s.client && c.client && t.livreur === c.livreur && String(s.client).toLowerCase() === String(c.client).toLowerCase()) return true;
-        return false;
-      });
-    });
-    if (trouvee) return;
     var d = caisseDateLivraison(c, l);
-    // à vérifier seulement si elle peut concerner la caisse depuis le départ (créée depuis le départ, ou date de création inconnue) :
-    // une saisie rétroactive d'avant le départ reste archivée
-    if (!d) { var dc = caisseDateIso(c.dateCmd); if (!dc || caisseCompte(dc, depart)) { r.aVerifier += esp; r.nbAVerifier++; } return; }
-    if (caisseCompte(d, depart)) r.montant += esp;
+    if (d && d > auj) d = '';   // « livrée » dans le futur : impossible
+    if (!d) {
+      // seule exception : saisie rétroactive dont TOUTES les dates connues (au moins deux) sont d'avant le départ : archivée.
+      // Sinon (aucune date de livraison exploitable, même créée avant le départ) : elle a pu être livrée depuis : à vérifier.
+      var connues = [caisseDateIso(c.dateCmd), caisseDateIso(c.date), caisseJourLocal(c.encaisseAt)].filter(Boolean);
+      if (connues.length >= 2 && connues.every(function(x) { return x < depart; })) return;
+      r.aVerifier += esp; r.nbAVerifier++; return;
+    }
+    if (!caisseCompte(d, depart)) return;
+    if (range && (d < range.du || d > range.au)) return;
+    r.montant += esp;
   });
   r.montant = caisseR2(r.montant); r.aVerifier = caisseR2(r.aVerifier);
   return r;
@@ -17403,6 +17424,9 @@ function caisseNetTournee(t, deps, listeTournees) {
 function caisseTotaux(o) {
   o = o || {};
   var depart = o.depart || CAISSE_DEPART, rem = o.remises || {}, deps = o.depenses || [], range = o.range || null, liste = o.tournees || [];
+  // (revue d'angles morts, avis sur 9992d57) une dépense présente deux fois sur l'appareil (même identifiant) n'est comptée qu'une fois
+  var vusDep = {};
+  deps = deps.filter(function(d) { if (!d) return false; if (d.id == null || d.id === '') return true; var k = String(d.id); if (vusDep[k]) return false; vusDep[k] = true; return true; });
   var dansPeriode = function(d) { return !range || (d >= range.du && d <= range.au); };
   var r = { depart: depart, collectees: 0, remises: 0, enAttente: 0, soldeRemises: 0, depCaisseEsp: 0, depCaisseCb: 0, depCaisseEspSolde: 0, solde: 0, archives: [] };
   liste.forEach(function(t) {
@@ -17802,7 +17826,10 @@ function finRender() {
     // v7.4.2 : vraies espèces orphelines = commandes Espèces (ou Mixte) livrées payées qui n'ont AUCUN stop dans une tournée.
     // v7.5.217 (avis Codex sur 3eef305, point 1) : comptées selon leur DATE EFFECTIVE DE LIVRAISON depuis le départ de la caisse
     // (bloc CAISSE-DEPART) ; date absente ou impossible : signalées « à vérifier », non comptées.
-    var especesOrphelines = caisseEspecesOrphelines(livrees, tournees);
+    // (avis sur 9992d57, A) TOUTES les commandes livrées, pas `livrees` (préfiltrée par finFiltrer sur la date de la commande) :
+    // la période est appliquée à la date EFFECTIVE ; les dates indéterminées restent signalées
+    var livreesToutes = (commandes || []).filter(function(c) { return c && c.statut === 'livré'; });
+    var especesOrphelines = caisseEspecesOrphelines(livreesToutes, tournees, { range: range });
 
     // Bloc Caisse générale (v7.1 - 3 cases distinctes) — v7.5.217 : toujours affiché, solde depuis le départ de la caisse
     // (« 0 € » affiché clairement quand il n'y a rien) ; calcul et présentation dans le bloc CAISSE-DEPART.

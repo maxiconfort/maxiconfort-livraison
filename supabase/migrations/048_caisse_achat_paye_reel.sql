@@ -17,8 +17,11 @@
 --      public.liv_achat_auto_corriger (044) est GARDÉE telle quelle (avis Codex sur 832325d, point 2) : un appareil au cache ancien
 --      lui envoie un TTC et garde donc le sens de la 044 (dépense = TTC saisi, HT = TTC ÷ 1,20, commentaire non réécrit).
 --   3. public.liv_achats_auto (liste du jour, 044) : + depense_montant, a_regulariser (dépense ≠ payé HT : achat enregistré au TTC
---      avant la 048, ou corrigé au TTC par un ancien appareil), caisse_validee et paye_ambigu (dernière correction faite par
---      l'ancienne fonction : montant réellement payé inconnu, à saisir d'après le ticket ; rien n'est proposé). Lecture seule.
+--      avant la 048, ou corrigé au TTC par un ancien appareil), caisse_validee, paye_ambigu (dernière correction faite par
+--      l'ancienne fonction : montant réellement payé inconnu, à saisir d'après le ticket ; rien n'est proposé) et depense_absente
+--      (dépense référencée mais introuvable). Lecture seule.
+--   La nouvelle correction REFUSE (« depense_introuvable », rien modifié, anomalie « à régulariser » signalée) un achat dont la
+--   dépense référencée n'existe plus : jamais de faux succès.
 --
 -- Non modifié : achat saisi à la main par le livreur (041, drop_enlever_payer : voir la 049) ; tables ; droits ; bénéfice (calculé
 -- sur le HT, qui reste le prix payé) ; dépenses déjà enregistrées (AUCUNE donnée réécrite par cette migration : un achat passé est
@@ -84,6 +87,13 @@ begin
   if coalesce(a.paye_par, '') not like 'auto:%' then return json_build_object('ok', false, 'erreur', 'pas_automatique'); end if;
   if a.statut <> 'paye' then return json_build_object('ok', false, 'erreur', 'achat_annule'); end if;
   if interne.l044_caisse_validee(a.id) then return json_build_object('ok', false, 'erreur', 'point_caisse_valide'); end if;
+  -- (avis Codex sur 9992d57, point 3) dépense de caisse référencée mais INTROUVABLE : refus (rien modifié) et anomalie signalée au
+  -- bureau ; jamais de faux succès (la mise à jour ne toucherait aucune ligne, rien ne serait déduit de la caisse)
+  if a.depense_id is not null and not exists (select 1 from public.depenses where id = a.depense_id) then
+    perform interne.l041_alerte('a_regulariser', 'depense:' || a.id, a.cmd_id, a.piece_id, a.id,
+      'Dépense de caisse ' || a.depense_id || ' introuvable pour l''achat automatique ' || a.cmd_id || ' : à vérifier (rien n''a été corrigé)', a.montant_paye_ht);
+    return json_build_object('ok', false, 'erreur', 'depense_introuvable', 'depense_id', a.depense_id);
+  end if;
   v_tva := coalesce(a.tva_pct, interne.l041_tva());
   v_paye := round(p_montant_paye, 2);         -- montant RÉELLEMENT payé par le livreur (caisse)
   v_ht := v_paye;                             -- coût de l'article = ce qui a été payé
@@ -134,6 +144,8 @@ begin
                   'depense_montant', d.montant,
                   'a_regulariser', (a.statut = 'paye' and d.id is not null and a.montant_paye_ht is not null and round(d.montant, 2) <> round(a.montant_paye_ht, 2)),
                   'caisse_validee', coalesce(interne.l044_caisse_validee(a.id), false),
+                  -- (avis Codex sur 9992d57, point 3) dépense référencée mais introuvable : à vérifier, pas de régularisation possible
+                  'depense_absente', (a.depense_id is not null and d.id is null),
                   -- avis Codex sur 3eef305, point 2 : montant payé AMBIGU si la DERNIÈRE correction vient de l'ancienne fonction (044,
                   -- montant lu comme TTC, journal sans « regle ») : le vrai paiement a pu être saisi comme TTC (185 → 154,17 HT).
                   -- L'appli ne propose alors AUCUN montant : il est saisi d'après le ticket. Jamais corrigé : prix prévu HT payé.

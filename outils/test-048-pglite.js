@@ -152,6 +152,26 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     && (await rpc('admin', 'public.liv_achat_auto_corriger_paye($1, $2, $3)', [999999, 150, 'essai fictif'])).erreur === 'achat_introuvable');
   test('refus : rien n\'a bougé (dépense 180)', Number((await un(P, 'select montant from public.depenses where id = $1', [d1.id])).montant) === 180);
 
+  console.log('\n3 bis. DÉPENSE DE CAISSE INTROUVABLE (avis Codex sur 9992d57, point 3) : correction REFUSÉE et signalée, rien modifié');
+  // simulation (données fictives) : l'achat #L0 pointe vers une dépense qui n'existe plus
+  await db.exec('set session_replication_role = replica');
+  await db.query('update public.achats_fournisseur set depense_id = $1 where id = $2', ['auto-absente-fictive', a0.id]);
+  await db.exec('set session_replication_role = origin');
+  const a0av = JSON.stringify(await un(P, 'select montant_paye_ht, montant_paye_ttc, depense_id from public.achats_fournisseur where id = $1', [a0.id]));
+  const nbDep = await nb('public.depenses');
+  r = await rpc('admin', 'public.liv_achat_auto_corriger_paye($1, $2, $3)', [a0.id, 185, 'Régularisation fictive']);
+  test('correction refusée « depense_introuvable » (plus de faux succès)', r.ok === false && r.erreur === 'depense_introuvable', r);
+  test('… rien modifié : achat inchangé, aucune dépense créée ni modifiée', JSON.stringify(await un(P, 'select montant_paye_ht, montant_paye_ttc, depense_id from public.achats_fournisseur where id = $1', [a0.id])) === a0av
+    && (await nb('public.depenses')) === nbDep);
+  test('… anomalie « à régulariser » signalée au bureau', (await nb("public.drop_alertes where type = 'a_regulariser' and cle = 'depense:" + a0.id + "' and vue_at is null and message like '%introuvable%'")) === 1);
+  A = await rpc('admin', 'public.liv_achats_auto($1)', [AUJ]);
+  const l0x = (A.achats || []).find((x) => x.cmd_id === '#L0');
+  test('liste du jour : depense_absente = true, depense_montant vide, pas « à régulariser » par comparaison', l0x && l0x.depense_absente === true && l0x.depense_montant === null && l0x.a_regulariser === false, l0x);
+  test('… les autres achats : depense_absente = false', (A.achats || []).filter((x) => x.cmd_id !== '#L0').every((x) => x.depense_absente === false), A.achats);
+  await db.exec('set session_replication_role = replica');
+  await db.query('update public.achats_fournisseur set depense_id = $1 where id = $2', [a0.depense_id, a0.id]);
+  await db.exec('set session_replication_role = origin');
+
   console.log('\n4. POINT DE CAISSE VALIDÉ : rien ne change (règle de la 044 gardée)');
   const c38 = await un(P, "select interne.l038b_depenses_especes('T1') as d, interne.l038b_arrets_caisse((select t.stops::jsonb from public.tournees t where t.id = 'T1')) as a");
   test('point de caisse de T1 validé', (await echec('admin', "insert into public.caisse_remises (key_remise, livreur, periode, validee, par, controle_depenses, controle_arrets) values ('t_T1', 'Livreur-A', $1, true, 'admin', $2, $3)",
