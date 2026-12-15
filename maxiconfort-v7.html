@@ -1051,7 +1051,7 @@ html .nav-plus .ni{font-size:14.5px}
     <div id="cmd-stats-jour" style="margin-bottom:12px"></div>
 
     <div class="cmdf-total" id="cmdf-total"></div>
-    <div class="cmdf-ca" id="cmdf-ca" style="display:none"></div>
+    <div class="cmdf-ca" id="cmdf-ca" style="display:none"><button type="button" class="t cmdf-ca-btn" id="cmdf-ca-btn" onclick="cmdfCaBasculer()" aria-expanded="false" aria-controls="cmdf-ca-corps" title="Afficher le chiffre d’affaires">▸ Chiffre d’affaires</button><div id="cmdf-ca-corps" style="display:none"></div></div>
     <div class="tw" id="cmd-table-wrap" style="overflow:visible">
       <table>
         <thead><tr><th>#</th><th>Client</th><th>Adresse</th><th>Produit</th><th>Montant</th><th>Paiement</th><th>Origine</th><th class="cmdf-tri" data-tri="prise" onclick="cmdfTrierPar('prise')" title="Trier par date de prise">📅 Date prise<span class="cmdf-fl"></span></th><th class="cmdf-tri" data-tri="livraison" onclick="cmdfTrierPar('livraison')" title="Trier par date de livraison">🚚 À livrer le<span class="cmdf-fl"></span></th><th>Livreur</th><th>Statut</th><th></th></tr></thead>
@@ -11518,8 +11518,18 @@ function cmdfCaAfficher() {
   var ca = d.ca, ouvert = cmdfCaOuvert();
   box.style.display = '';
   box.classList.toggle('ferme', !ouvert);
-  var bouton = '<button type="button" class="t cmdf-ca-btn" onclick="cmdfCaBasculer()" aria-expanded="' + (ouvert ? 'true' : 'false') + '" aria-controls="cmdf-ca" title="' + (ouvert ? 'Réduire l’encart du chiffre d’affaires' : 'Afficher le chiffre d’affaires') + '">' + (ouvert ? '▾ ' + d.libelle : '▸ Chiffre d’affaires') + '</button>';
-  box.innerHTML = ouvert ? bouton + '<b>' + ca.n + (ca.n > 1 ? ' ventes' : ' vente') + '</b><b>' + cmdfCaEur(ca.ht) + ' HT</b><b>' + cmdfCaEur(ca.ttc) + ' TTC</b>' + (ca.annulees ? '<span>' + ca.annulees + ' annulée' + (ca.annulees > 1 ? 's' : '') + ' non comptée' + (ca.annulees > 1 ? 's' : '') + '</span>' : '') : bouton;
+  // v7.5.218 (avis Codex sur 586e086, P2) : le bouton est GARDÉ (jamais recréé) : seuls son texte, aria-expanded et title changent,
+  // donc le focus clavier reste dessus (Entrée / Espace referme) ; seuls les chiffres voisins (cmdf-ca-corps) sont réécrits.
+  var btn = document.getElementById('cmdf-ca-btn'), corps = document.getElementById('cmdf-ca-corps');
+  if (btn) {
+    btn.textContent = ouvert ? '▾ ' + d.libelle : '▸ Chiffre d’affaires';
+    btn.setAttribute('aria-expanded', ouvert ? 'true' : 'false');
+    btn.setAttribute('title', ouvert ? 'Réduire l’encart du chiffre d’affaires' : 'Afficher le chiffre d’affaires');
+  }
+  if (corps) {
+    corps.style.display = ouvert ? 'contents' : 'none';
+    corps.innerHTML = ouvert ? '<b>' + ca.n + (ca.n > 1 ? ' ventes' : ' vente') + '</b><b>' + cmdfCaEur(ca.ht) + ' HT</b><b>' + cmdfCaEur(ca.ttc) + ' TTC</b>' + (ca.annulees ? '<span>' + ca.annulees + ' annulée' + (ca.annulees > 1 ? 's' : '') + ' non comptée' + (ca.annulees > 1 ? 's' : '') + '</span>' : '') : '';
+  }
 }
 // Clic sur « ▾ / ▸ » : bascule, mémorise, réaffiche l'encart. Ne refiltre pas, ne recharge rien.
 function cmdfCaBasculer() { cmdfCaEtat = !cmdfCaOuvert(); try { localStorage.setItem(CMDF_CA_CLE, cmdfCaEtat ? '1' : '0'); } catch (x) {} cmdfCaAfficher(); }
