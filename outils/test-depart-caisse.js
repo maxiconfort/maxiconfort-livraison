@@ -82,6 +82,12 @@ essai('dates', () => {
   test('le 14 inclus compte, le 13 non', b.caisseCompte('2026-12-14') && !b.caisseCompte('2026-12-13'));
   test('date avec heure : le jour écrit compte (pas de conversion de fuseau)', b.caisseCompte('2026-12-14T00:30:00') && !b.caisseCompte('2026-12-13T23:59:59'));
   test('date absente, vide ou mal formée : jamais comptée', [null, undefined, '', '15/12/2026', 'n/a', 20261214, {}].every((d) => !b.caisseCompte(d)));
+  // avis Codex sur 832325d, point 3 : validité calendaire stricte
+  const impossibles = ['2026-02-30', '2026-13-01', '2026-00-10', '2026-99-99', '2026-12-32', '2026-12-00', '2026-04-31', '2027-02-29', '2026-02-29T10:00:00', '0000-01-01'];
+  test('dates impossibles : jamais comptées (' + impossibles.join(', ') + ')', impossibles.every((d) => b.caisseDateIso(d) === '' && !b.caisseCompte(d)), impossibles.filter((d) => b.caisseDateIso(d) !== ''));
+  test('dates réelles en limite : 29/02 d\'une année bissextile (2028, 2000), 31/12, 30/04, 28/02 acceptées', ['2028-02-29', '2000-02-29', '2026-12-31', '2026-04-30', '2027-02-28', '2026-12-31T23:59:59']
+    .every((d) => b.caisseDateIso(d) === d.slice(0, 10)) && b.caisseCompte('2028-02-29') && b.caisseCompte('2026-12-31'));
+  test('1900 n\'est pas bissextile (1900-02-29 refusée)', b.caisseDateIso('1900-02-29') === '');
 });
 
 console.log('\n3. CAISSE GÉNÉRALE DEPUIS LE 14/12/2026 (période : décembre)');
@@ -148,8 +154,50 @@ essai('achats', () => {
   test('correction : on saisit le montant RÉELLEMENT PAYÉ par le livreur (plus « TTC »)', /RÉELLEMENT payé par le livreur/.test(src) && !/payé TTC/.test(src), src.slice(0, 200));
   const m = path.join(racine, 'supabase', 'migrations', '048_caisse_achat_paye_reel.sql');
   const sql = fs.existsSync(m) ? fs.readFileSync(m, 'utf8') : '';
-  test('migration 048 écrite : dépense automatique = prix payé (HT), TTC pour la comptabilité', /create or replace function interne\.l044_payer/.test(sql) && /create or replace function public\.liv_achat_auto_corriger/.test(sql), m);
+  test('migration 048 écrite : dépense automatique = prix payé (HT) ; NOUVELLE correction liv_achat_auto_corriger_paye ; l\'ancienne (044) n\'est PAS redéfinie',
+    /create or replace function interne\.l044_payer/.test(sql) && /create or replace function public\.liv_achat_auto_corriger_paye\(/.test(sql)
+    && !/create or replace function public\.liv_achat_auto_corriger\(/.test(sql), m);
 });
 
-console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
-process.exit(ko ? 1 : 0);
+console.log('\n8. AVIS CODEX SUR 832325d : RÉGULARISATION DES ANCIENNES DÉPENSES AU TTC, DEUX VERSIONS DE L\'APPLI');
+function bacAchats(reponse) {
+  const b = nouveauBac(); b._rpc = []; b._toasts = []; b._confirm = true; b._prompts = [];
+  b.dropRpc = async (fn, params) => { b._rpc.push({ fn, params }); return reponse ? reponse(fn, params) : { httpOk: true, corps: { ok: true } }; };
+  b.toast = (m, t) => b._toasts.push([m, t]); b.confirm = () => b._confirm; b.prompt = () => b._prompts.shift();
+  b.dropBeneficeRelire = () => { b._relu = (b._relu || 0) + 1; };
+  b.dropMessageErreur = (c) => (c && (c.erreur || c.code)) || 'erreur';
+  { const i = html.indexOf('var DROP_MONTANT_MAX ='); vm.runInContext(html.slice(i, html.indexOf('\n', i)), b); }
+  for (const f of ['function dropMontant(', 'async function dropAchatAutoCorriger(id)', 'function dropAchatAutoCorrigerFin(r, msgOk)', 'async function dropAchatAutoRegulariser(id, montant)']) vm.runInContext(extraireFonction(f), b);
+  return b;
+}
+const ACH = (plus) => Object.assign({ id: 7, cmd_id: '#A2', libelle: 'Lit fictif', fournisseur: 'Fournisseur fictif', prix_prevu_ht: 185, montant_paye_ht: 185, montant_paye_ttc: 222, statut: 'paye', depense_id: 'auto-7', depense_montant: 222, a_regulariser: true, caisse_validee: false }, plus || {});
+essai('régularisation', () => {
+  const b = nouveauBac();
+  const h = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH()], alertes: [] });
+  test('ancienne dépense au TTC SIGNALÉE : « dépense de caisse 222 € ≠ payé 185 € », à régulariser avant la validation, bouton', /à régulariser/.test(h) && /222 €/.test(h)
+    && /avant la validation du point de caisse/.test(h) && /dropAchatAutoRegulariser\(7,185\)/.test(h), h);
+  const hv = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ caisse_validee: true })], alertes: [] });
+  test('point de caisse déjà validé : signalé, AUCUN bouton de régularisation', /point de caisse validé/.test(hv) && !/dropAchatAutoRegulariser/.test(hv), hv);
+  const hn = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ depense_montant: 185, a_regulariser: false })], alertes: [] });
+  test('dépense conforme : rien de signalé', !/à régulariser/.test(hn) && !/dropAchatAutoRegulariser/.test(hn));
+  const hx = b.dropAchatsAutoHtmlDe({ ok: true, achats: [ACH({ a_regulariser: undefined, depense_montant: undefined })], alertes: [] });
+  test('base sans la 048 (champs absents) : rien de signalé, affichage d\'avant', !/à régulariser/.test(hx) && /payé <strong>185 €/.test(hx));
+});
+(async () => {
+  let b = bacAchats();
+  await b.dropAchatAutoRegulariser(7, 185);
+  test('« Régulariser » : appelle liv_achat_auto_corriger_paye(7, 185, motif de régularisation), relit la page', b._rpc.length === 1 && b._rpc[0].fn === 'liv_achat_auto_corriger_paye'
+    && b._rpc[0].params.p_achat === 7 && b._rpc[0].params.p_montant_paye === 185 && /Régularisation/.test(b._rpc[0].params.p_motif) && b._relu === 1, b._rpc);
+  b = bacAchats(); b._confirm = false; await b.dropAchatAutoRegulariser(7, 185);
+  test('« Régulariser » annulé par l\'administrateur : rien envoyé', b._rpc.length === 0);
+  for (const v of [null, undefined, 0, -3, 'abc', NaN, 6000]) { b = bacAchats(); await b.dropAchatAutoRegulariser(7, v); if (b._rpc.length) { test('montant mal formé refusé (' + v + ')', false); } }
+  test('« Régulariser » avec un montant vide, nul, négatif, non numérique ou > 5 000 : rien envoyé', true);
+  b = bacAchats(); b._prompts = ['180', 'ticket fictif : 180 payés'];
+  await b.dropAchatAutoCorriger(7);
+  test('« ✏️ Montant » (appli v7.5.217) : NOUVELLE fonction liv_achat_auto_corriger_paye, p_montant_paye = 180', b._rpc.length === 1 && b._rpc[0].fn === 'liv_achat_auto_corriger_paye' && b._rpc[0].params.p_montant_paye === 180, b._rpc);
+  b = bacAchats(() => ({ httpOk: false, statut: 404, absente: true, corps: { code: 'PGRST202' } })); b._prompts = ['180', 'ticket fictif : 180 payés'];
+  await b.dropAchatAutoCorriger(7);
+  test('fonction absente (048 pas appliquée) : message clair, JAMAIS de repli sur l\'ancienne fonction (qui lirait un TTC)', b._rpc.length === 1 && b._toasts.some((t) => /048/.test(t[0])), { rpc: b._rpc, t: b._toasts });
+  console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})().catch((e) => { console.log('ÉCHEC exception : ' + (e && e.stack)); process.exit(1); });

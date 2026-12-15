@@ -6506,8 +6506,12 @@ function dropAchatsAutoHtmlDe(A) {
     return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--brd);font-size:12px' + (annule ? ';opacity:.55' : '') + '"><span style="flex:1">' +
       '<a href="#" onclick="ouvrirCmd(\'' + dropEchap(a.cmd_id) + '\');return false">' + dropEchap(a.cmd_id) + '</a> — ' + dropEchap(a.libelle || '?') + ' chez ' + dropEchap(a.fournisseur || '?') +
       // v7.5.217 (migration 048) : le livreur déduit de sa caisse le montant RÉELLEMENT payé (prix du fournisseur HT) ; TTC = comptabilité
-      ' : payé <strong>' + dropEur(a.montant_paye_ht) + '</strong> <span style="color:var(--t3)">(' + dropEur(a.montant_paye_ttc) + ' TTC (comptabilité))</span>' + (a.depense_id ? '' : ' <span style="color:var(--orange)">sans dépense de tournée</span>') + (annule ? ' — ANNULÉ' : '') + '</span>' +
-      (annule ? '' : '<button class="btn btn-sm" onclick="dropAchatAutoCorriger(' + a.id + ')">✏️ Montant</button><button class="btn btn-sm" onclick="dropAchatAutoAnnuler(' + a.id + ')">✖ Annuler</button>') + '</div>';
+      ' : payé <strong>' + dropEur(a.montant_paye_ht) + '</strong> <span style="color:var(--t3)">(' + dropEur(a.montant_paye_ttc) + ' TTC (comptabilité))</span>' + (a.depense_id ? '' : ' <span style="color:var(--orange)">sans dépense de tournée</span>') + (annule ? ' — ANNULÉ' : '') +
+      // v7.5.217 (avis Codex sur 832325d, point 1 ; champs de la 048) : dépense de caisse enregistrée au TTC (règle de la 044) ≠ payé
+      (!annule && a.a_regulariser === true ? '<br><span style="color:var(--orange);font-weight:700">⚠️ Dépense de caisse ' + dropEur(a.depense_montant) + ' ≠ payé ' + dropEur(a.montant_paye_ht) + ' (ancienne règle : TTC) — ' +
+        (a.caisse_validee ? 'point de caisse validé : régularisation impossible ici' : 'à régulariser avant la validation du point de caisse') + '</span>' : '') + '</span>' +
+      (annule ? '' : (a.a_regulariser === true && !a.caisse_validee && parseFloat(a.montant_paye_ht) > 0 ? '<button class="btn btn-sm" onclick="dropAchatAutoRegulariser(' + a.id + ',' + caisseR2(a.montant_paye_ht) + ')">⚖️ Régulariser à ' + dropEur(a.montant_paye_ht) + '</button>' : '') +
+        '<button class="btn btn-sm" onclick="dropAchatAutoCorriger(' + a.id + ')">✏️ Montant</button><button class="btn btn-sm" onclick="dropAchatAutoAnnuler(' + a.id + ')">✖ Annuler</button>') + '</div>';
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Aucun achat automatique ce jour.</div>';
   if (al.length) h += '<div class="card-t" style="margin:10px 0 6px;color:var(--orange)">⚠️ Anomalies à régulariser (' + al.length + ')</div>' + al.map(function(x) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--brd);font-size:12px"><span style="flex:1">' + dropEchap(x.message) + '</span>' +
@@ -6651,9 +6655,23 @@ async function dropAchatAutoCorriger(id) {
   var m = dropMontant(prompt('Montant RÉELLEMENT payé par le livreur (€, ce qu\'il a sorti de sa caisse) :'), 'le montant payé');
   if (!m.ok) { toast(m.erreur, 'err'); return; }
   var motif = String(prompt('Motif de la correction (obligatoire, 5 caractères au moins) :') || '').trim();
-  var r = await dropRpc('liv_achat_auto_corriger', { p_achat: id, p_montant_ttc: m.montant, p_motif: motif });
-  if (r.httpOk && r.corps && r.corps.ok) { toast('✅ Montant corrigé (achat et dépense de la tournée)', 'ok'); dropBeneficeRelire(); }
-  else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+  // (avis Codex sur 832325d, point 2) NOUVELLE fonction de la 048 : l'ancienne (liv_achat_auto_corriger) lit un TTC (appareils au
+  // cache ancien) ; jamais de repli sur elle, qui compterait ce montant comme un TTC
+  var r = await dropRpc('liv_achat_auto_corriger_paye', { p_achat: id, p_montant_paye: m.montant, p_motif: motif });
+  dropAchatAutoCorrigerFin(r, '✅ Montant corrigé (achat et dépense de la tournée)');
+}
+function dropAchatAutoCorrigerFin(r, msgOk) {
+  if (r && r.httpOk && r.corps && r.corps.ok) { toast(msgOk, 'ok'); dropBeneficeRelire(); }
+  else if (r && (r.absente || (r.corps && r.corps.code === 'PGRST202'))) toast('⛔ Correction impossible : migration 048 pas encore appliquée sur la base (rien n\'a été modifié)', 'err');
+  else toast('⛔ ' + dropMessageErreur(r && r.corps), 'err');
+}
+// (avis Codex sur 832325d, point 1) régularisation d'une dépense automatique enregistrée au TTC avant la 048 : ramenée au montant payé
+async function dropAchatAutoRegulariser(id, montant) {
+  var m = dropMontant(montant, 'le montant payé');
+  if (!m.ok) { toast('⛔ ' + m.erreur, 'err'); return; }
+  if (!confirm('Régulariser cet achat automatique ?\nLa dépense de caisse du livreur est ramenée à ' + dropEur(m.montant) + ' (montant réellement payé) ; le TTC reste pour la comptabilité.')) return;
+  var r = await dropRpc('liv_achat_auto_corriger_paye', { p_achat: id, p_montant_paye: m.montant, p_motif: 'Régularisation 048 : dépense ramenée au montant payé (enregistrée au TTC)' });
+  dropAchatAutoCorrigerFin(r, '✅ Dépense régularisée à ' + dropEur(m.montant));
 }
 async function dropAchatAutoAnnuler(id) {
   if (!confirm('Annuler cet achat automatique ?\nSa dépense de tournée est retirée ; le coût de l\'article est à revoir (le stock n\'est pas modifié).')) return;
@@ -17249,7 +17267,17 @@ function getCmdsLivresParTournee(t) {
 // propre date ; date absente ou mal formée = jamais comptée. Solde de la caisse au départ : CAISSE_SOLDE_OUVERTURE. Pures.
 var CAISSE_DEPART = '2026-12-14';
 var CAISSE_SOLDE_OUVERTURE = 0;
-function caisseDateIso(d) { var s = (typeof d === 'string') ? d.trim() : ''; return /^\d{4}-\d{2}-\d{2}(?:$|T|\s)/.test(s) ? s.slice(0, 10) : ''; }
+// (avis Codex sur 832325d, point 3) validité calendaire STRICTE : mois 1-12, jour selon le mois, 29/02 des seules années bissextiles
+function caisseDateIso(d) {
+  var s = (typeof d === 'string') ? d.trim() : '';
+  var m = /^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/.exec(s);
+  if (!m) return '';
+  var a = +m[1], mo = +m[2], j = +m[3];
+  if (a < 1 || mo < 1 || mo > 12 || j < 1) return '';
+  var bis = (a % 4 === 0 && a % 100 !== 0) || a % 400 === 0;
+  var max = [31, bis ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return j <= max ? s.slice(0, 10) : '';
+}
 function caisseCompte(d, depart) { var j = caisseDateIso(d); return !!j && j >= (depart || CAISSE_DEPART); }
 function caisseDepartTexte(depart) { var p = String(depart || CAISSE_DEPART).split('-'); return p[2] + '/' + p[1] + '/' + p[0]; }
 function caisseR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }
