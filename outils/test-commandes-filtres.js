@@ -271,5 +271,62 @@ console.log('\n7. STRUCTURE DE LA PAGE');
   test('aucune écriture vers la base dans le bloc', !/fetch\(|sbSave|rpcPin|SUPABASE_URL/.test(BLOC));
 }
 
+console.log('\n8. ENCART « CHIFFRE D’AFFAIRES » RÉDUCTIBLE (v7.5.218, décision de Borhen du 15/12)');
+{
+  const CLE = 'mx_cmd_ca_ouvert_v1';
+  const nb = (s) => s.replace(/[  ]/g, " ");
+  // 1re ouverture : fermé, une ligne mince, sans chiffres
+  const a = nouveauBac({ commandes: CMDS }); a.bac.cmdAppliquerFiltres();
+  const boite = a.el('cmdf-ca');
+  // vue = ce qu'on lit dans l'encart : le bouton (texte, aria-expanded, title) puis les chiffres voisins
+  const vue = (x) => { const bt = x.el('cmdf-ca-btn'), co = x.el('cmdf-ca-corps'); return '<button aria-expanded="' + bt.attrs['aria-expanded'] + '" title="' + bt.attrs.title + '">' + bt.textContent + '</button>' + co.innerHTML; };
+  test('1re ouverture : encart FERMÉ (aucun chiffre, libellé seul + « ▸ »)', boite.classList.contains('ferme') && /▸/.test(vue(a)) && !/€|ventes?<|HT|TTC/.test(vue(a)), vue(a));
+  test('fermé : bouton accessible (button, aria-expanded=false, title clair, au clavier par défaut)', /aria-expanded="false" title="Afficher le chiffre d’affaires"/.test(vue(a)) && /<button type="button"[^>]*id="cmdf-ca-btn"[^>]*onclick="cmdfCaBasculer\(\)"/.test(html) && html.split('onclick="cmdfCaBasculer()"').length === 2, vue(a));
+  test('fermé : encart toujours affiché (administrateur)', boite.style.display === '');
+  const rendusAvant = a.rendus.length;
+  a.bac.cmdfCaBasculer();
+  test('ouverture : chiffres revenus (ventes, HT, TTC) et « ▾ », aria-expanded=true', !boite.classList.contains('ferme') && /▾/.test(vue(a)) && /aria-expanded="true"/.test(vue(a)) && /4 ventes/.test(vue(a)) && /858,75/.test(nb(vue(a))) && /1 030,50/.test(nb(vue(a))), vue(a));
+  test('ouvert : libellé complet conservé', /Chiffre d'affaires · tous statuts · toutes dates \(date de livraison\)/.test(vue(a)));
+  test('le bouton ne relance NI filtrage NI rechargement du tableau', a.rendus.length === rendusAvant);
+  test('mémorisé : « 1 » enregistré', a.stock[CLE] === '1', a.stock[CLE]);
+  a.bac.cmdfCaBasculer();
+  test('refermé : mémorisé « 0 », chiffres masqués', a.stock[CLE] === '0' && boite.classList.contains('ferme') && !/€/.test(vue(a)));
+  // avis Codex sur 586e086 (P2) : le bouton n'est JAMAIS recréé (sinon le focus clavier se perd) : seuls son texte, aria-expanded et title changent
+  test('focus clavier : le code de l’encart n’écrit jamais dans l’innerHTML de l’encart (bouton conservé)', !/box\.innerHTML|caBox\.innerHTML|getElementById\('cmdf-ca'\)\.innerHTML/.test(BLOC) && boite.innerHTML === '');
+  test('focus clavier : fermé → ouvert puis ouvert → fermé, le même bouton change de texte, aria-expanded et title (lecteur d’écran cohérent)', (() => {
+    const x = nouveauBac({ commandes: CMDS }); x.bac.cmdAppliquerFiltres(); const bt = x.el('cmdf-ca-btn');
+    const f1 = bt.textContent + '|' + bt.attrs['aria-expanded'] + '|' + bt.attrs.title; x.bac.cmdfCaBasculer();
+    const o = bt.textContent + '|' + bt.attrs['aria-expanded'] + '|' + bt.attrs.title; x.bac.cmdfCaBasculer();
+    const f2 = bt.textContent + '|' + bt.attrs['aria-expanded'] + '|' + bt.attrs.title;
+    return x.el('cmdf-ca-btn') === bt && x.el('cmdf-ca').innerHTML === '' && /^▸ Chiffre d’affaires\|false\|Afficher/.test(f1) && /^▾ Chiffre d'affaires · .*\|true\|Réduire/.test(o) && f1 === f2;
+  })());
+  test('focus clavier : après chaque filtrage le bouton reste le même élément (texte réécrit, pas remplacé)', (() => {
+    const x = nouveauBac({ commandes: CMDS, stock: { [CLE]: '1' } }); x.bac.cmdAppliquerFiltres(); const bt = x.el('cmdf-ca-btn');
+    x.el('cmd-filter-statut').value = 'en-attente'; x.bac.cmdAppliquerFiltres();
+    return x.el('cmdf-ca-btn') === bt && x.el('cmdf-ca').innerHTML === '' && /▾/.test(bt.textContent);
+  })());
+  // rechargement avec état mémorisé ouvert
+  const b = nouveauBac({ commandes: CMDS, stock: { [CLE]: '1' } }); b.bac.cmdAppliquerFiltres();
+  test('rechargement : encart OUVERT retrouvé', !b.el('cmdf-ca').classList.contains('ferme') && /1 030,50/.test(nb(vue(b))));
+  // un filtre ne rouvre ni ne ferme l'encart
+  b.el('cmd-filter-statut').value = 'en-attente'; b.bac.cmdAppliquerFiltres();
+  test('un changement de filtre garde l’encart ouvert ; fermé il reste fermé', !b.el('cmdf-ca').classList.contains('ferme') && (() => { b.bac.cmdfCaBasculer(); b.el('cmd-filter-statut').value = ''; b.bac.cmdAppliquerFiltres(); return b.el('cmdf-ca').classList.contains('ferme'); })());
+  // anciens états : sans le champ → fermé ; valeurs bizarres → fermé
+  const c = nouveauBac({ commandes: CMDS, stock: { mx_cmd_filtres_v1: JSON.stringify({ du: '2026-11-01', au: '2026-11-30', champ: 'livraison', tri: '', sens: 'desc', ouvert: true }) } }); c.bac.cmdAppliquerFiltres();
+  test('ancien état enregistré (sans le nouveau champ, panneau Filtres ouvert) : encart FERMÉ, filtres intacts', c.el('cmdf-ca').classList.contains('ferme') && c.el('cmd-filtres-panneau').style.display === '' && c.dernier().join() === '#1,#2,#3,#5,#SAV9', c.dernier());
+  for (const v of ['oui', 'true', '2', '']) { const d = nouveauBac({ commandes: CMDS, stock: { [CLE]: v } }); d.bac.cmdAppliquerFiltres(); test('valeur inattendue « ' + v + ' » → fermé', d.el('cmdf-ca').classList.contains('ferme')); }
+  const e = nouveauBac({ commandes: CMDS, sansStockage: true }); e.bac.cmdAppliquerFiltres(); e.bac.cmdfCaBasculer();
+  test('stockage bloqué : pas de plantage, l’encart s’ouvre quand même pour la session', !e.el('cmdf-ca').classList.contains('ferme') && /1 030,50/.test(nb(vue(e))));
+  // l'état des filtres n'est pas touché par le nouveau réglage
+  test('le réglage de l’encart n’ajoute rien aux réglages des filtres (normalisation inchangée)', egal(a.bac.cmdfNormaliser(null), { du: '', au: '', champ: 'livraison', tri: '', sens: 'desc', ouvert: false }) && !('mx_cmd_filtres_v1' in a.stock && /caOuvert/.test(a.stock.mx_cmd_filtres_v1)));
+  // non-administrateur : rien
+  for (const r of ['collab', 'livreur', null]) { const f = nouveauBac({ commandes: CMDS, role: r }); f.bac.cmdAppliquerFiltres(); test('rôle ' + r + ' : encart masqué, aucun bouton', f.el('cmdf-ca').style.display === 'none'); }
+  // les chiffres ouverts sont ceux de cmdfCA (calcul inchangé)
+  const g = nouveauBac({ commandes: CMDS, stock: { [CLE]: '1' } }); g.bac.cmdAppliquerFiltres();
+  test('chiffres affichés = cmdfCA (aucun changement de calcul)', /4 ventes/.test(vue(g)) && /1 annulée non comptée/.test(vue(g)));
+  test('cases Aujourd’hui / Semaine / Décembre intactes', html.includes('id="cmd-stats-jour"'));
+  test('style : ligne mince quand fermé, couleurs par variables', /\.cmdf-ca\.ferme\{/.test(html) && !/\.cmdf-ca\.ferme\{[^}]*(#[0-9a-fA-F]{3,6}\b|rgba?\()/.test(html));
+}
+
 console.log('\n' + ok + ' réussis, ' + ko + ' en échec');
 process.exit(ko ? 1 : 0);

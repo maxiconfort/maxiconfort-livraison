@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
+// v7.5.218 - Encart du chiffre d affaires de la page Commandes (administrateur) reductible : bouton fleche, FERME par defaut, etat memorise sur l appareil, chiffres et filtres inchanges (15/12/2026)
 // v7.5.217 - Caisse depuis le 14/12/2026 (date de depart, solde d ouverture 0, avant = archive consultable, rien supprime) ; achat automatique deduit de la caisse du livreur pour le montant reellement paye (migration 048) ; achat fournisseur saisi par le livreur pre-rempli au montant HT reellement paye (TTC en information, migration 049) ; anciennes depenses au TTC signalees et regularisables, correction par une nouvelle fonction (048), dates de caisse impossibles refusees ; especes sans tournee datees par la livraison effective, solde negatif affiche en rouge, regularisation au montant saisi d apres le ticket, paiement du livreur signale par un marqueur explicite (049) (15/12/2026)
 // v7.5.216 - Benefice GLS, correctif court (migration 047, ex-046) : raisons du benefice PARTIEL affichees, lignes GLS marquees (secours ou reprise, cout relu, cycle incertain) (15/12/2026)
 // v7.5.215 - Livre refuse apres 15 minutes sans lecture du reglage du livreur simplifie : reglage relu au clic et au retour sur l application (08/12/2026)
@@ -84,7 +85,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-217';
+const CACHE_VERSION = 'maxiconfort-v7-5-218';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)
