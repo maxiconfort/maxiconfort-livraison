@@ -1004,6 +1004,180 @@ const H = (iso) => Date.parse(iso);
     test('deux appareils, horloge du livreur en retard : la base numérote dans l\'ordre réel (1, 2, 3)', (base.reports['#9001'] || []).map((x) => x.ordre).join() === '1,2,3', base.reports['#9001']);
     test('… et le bureau garde l\'alerte « date à fixer » après le nouveau signalement', bureau.rptEtat(cc, bureau.rptTraces('#9001'), AUJ, MAINT).niveau !== null);
   }
+  // ═════════════════════════════════════════════════════════════════════════════════
+  console.log('\n17. AVIS chatgpt-review SUR b76ba69 (retour 6) : date « fixée » seulement APRÈS le report établi ; refus d\'UNE écriture en file');
+  {
+    const AUJ = '2026-12-12', MAINT = H('2026-12-12T20:00:00Z');
+    // ── point 1 : report en attente sur l'appareil A, ancien changement de date de l'appareil B arrivé AVANT, AVEC numéros d'ordre ──
+    {
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac: A } = nouveauBac({ role: 'admin', base });
+      const c = CMD({ statut: 'reporté', date: '2026-12-12' }); A.commandes = [c];
+      base.etat = 'panne'; // A hors ligne : son report attend sur l'appareil
+      const R = A.rptCreer('report', '2026-12-12', null, { role: 'admin', nom: '' }, '2026-12-12T10:00:00Z', 'T12', 'rA'); R.avant = '2026-12-12';
+      A.rptNoter('#9001', R); await attendre();
+      test('point 1 : report de A gardé sur l\'appareil (hors ligne)', A.rptAttente().length === 1);
+      // l'ancien changement de date de B (fait AVANT le report, resté en file chez B) arrive dans la base le premier : ordre 1
+      base.reports['#9001'] = [{ id: 'dB', type: 'date', de: '2026-12-12', vers: '2026-12-16', par: { role: 'admin', nom: '' }, quand: '2026-12-11T09:00:00Z', ordre: 1, recu: 'x' }];
+      A.rptMemoriser('#9001', base.reports['#9001']); c.date = '2026-12-16'; // la ligne de la commande porte la date de B (temps réel)
+      const e1 = A.rptEtat(c, A.rptTraces('#9001'), AUJ, MAINT);
+      test('point 1, avec ordres : date de B arrivée AVANT le report en attente → PAS « fixée », l\'alerte « date à fixer » RESTE', e1.niveau === 'a_fixer' && e1.dateRetenue === null, e1);
+      base.etat = 'ok'; await A.rptEnvoyer(); await attendre();
+      test('… le report part : la base le numérote APRÈS la date de B (1, 2)', (base.reports['#9001'] || []).map((x) => x.id + ':' + x.ordre).join() === 'dB:1,rA:2', base.reports['#9001']);
+      const e2 = A.rptEtat(c, A.rptTraces('#9001'), AUJ, MAINT);
+      test('… report enregistré : la date de B (décidée AVANT lui dans l\'ordre de la base) ne le « fixe » toujours pas', e2.niveau === 'a_fixer', e2);
+      // vraie décision APRÈS le report (« Fixer la date » : trace de confirmation) → fixée
+      A.rptNoter('#9001', A.rptCreer('date', '2026-12-16', '2026-12-16', { role: 'admin', nom: '' }, null, null)); await attendre(); await A.rptEnvoyer(); await attendre();
+      const e3 = A.rptEtat(c, A.rptTraces('#9001'), AUJ, MAINT);
+      test('… confirmation de la date APRÈS le report (ordre 3) : date fixée, plus d\'alerte', e3.niveau === null && e3.dateRetenue === '2026-12-16', e3);
+    }
+    // ── point 1, SANS numéros d'ordre (traces anciennes / base sans ordre), horloge de B en AVANCE ──
+    {
+      const { bac: A } = nouveauBac({ role: 'admin' });
+      const c = CMD({ statut: 'reporté', date: '2026-12-16' }); A.commandes = [c];
+      const R = A.rptCreer('report', '2026-12-12', null, { role: 'admin', nom: '' }, '2026-12-12T10:00:00Z', 'T12', 'rA'); R.avant = '2026-12-12';
+      A.rptAttenteEcrire([{ cmd: '#9001', e: R }]);
+      A.rptMemoriser('#9001', [{ id: 'dB', type: 'date', de: '2026-12-12', vers: '2026-12-16', par: { role: 'admin', nom: '' }, quand: '2026-12-12T23:00:00Z' }]);
+      const tr = A.rptTraces('#9001');
+      test('sans ordres : l\'entrée en attente sur l\'appareil passe APRÈS les entrées déjà dans la base (quelle que soit l\'heure)', tr.map((x) => x.id).join() === 'dB,rA', tr.map((x) => x.id));
+      const e1 = A.rptEtat(c, tr, AUJ, MAINT);
+      test('sans ordres : date de B (heure en avance) arrivée avant le report en attente → PAS « fixée », alerte gardée', e1.niveau === 'a_fixer', e1);
+      A.rptMemoriser('#9001', [{ id: 'dB', type: 'date', de: '2026-12-12', vers: '2026-12-16', par: { role: 'admin', nom: '' }, quand: '2026-12-11T09:00:00Z' }]);
+      test('sans ordres : même chose avec l\'heure de B en retard (plus de « date postérieure à l\'origine » qui suffise)', A.rptEtat(c, A.rptTraces('#9001'), AUJ, MAINT).niveau === 'a_fixer');
+      // décision explicite mise en file APRÈS le report sur le même appareil → fixée
+      A.rptAttenteEcrire(A.rptAttente().concat([{ cmd: '#9001', e: A.rptCreer('date', '2026-12-16', '2026-12-16', { role: 'admin', nom: '' }, '2026-12-12T09:00:00Z', null, 'cA') }]));
+      const e2 = A.rptEtat(c, A.rptTraces('#9001'), AUJ, MAINT);
+      test('sans ordres : confirmation mise en file APRÈS le report sur le même appareil (même avec une heure plus ancienne) → fixée', e2.niveau === null && e2.dateRetenue === '2026-12-16', e2);
+    }
+    // ── point 1 : date changée hors trace (ancienne appli, JARVIS) : jamais « fixée » tant que le report attend ; règle d'avant une fois enregistré ──
+    {
+      const { bac: A } = nouveauBac({ role: 'admin' });
+      const c = CMD({ statut: 'reporté', date: '2026-12-16' }); A.commandes = [c];
+      const R = A.rptCreer('report', '2026-12-12', null, { role: 'admin', nom: '' }, '2026-12-12T10:00:00Z', 'T12', 'rA'); R.avant = '2026-12-12';
+      A.rptAttenteEcrire([{ cmd: '#9001', e: R }]);
+      test('report en attente, date postérieure sans aucune trace : pas « fixée » tant que le report n\'est pas enregistré', A.rptEtat(c, A.rptTraces('#9001'), AUJ, MAINT).niveau === 'a_fixer');
+      A.rptAttenteEcrire([]); A.rptMemoriser('#9001', [Object.assign({}, R, { ordre: 1 })]);
+      test('… report enregistré (ordre de la base), date postérieure sans trace antérieure identique : fixée (règle d\'avant gardée)', A.rptEtat(c, A.rptTraces('#9001'), AUJ, MAINT).niveau === null);
+      // destination affichée sur la tournée d'origine : même règle
+      A.RPT_TRACES = {}; A.rptAttenteEcrire([{ cmd: '#9001', e: R }]);
+      test('destination du report (tournée d\'origine) : pas de « Reporté au 16/12 » tant que le report attend et que rien ne prouve la décision', A.rptDestination(A.rptTraces('#9001'), A.rptTraces('#9001')[0], c) === null);
+      A.rptAttenteEcrire([]); A.rptMemoriser('#9001', [{ id: 'dB', type: 'date', de: '2026-12-12', vers: '2026-12-16', quand: '2026-12-11T09:00:00Z', ordre: 1 }, Object.assign({}, R, { ordre: 2 })]);
+      const trD = A.rptTraces('#9001');
+      test('destination : date décidée AVANT le report (ordre de la base) = pas la destination de ce report', A.rptDestination(trD, trD[1], c) === null);
+    }
+    // ── point 2 : chaque trace liée suit SA propre écriture de la file (vraies fonctions de file de la page) ──
+    const avecFile = (bac) => {
+      vm.runInContext('var _oqDernierSucces = {}; var _oqFlushEnCours = false; function oqEcrire() { return true; }', bac);
+      for (const f of ['function oqRoleCourant()', 'function oqGenreProduit(r)', 'function oqCle(it)', 'function oqDedoublonner(file)', 'function offlineQueueAdd(type, data, oqCtx)', 'function oqIndicateur()', 'function oqSucces(type, data, tsV, r)']) vm.runInContext(extraireFonction(f), bac);
+    };
+    {
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac } = nouveauBac({ role: 'admin', base }); avecFile(bac);
+      const c = CMD({ id: '#W1', statut: 'en-attente', date: '2026-12-14' }); bac.commandes = [c];
+      test('point 2 : offlineQueueAdd renvoie l\'identifiant (date de version) de l\'écriture mise en file', bac.offlineQueueAdd('commande', { id: '#W1' }, { ts: 1000 }) === 1000);
+      bac._oqFlushEnCours = true; base.etat = 'panne'; // rejeu en cours, envoi des traces impossible : rien n'est envoyé entre les étapes
+      bac.rptApresStatutBureau(Object.assign({}, c), 'en-attente', 'reporté', { ok: false, definitif: false, ecr: 1000 }, bac.rptContexte('#W1', c)); await attendre();
+      const t1 = bac.rptAttente().find((x) => x.cmd === '#W1');
+      test('trace liée à SON écriture (ecr = 1000)', !!t1 && t1.lie === true && t1.ecr === 1000, t1);
+      // écriture 1000 rejouée et ACCEPTÉE ; une 2e écriture (2000) est mise en file pendant le rejeu, avec sa trace
+      bac.oqSucces('commande', { id: '#W1' }, 1000, null);
+      const t1b = bac.rptAttente().find((x) => x.e.id === t1.e.id);
+      test('écriture 1000 acceptée : sa trace n\'attend plus aucune écriture (libérée)', !!t1b && !t1b.lie, t1b);
+      bac.offlineQueueAdd('commande', { id: '#W1' }, { ts: 2000 });
+      bac.rptApresChangementDate('#W1', '2026-12-14', '2026-12-18', { ok: false, definitif: false, ecr: 2000 }, bac.rptContexte('#W1', c)); await attendre();
+      const t2 = bac.rptAttente().find((x) => x.e.type === 'date');
+      test('2e écriture : sa trace porte ecr = 2000', !!t2 && t2.lie && t2.ecr === 2000, t2);
+      // 2e écriture REFUSÉE définitivement au rejeu : SEULE sa trace part
+      bac.offlineQueue = bac.offlineQueue.filter((it) => it.ts !== 2000);
+      bac.rptStatutRefuseDiffere('#W1', 2000);
+      const reste = bac.rptAttente().filter((x) => x.cmd === '#W1');
+      test('refus PARTIEL : la trace de l\'écriture refusée est retirée, celle de l\'écriture acceptée est GARDÉE', reste.length === 1 && reste[0].e.id === t1.e.id, reste.map((x) => x.e.id));
+      bac._oqFlushEnCours = false; base.etat = 'ok'; await bac.rptEnvoyer(); await attendre();
+      test('… et envoyée à la base (la date refusée, elle, ne l\'est pas)', (base.reports['#W1'] || []).length === 1 && base.reports['#W1'][0].type === 'report' && bac.rptAttente().length === 0, base.reports['#W1']);
+    }
+    {
+      // plusieurs écritures en attente : la plus récente REMPLACE les anciennes dans la file (commande entière) → les traces suivent l'écriture qui les porte
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac } = nouveauBac({ role: 'admin', base }); avecFile(bac);
+      const c = CMD({ id: '#W2', statut: 'en-attente', date: '2026-12-14' }); bac.commandes = [c];
+      bac.offlineQueueAdd('commande', { id: '#W2' }, { ts: 1000 });
+      bac.rptApresStatutBureau(Object.assign({}, c), 'en-attente', 'reporté', { ok: false, definitif: false, ecr: 1000 }, bac.rptContexte('#W2', c));
+      bac.offlineQueueAdd('commande', { id: '#W2' }, { ts: 2000 });
+      bac.rptApresChangementDate('#W2', '2026-12-14', '2026-12-18', { ok: false, definitif: false }, bac.rptContexte('#W2', c)); await attendre(); // sans ecr : écriture en file
+      const tt = bac.rptAttente().filter((x) => x.cmd === '#W2');
+      test('trace sans identifiant fourni : rattachée à l\'écriture en file (2000)', tt.length === 2 && tt.find((x) => x.e.type === 'date').ecr === 2000, tt);
+      await bac.rptEnvoyer(); await attendre();
+      test('tant que l\'écriture qui les porte attend : rien n\'est envoyé', !(base.rpcRecus || []).length && bac.rptAttente().length === 2);
+      bac.rptStatutRefuseDiffere('#W2', 2000); bac.offlineQueue = [];
+      test('TOUT refusé (l\'écriture 2000, qui portait aussi la 1000, refusée) : les deux traces retirées', bac.rptAttente().length === 0);
+    }
+    {
+      // refus de l'écriture rejouée alors qu'une écriture PLUS RÉCENTE de la commande attend encore : ses traces suivent la plus récente
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac } = nouveauBac({ role: 'admin', base }); avecFile(bac);
+      const c = CMD({ id: '#W3', statut: 'en-attente', date: '2026-12-14' }); bac.commandes = [c];
+      bac.offlineQueueAdd('commande', { id: '#W3' }, { ts: 1000 });
+      bac.rptApresStatutBureau(Object.assign({}, c), 'en-attente', 'reporté', { ok: false, definitif: false, ecr: 1000 }, bac.rptContexte('#W3', c)); await attendre();
+      bac.offlineQueueAdd('commande', { id: '#W3' }, { ts: 3000 }); // mise en file PENDANT le rejeu de la 1000 (commande entière, plus récente)
+      bac.rptStatutRefuseDiffere('#W3', 1000);
+      const t = bac.rptAttente().find((x) => x.cmd === '#W3');
+      test('refus de 1000 avec une écriture 3000 encore en file : trace GARDÉE, rattachée à 3000 (elle partira si 3000 est acceptée)', !!t && t.lie && t.ecr === 3000, t);
+      await bac.rptEnvoyer(); await attendre();
+      test('… pas envoyée tant que 3000 attend', !(base.rpcRecus || []).length);
+      bac.oqSucces('commande', { id: '#W3' }, 3000, null); await bac.rptEnvoyer(); await attendre();
+      test('… 3000 acceptée : trace envoyée', (base.reports['#W3'] || []).length === 1 && bac.rptAttente().length === 0);
+    }
+    {
+      // refus puis rejeu : une nouvelle écriture de la même commande, après un refus, a sa propre trace, envoyée si elle est acceptée
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac } = nouveauBac({ role: 'admin', base }); avecFile(bac);
+      const c = CMD({ id: '#W4', statut: 'en-attente', date: '2026-12-14' }); bac.commandes = [c];
+      bac.offlineQueueAdd('commande', { id: '#W4' }, { ts: 1000 });
+      bac.rptApresChangementDate('#W4', '2026-12-14', '2026-12-18', { ok: false, definitif: false, ecr: 1000 }, bac.rptContexte('#W4', c)); await attendre();
+      bac.offlineQueue = []; bac.rptStatutRefuseDiffere('#W4', 1000);
+      test('refus : trace retirée', bac.rptAttente().length === 0);
+      bac.offlineQueueAdd('commande', { id: '#W4' }, { ts: 4000 });
+      bac.rptApresChangementDate('#W4', '2026-12-14', '2026-12-19', { ok: false, definitif: false, ecr: 4000 }, bac.rptContexte('#W4', c)); await attendre();
+      bac.oqSucces('commande', { id: '#W4' }, 4000, null); await bac.rptEnvoyer(); await attendre();
+      test('… rejeu d\'une nouvelle écriture acceptée : SA trace envoyée (rien de l\'ancienne)', (base.reports['#W4'] || []).length === 1 && base.reports['#W4'][0].vers === '2026-12-19');
+      // réponse acceptée AVANT que la trace soit inscrite (rappel tardif) : mémoire des écritures acceptées → envoyée
+      bac.offlineQueueAdd('commande', { id: '#W4' }, { ts: 5000 }); bac.oqSucces('commande', { id: '#W4' }, 5000, null);
+      bac.rptApresChangementDate('#W4', '2026-12-19', '2026-12-21', { ok: false, definitif: false, ecr: 5000 }, bac.rptContexte('#W4', c)); await attendre(); await bac.rptEnvoyer(); await attendre();
+      test('écriture déjà acceptée avant l\'inscription de sa trace : trace envoyée', (base.reports['#W4'] || []).length === 2);
+      // refusée AVANT que la trace soit inscrite : jamais envoyée
+      bac.offlineQueueAdd('commande', { id: '#W4' }, { ts: 6000 }); bac.offlineQueue = []; bac.rptStatutRefuseDiffere('#W4', 6000);
+      bac.rptApresChangementDate('#W4', '2026-12-21', '2026-12-23', { ok: false, definitif: false, ecr: 6000 }, bac.rptContexte('#W4', c)); await attendre(); await bac.rptEnvoyer(); await attendre();
+      test('écriture refusée avant l\'inscription de sa trace : trace retirée, jamais envoyée', (base.reports['#W4'] || []).length === 2 && bac.rptAttente().length === 0);
+      // statut refusé d'un AUTRE enregistrement (direct) alors qu'une écriture plus ancienne attend : la trace de celle-ci attend toujours
+      bac.offlineQueueAdd('commande', { id: '#W4' }, { ts: 7000 });
+      bac.rptApresChangementDate('#W4', '2026-12-21', '2026-12-24', { ok: false, definitif: false, ecr: 7000 }, bac.rptContexte('#W4', c)); await attendre();
+      c._syncRefus = { status: 400 }; await bac.rptEnvoyer(); await attendre();
+      test('refus d\'un autre enregistrement direct : la trace de l\'écriture encore en file n\'est PAS retirée', bac.rptAttente().length === 1 && bac.rptAttente()[0].ecr === 7000);
+      delete c._syncRefus;
+    }
+    {
+      // ancienne trace liée (sans ecr) et trace d'une écriture précise, même commande, statut marqué refusé : seule l'ancienne suit l'ancienne règle
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac } = nouveauBac({ role: 'admin', base }); avecFile(bac);
+      const c = CMD({ id: '#W5', statut: 'reporté', date: '2026-12-14' }); bac.commandes = [c];
+      bac.offlineQueueAdd('commande', { id: '#W5' }, { ts: 8000 });
+      bac.rptAttenteEcrire([{ cmd: '#W5', e: bac.rptCreer('report', '2026-12-12', null, { role: 'admin', nom: '' }, null, null), lie: true },
+        { cmd: '#W5', e: bac.rptCreer('date', '2026-12-14', '2026-12-18', { role: 'admin', nom: '' }, null, null), lie: true, ecr: 8000 }]);
+      c._syncRefus = { status: 400 }; await bac.rptEnvoyer(); await attendre();
+      const r5 = bac.rptAttente();
+      test('mélange ancienne trace liée / trace d\'écriture : le refus marqué retire l\'ancienne, JAMAIS celle de l\'écriture encore en file', r5.length === 1 && r5[0].ecr === 8000, r5);
+      delete c._syncRefus;
+    }
+    // ── raccordements de la page ──
+    {
+      const sv = extraireFonction('async function sbSaveCommande(cmd, oqCtx)');
+      test('sbSaveCommande : l\'identifiant de l\'écriture mise en file est rendu (ecr), hors ligne et erreur passagère', (sv.match(/ecr: _ecr/g) || []).length >= 2 && /var _ecr = offlineQueueAdd\('commande', cmd, oqCtx\)/.test(sv));
+      const fl = extraireFonction('async function offlineQueueFlush()');
+      test('rejeu de la file : refus définitif → rptStatutRefuseDiffere(commande, date de version de CETTE écriture)', /rptStatutRefuseDiffere\(item\.data\.id, _ctx\.ts\)/.test(fl));
+      const os = extraireFonction('function oqSucces(type, data, tsV, r)');
+      test('oqSucces : écriture de commande acceptée → traces de cette écriture (et des plus anciennes qu\'elle remplace) libérées', /rptEcritureAcceptee\(/.test(os));
+    }
+  }
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ERREUR DU BANC :', e && e.stack || e); console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + (ko + 1) + ' échec(s)'); process.exit(1); });
