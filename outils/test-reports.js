@@ -339,7 +339,7 @@ const H = (iso) => Date.parse(iso);
     const cs = extraireFonction('function chgStatut(id, st, _annOk)');
     test('statut du bureau : trace après l\'enregistrement accepté (jamais pour un statut refusé par la base)', /rptApresStatutBureau\(/.test(cs) && /_refus/.test(cs.slice(cs.indexOf('rptApresStatutBureau') - 200, cs.indexOf('rptApresStatutBureau'))));
     const sc = extraireFonction('function saveCmd()');
-    test('fiche modifiée : changement de date tracé après un enregistrement accepté ; SMS de tournée toujours réinitialisés (inchangé)', /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, cmdData\.date, r\)/.test(sc) && /resetSmsTourneeFlags\(cmdData\.id\)/.test(sc) && /r && r\.definitif\) return;[^\n]*rptApresChangementDate/.test(sc));
+    test('fiche modifiée : changement de date tracé après un enregistrement accepté ; SMS de tournée toujours réinitialisés (inchangé)', /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx\)/.test(sc) && /var _rptNouvelle = cmdData\.date;/.test(sc) && /resetSmsTourneeFlags\(cmdData\.id\)/.test(sc) && /r && r\.definitif\) return;[^\n]*rptApresChangementDate/.test(sc));
     test('ajout à une tournée depuis le Suivi (date alignée) : changement de date tracé', /rptApresChangementDate\(/.test(extraireFonction('async function suiviValiderAjoutTournee()')));
     test('tableau de bord : emplacement « dash-reports » en tête et rendu dans renderDash', /<div id="dash-reports"[^>]*><\/div>\s*<!--[^\n]*-->\s*\n?\s*<div id="dash-gls-retard"|<div id="dash-reports"[^>]*><\/div>[\s\S]{0,200}<div id="dash-gls-retard"/.test(html) && /renderDashReports\(\)/.test(extraireFonction('function renderDash()')));
     test('tournée (bureau) : pastille par arrêt + clients reportés partis', /rptArretHtml\(t, s\)/.test(extraireFonction('function afficherTournee(id)')) && /rptFantomesTourneeHtml\(t\)/.test(extraireFonction('function afficherTournee(id)')));
@@ -656,7 +656,7 @@ const H = (iso) => Date.parse(iso);
       bac.offlineQueue = []; bac.commandes[1]._syncRefus = { status: 400 }; bac.rptStatutRefuseDiffere('#E2'); await bac.rptEnvoyer();
       test('1 : refus différé au rejeu : trace retirée, jamais envoyée', bac.rptAttente().length === 0 && !(base.reports['#E2'] || []).length);
       const aj = extraireFonction('async function suiviValiderAjoutTournee()');
-      test('1 : ajout à une tournée : erreur levée transmise ({ leve: true }) et résultat passé à rptApresChangementDate', /_rptRes = \{ leve: true \}/.test(aj) && /rptApresChangementDate\([^;]*_rptRes\)/.test(aj));
+      test('1 : ajout à une tournée : erreur levée transmise ({ leve: true }) et résultat passé à rptApresChangementDate', /_rptRes = \{ leve: true \}/.test(aj) && /rptApresChangementDate\([^;]*_rptRes, _rptDates\[k\]\[2\]\)/.test(aj));
     }
     // ── 2 : date saisie au bureau, enregistrement EN FILE puis refusé plus tard ──
     {
@@ -677,9 +677,9 @@ const H = (iso) => Date.parse(iso);
       bac.rptApresChangementDate('#F3', '2026-12-12', '2026-12-15', { ok: true }); await attendre(); await bac.rptEnvoyer();
       test('2 : enregistrement accepté tout de suite : trace envoyée (non liée)', (base.reports['#F3'] || []).length === 1);
       const fiche = html.slice(html.indexOf('sbSaveCommande(cmdData).then(function(r){'), html.indexOf('sbSaveCommande(cmdData).then(function(r){') + 900);
-      test('2 : fiche commande : résultat passé à rptApresChangementDate, erreur levée aussi', /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, cmdData\.date, r\)/.test(fiche) && /leve: true/.test(fiche));
+      test('2 : fiche commande : résultat passé à rptApresChangementDate, erreur levée aussi', /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx\)/.test(fiche) && /leve: true/.test(fiche));
       const st = html.slice(html.indexOf('var _pSc = Promise.resolve(sbSaveCommande(c))'), html.indexOf('var _pSc = Promise.resolve(sbSaveCommande(c))') + 2500);
-      test('2 : statut du bureau : résultat passé à rptApresStatutBureau', /rptApresStatutBureau\(c, ancienStatut, st, res\)/.test(st));
+      test('2 : statut du bureau : résultat passé à rptApresStatutBureau', /rptApresStatutBureau\(c, ancienStatut, st, res, _rptCtx\)/.test(st));
     }
     // ── 3 : nouveau report identique après une confirmation = NOUVELLE action ──
     {
@@ -876,6 +876,81 @@ const H = (iso) => Date.parse(iso);
       test('4 : commande présente sur l\'appareil : jamais retirée', bac.rptAttente().length === 1);
       base.refus = null; await bac.rptEnvoyer(); await attendre();
       test('4 : la commande arrive dans la base : la trace part, compteur oublié', bac.rptAttente().length === 0 && (base.reports['#J2'] || []).length === 1);
+    }
+  }
+  // ═══════════════════════════════════════════════════════════════════════════════════════
+  console.log('\n15. AVIS CODEX SUR 3e1e014 (retour 5) : contexte CAPTURÉ au moment de l\'enregistrement (jamais relu après la réponse)');
+  {
+    const AUJ = '2026-12-12', MAINT = H('2026-12-12T20:00:00Z');
+    test('rptContexte présent', (() => { const { bac } = nouveauBac(); return typeof bac.rptContexte === 'function'; })());
+    // ── confirmation : Fixer la date → enregistrer → ouvrir une AUTRE fiche avant la réponse ──
+    {
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac } = nouveauBac({ role: 'admin', base });
+      const c = CMD({ id: '#K1', statut: 'reporté', date: '2026-12-20' }); bac.commandes = [c, CMD({ id: '#K9', statut: 'en-attente', date: '2026-12-20' })];
+      base.reports['#K1'] = [{ id: 'rk', type: 'report', de: '2026-12-20', vers: null, tournee: 'T20', avant: '2026-12-20', quand: '2026-12-12T10:00:00Z' }];
+      await bac.rptCharger(true); await attendre();
+      bac.rptFixerDate('#K1');
+      const ctx = bac.rptContexte ? bac.rptContexte('#K1', c, { confirmer: true }) : undefined;    // capturé à l'enregistrement
+      test('confirmation PRISE au moment de l\'enregistrement (désarmée ensuite : plus utilisable par un autre enregistrement)', !!ctx && ctx.confirmer === true && bac.RPT_FIXER === null);
+      bac.RPT_FIXER = null; bac.rptFixerDate('#K9'); bac.RPT_FIXER = null;                          // ouverture d'une AUTRE fiche avant la réponse
+      bac.rptApresChangementDate('#K1', '2026-12-20', '2026-12-20', { ok: true }, ctx); await attendre(); await bac.rptEnvoyer();
+      const conf = bac.rptTraces('#K1').filter((e) => e.type === 'date');
+      test('réponse arrivée APRÈS l\'ouverture d\'une autre fiche : confirmation inscrite pour la bonne commande', conf.length === 1 && conf[0].vers === '2026-12-20' && bac.rptEtat(c, bac.rptTraces('#K1'), AUJ, MAINT).niveau === null, bac.rptTraces('#K1'));
+      test('… et seulement pour elle', bac.rptTraces('#K9').length === 0);
+      // deux enregistrements rapides de la même commande
+      bac.rptFixerDate('#K1');
+      const c1 = bac.rptContexte('#K1', c, { confirmer: true }), c2 = bac.rptContexte('#K1', c, { confirmer: true });
+      bac.rptApresChangementDate('#K1', '2026-12-20', '2026-12-20', { ok: true }, c2); bac.rptApresChangementDate('#K1', '2026-12-20', '2026-12-20', { ok: true }, c1); await attendre(); await bac.rptEnvoyer();
+      test('deux enregistrements rapides (réponses dans le désordre) : UNE seule confirmation de plus', bac.rptTraces('#K1').filter((e) => e.type === 'date').length === 2, bac.rptTraces('#K1').map((e) => e.id));
+      // réponse refusée
+      bac.rptFixerDate('#K1'); const c3 = bac.rptContexte('#K1', c, { confirmer: true });
+      bac.rptApresChangementDate('#K1', '2026-12-20', '2026-12-20', { ok: false, definitif: true }, c3); await attendre();
+      test('réponse refusée : rien inscrit, confirmation non réutilisable', bac.rptTraces('#K1').filter((e) => e.type === 'date').length === 2 && bac.RPT_FIXER === null);
+      // changement d'utilisateur / de rôle avant la réponse
+      bac.rptFixerDate('#K1'); const c4 = bac.rptContexte('#K1', c, { confirmer: true });
+      bac.role = 'livreur'; bac.livNom = 'RANOU';
+      bac.rptApresChangementDate('#K1', '2026-12-20', '2026-12-20', { ok: true }, c4); await attendre(); await bac.rptEnvoyer(); await attendre();
+      const enAtt = bac.rptAttente().filter((x) => x.cmd === '#K1');
+      test('réponse tardive APRÈS passage à une session livreur : trace inscrite au nom du BUREAU (capturé), gardée sur l\'appareil, pas envoyée sous la session livreur', enAtt.length === 1 && enAtt[0].e.par.role === 'admin' && !(base.rpcRecus || []).some((k) => k.indexOf('#K1|date|') === 0 && k.indexOf(enAtt[0].e.id) > 0), { enAtt, rpc: base.rpcRecus });
+      bac.role = 'admin'; bac.livNom = ''; await bac.rptEnvoyer(); await attendre();
+      test('… envoyée à la prochaine session du bureau', bac.rptAttente().filter((x) => x.cmd === '#K1').length === 0);
+      // sans contexte (ancien appel) : comportement du retour 4 conservé
+      bac.rptFixerDate('#K1'); bac.rptApresChangementDate('#K1', '2026-12-20', '2026-12-20', { ok: true }); await attendre();
+      test('appel sans contexte : confirmation armée prise comme avant (retour 4)', bac.RPT_FIXER === null && bac.rptTraces('#K1').filter((e) => e.type === 'date').length === 4);
+    }
+    // ── statut du bureau : date et auteur capturés avant l'enregistrement ──
+    {
+      const base = fausseBase(); base.etat = 'ok';
+      const { bac } = nouveauBac({ role: 'collab', livNom: '', base });
+      const c = CMD({ id: '#S1', statut: 'reporté', date: '2026-12-20' }); bac.commandes = [c];
+      const ctx = bac.rptContexte('#S1', c);
+      c.date = '2026-12-22'; bac.role = 'admin';                                    // la date et la session changent avant la réponse
+      bac.rptApresStatutBureau(c, 'en-attente', 'reporté', { ok: true }, ctx); await attendre(); await bac.rptEnvoyer();
+      const e = bac.rptTraces('#S1')[0];
+      test('statut « reporté » du bureau : origine, « avant » et auteur = ceux du moment de l\'enregistrement', !!e && e.de === '2026-12-20' && e.avant === '2026-12-20' && e.par.role === 'collab', e);
+    }
+    // ── report du livreur : auteur et date capturés avant setLvSt ──
+    {
+      const b = fausseBase(); b.etat = 'ok'; const L = bacLivreur(b);
+      const c = CMD({ date: '2026-12-20' }); L.bac.commandes = [c]; const t = TOURNEE('T18', '2026-12-18', [ARRET('#9001')]); L.bac.tournees = [t];
+      const ctx = L.bac.rptContexte('#9001', c);
+      c.date = '2026-12-25'; L.bac.livNom = 'AUTRE';
+      L.bac.rptApresReportLivreur(t, t.stops[0], c, 'reporté', '', { ok: true }, ctx); await attendre();
+      const x = L.bac.rptAttente()[0];
+      test('report du livreur : « avant » et livreur = ceux du moment du report (session changée ensuite : entrée gardée pour RANOU)', !!x && x.e.avant === '2026-12-20' && x.e.par.nom === 'RANOU', x);
+    }
+    // ── raccordements : contexte capturé AVANT l'appel asynchrone, transmis au rappel ──
+    {
+      const sc = extraireFonction('function saveCmd()');
+      const iCtx = sc.indexOf("rptContexte(cmdData.id"), iSave = sc.indexOf('sbSaveCommande(cmdData).then(function(r){ _rptFait');
+      test('fiche : contexte (confirmation comprise) capturé AVANT sbSaveCommande et transmis au rappel', iCtx > 0 && iCtx < iSave && /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx\)/.test(sc) && /_rptNouvelle, \{ leve: true \}, _rptCtx\)/.test(sc));
+      const aj = extraireFonction('async function suiviValiderAjoutTournee()');
+      test('ajout à une tournée : contexte capturé pour chaque commande AVANT les enregistrements, transmis', /_rptDates\.push\(\[c\.id, c\.date \|\| '', \(typeof rptContexte/.test(aj) && /rptApresChangementDate\(_rptDates\[k\]\[0\], _rptDates\[k\]\[1\], date, _rptRes, _rptDates\[k\]\[2\]\)/.test(aj));
+      const cs = extraireFonction('function chgStatut(id, st, _annOk)');
+      test('statut du bureau : contexte capturé AVANT sbSaveCommande, transmis', cs.indexOf('rptContexte(') > 0 && cs.indexOf('rptContexte(') < cs.indexOf('var _pSc = Promise.resolve(sbSaveCommande(c))') && /rptApresStatutBureau\(c, ancienStatut, st, res, _rptCtx\)/.test(cs));
+      const lv = extraireFonction('function lvValiderReport()');
+      test('report du livreur : contexte capturé AVANT setLvSt, transmis', lv.indexOf('rptContexte(') > 0 && lv.indexOf('rptContexte(') < lv.indexOf('setLvSt(') && /rptApresReportLivreur\(t, s, c, statutRt, v\.date, res, _rptCtx\)/.test(lv));
     }
   }
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');

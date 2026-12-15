@@ -10676,10 +10676,15 @@ function rptNettoyer(liste) {
 }
 // Base d'abord (ses entrées portent le rôle vérifié par la base), puis celles de l'appareil pas encore envoyées
 function rptFusion(base, appareil) { return rptNettoyer([].concat(Array.isArray(base) ? base : [], Array.isArray(appareil) ? appareil : [])); }
+// v7.5.219 (retour 5, angles morts) : une entrée créée MAINTENANT reçoit en plus un numéro propre à l'appareil : deux actions
+// distinctes dans la même milliseconde (deux enregistrements rapides) ne sont plus confondues ; la même entrée renvoyée garde
+// son identifiant (il est fixé à la création, puis rejoué tel quel).
+var _rptSeq = 0;
 function rptCreer(type, de, vers, par, quand, tournee, id) {
   var q = quand || new Date().toISOString();
   var d = rptDateOk(de) ? de : null, v = rptDateOk(vers) ? vers : null;
-  return { id: id || [type, tournee || '', d || '', v || '', q].join('|'), type: type, de: d, vers: v,
+  var suffixe = quand ? '' : '|' + (++_rptSeq).toString(36) + Math.random().toString(36).slice(2, 6);
+  return { id: id || [type, tournee || '', d || '', v || '', q].join('|') + suffixe, type: type, de: d, vers: v,
     par: { role: (par && par.role) || '', nom: (par && par.nom) || '' }, quand: q, tournee: tournee || null };
 }
 // Report du livreur : même arrêt, même résultat, même date = même identifiant (double clic, revalidation : rien en double)
@@ -11116,16 +11121,27 @@ function rptDepuisLigne(r) {
   if (!Array.isArray(r.reports)) return;
   rptMemoriser(r.id, r.reports); RPT_COLONNE = true;
 }
+// v7.5.219 (avis Codex sur 3e1e014, retour 5) : CONTEXTE d'un enregistrement, capturé AVANT l'appel asynchrone (sbSaveCommande,
+// setLvSt) et transmis au rappel : rôle et auteur de la session, date de la commande à cet instant et, sur demande (fiche, ajout à une
+// tournée), la confirmation « Fixer la date » de CETTE commande, PRISE à cet instant (rptPrendreConfirmation : elle ne peut plus servir
+// à un autre enregistrement, et l'ouverture d'une autre fiche avant la réponse ne l'annule plus). Le rappel ne relit plus l'état global.
+function rptPrendreConfirmation(cmdId) { if (!cmdId || RPT_FIXER !== cmdId) return false; RPT_FIXER = null; return true; }
+function rptContexte(cmdId, c, opts) {
+  var r = (typeof role !== 'undefined' && role) ? String(role) : '';
+  return { role: r, par: rptPar(), date: (c && rptDateOk(c.date)) ? c.date : null, confirmer: !!(opts && opts.confirmer) && rptPrendreConfirmation(cmdId) };
+}
 // Raccordements : report du livreur (fenêtre « Livraison reportée » / « Client absent »)
 // res = résultat de l'enregistrement du statut (v7.5.219, avis Codex sur a4c4d3c, point 3 : même contrôle que le bureau ;
 // { leve: true } = promesse rejetée → inscrit seulement si la commande attend dans la file). Toujours lié (envoyé après l'acceptation).
-function rptApresReportLivreur(t, s, c, statut, date, res) {
+// ctx = contexte capturé avant setLvSt (retour 5) ; absent = capturé maintenant (ancien appel).
+function rptApresReportLivreur(t, s, c, statut, date, res, ctx) {
   if (!t || !s || !s.cmdId) return;
+  if (!ctx) ctx = rptContexte(s.cmdId, c);
   if (!rptLienEnregistrement(s.cmdId, res === undefined ? null : res)) return;
   var type = statut === 'absent' ? 'absent' : 'report';
-  var de = rptDateOk(t.date) ? t.date : (c && rptDateOk(c.date) ? c.date : null), vers = rptDateOk(date) ? date : null;
-  var e = rptCreer(type, de, vers, rptPar(), null, t.id, rptIdAction(s.cmdId, rptIdLivreur(s.cmdId, t.id, type, de, vers)));
-  if (c && rptDateOk(c.date)) e.avant = c.date; // point 1 (retour 4) : date de la commande au moment du report
+  var de = rptDateOk(t.date) ? t.date : ctx.date, vers = rptDateOk(date) ? date : null;
+  var e = rptCreer(type, de, vers, ctx.par, null, t.id, rptIdAction(s.cmdId, rptIdLivreur(s.cmdId, t.id, type, de, vers)));
+  if (ctx.date) e.avant = ctx.date; // point 1 (retour 4) : date de la commande au moment du report
   rptNoter(s.cmdId, e, { lie: true }); // point B : envoyée après l'acceptation du statut
 }
 // v7.5.219 (avis Codex sur 2867452, points 1 et 2) : trace du BUREAU liée au RÉSULTAT RÉEL de l'enregistrement de la commande
@@ -11140,27 +11156,29 @@ function rptLienEnregistrement(cmdId, res) {
   return {};                                                                    // accepté
 }
 // Statut « reporté » posé au bureau (fiche commande), d'après le résultat de l'enregistrement (res)
-function rptApresStatutBureau(c, ancien, st, res) {
+function rptApresStatutBureau(c, ancien, st, res, ctx) {
   if (!c || !c.id || st !== 'reporté' || ancien === 'reporté') return;
+  if (!ctx) ctx = rptContexte(c.id, c); // retour 5 : date et auteur du moment de l'enregistrement
   var lien = rptLienEnregistrement(c.id, res); if (!lien) return;
-  var tid = null;
-  try { (typeof tournees !== 'undefined' && Array.isArray(tournees) ? tournees : []).some(function(t) { if (t && t.date === c.date && Array.isArray(t.stops) && t.stops.some(function(s) { return s && s.cmdId === c.id; })) { tid = t.id; return true; } return false; }); } catch (e) {}
-  var e = rptCreer('report', c.date, null, rptPar(), null, tid);
-  if (rptDateOk(c.date)) e.avant = c.date; // point 1 (retour 4)
+  var tid = null, dOrig = ctx.date;
+  try { (typeof tournees !== 'undefined' && Array.isArray(tournees) ? tournees : []).some(function(t) { if (t && dOrig && t.date === dOrig && Array.isArray(t.stops) && t.stops.some(function(s) { return s && s.cmdId === c.id; })) { tid = t.id; return true; } return false; }); } catch (e) {}
+  var e = rptCreer('report', dOrig, null, ctx.par, null, tid);
+  if (dOrig) e.avant = dOrig; // point 1 (retour 4)
   rptNoter(c.id, e, lien);
 }
 // Changement de la date de livraison (fiche, ajout à une tournée du Suivi) ; une première date posée n'est pas un changement
-function rptApresChangementDate(cmdId, ancienne, nouvelle, res) {
-  if (typeof role !== 'undefined' && role === 'livreur') return; // changement de date = bureau seulement (avis Codex sur 2710884, point 5 ; la base le refuse aussi)
-  // v7.5.219 (avis Codex sur a4c4d3c, point 2) : « Fixer la date » arme une CONFIRMATION pour cette commande (RPT_FIXER), consommée
+function rptApresChangementDate(cmdId, ancienne, nouvelle, res, ctx) {
+  // retour 5 : ctx = contexte capturé AVANT l'enregistrement (rôle, auteur, confirmation prise) ; absent = capturé maintenant (ancien appel)
+  if (!ctx) ctx = rptContexte(cmdId, null, { confirmer: true });
+  if (ctx.role === 'livreur') return; // changement de date = bureau seulement (avis Codex sur 2710884, point 5 ; la base le refuse aussi)
+  // v7.5.219 (avis Codex sur a4c4d3c, point 2) : « Fixer la date » arme une CONFIRMATION pour cette commande (RPT_FIXER), prise
   // au premier enregistrement de cette commande : date identique = trace « date confirmée » (de = vers) ; sans elle, rien
-  var confirmer = !!cmdId && RPT_FIXER === cmdId;
-  if (confirmer) RPT_FIXER = null;
+  var confirmer = !!ctx.confirmer;
   if (!cmdId) return;
   if (String(ancienne || '') === String(nouvelle || '')) {
     if (!confirmer || !rptDateOk(nouvelle)) return;
     var lienC = rptLienEnregistrement(cmdId, res); if (!lienC) return;
-    rptNoter(cmdId, rptCreer('date', nouvelle, nouvelle, rptPar(), null, null), lienC);
+    rptNoter(cmdId, rptCreer('date', nouvelle, nouvelle, ctx.par, null, null), lienC);
     return;
   }
   var lien = rptLienEnregistrement(cmdId, res); if (!lien) return;
@@ -11171,10 +11189,10 @@ function rptApresChangementDate(cmdId, ancienne, nouvelle, res) {
     var c = (typeof commandes !== 'undefined' && Array.isArray(commandes)) ? commandes.find(function(x) { return x && x.id === cmdId; }) : null;
     var reportee = rptTraces(cmdId).some(rptEstReport) || !!(c && (c.statut === 'reporté' || c.statut === 'absent'));
     if (!reportee) return;
-    rptNoter(cmdId, rptCreer('date', null, nouvelle, rptPar(), null, null), lien);
+    rptNoter(cmdId, rptCreer('date', null, nouvelle, ctx.par, null, null), lien);
     return;
   }
-  rptNoter(cmdId, rptCreer('date', ancienne, nouvelle, rptPar(), null, null), lien);
+  rptNoter(cmdId, rptCreer('date', ancienne, nouvelle, ctx.par, null, null), lien);
 }
 // « Fixer la date » : la modification habituelle de la commande (même chemin : SMS de tournée, tournée de la nouvelle date, trace)
 var RPT_FIXER = null; // commande dont la date est à CONFIRMER au prochain enregistrement (point 2, retour 4)
@@ -12846,7 +12864,7 @@ async function suiviValiderAjoutTournee() {
     var tourneesAMaj = [];
     var _rptDates = []; // 14/12/2026 (suivi des reports) : anciennes dates, consignées après l'enregistrement
     cmds.forEach(function(c){
-      _rptDates.push([c.id, c.date || '']);
+      _rptDates.push([c.id, c.date || '', (typeof rptContexte === 'function') ? rptContexte(c.id, c, { confirmer: true }) : null]); // v7.5.219 (retour 5) : contexte capturé avant les enregistrements
       c.date = date;
       tournees.forEach(function(autre){
         if (autre.id === t.id || !Array.isArray(autre.stops)) return;
@@ -12863,7 +12881,7 @@ async function suiviValiderAjoutTournee() {
     for (var k = 0; k < cmds.length; k++) {
       var _rptRes = null;
       try { _rptRes = await sbSaveCommande(cmds[k]); } catch (_e) { _rptRes = { leve: true }; } // v7.5.219 : erreur levée transmise (avis Codex sur 2867452, point 1)
-      if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(_rptDates[k][0], _rptDates[k][1], date, _rptRes); } catch (_e) {} }
+      if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(_rptDates[k][0], _rptDates[k][1], date, _rptRes, _rptDates[k][2]); } catch (_e) {} }
     }
     try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(_e) {}
     // Reset selection + UI
@@ -13925,7 +13943,9 @@ function saveCmd() {
     closeModal('m-cmd');
     // 14/12/2026 (suivi des reports) : un changement de la date de livraison est consigné (ancienne → nouvelle, qui, quand) après un enregistrement accepté
     var _rptFait = false; // v7.5.219 (avis Codex sur 2867452, points 1 et 2) : trace liée au résultat réel, inscrite une seule fois
-    sbSaveCommande(cmdData).then(function(r){ _rptFait = true; if (r && r.definitif) return; if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, cmdData.date, r); } catch(e) {} } if (!r || r.ok !== false) showSync('✅ Commande sauvegardée', 'ok'); return paiAvanceAppliquer(cmdData.id, _paiAvance); }) /* v7.5.135 : refus définitif = rien de plus */.catch(function(){ showSync('⚠️ Erreur sync commande', 'err'); if (!_rptFait && typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, cmdData.date, { leve: true }); } catch(e) {} } }); // Sync Supabase — AVANT renderDash ; erreur levée : trace seulement si la commande attend dans la file
+    var _rptCtx = (typeof rptContexte === 'function') ? rptContexte(cmdData.id, { date: _ancienneDateLiv }, { confirmer: true }) : null; // retour 5 : capturé AVANT l'envoi
+    var _rptNouvelle = cmdData.date; // retour 5 : nouvelle date figée à l'envoi (l'objet peut être modifié par le temps réel avant la réponse)
+    sbSaveCommande(cmdData).then(function(r){ _rptFait = true; if (r && r.definitif) return; if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx); } catch(e) {} } if (!r || r.ok !== false) showSync('✅ Commande sauvegardée', 'ok'); return paiAvanceAppliquer(cmdData.id, _paiAvance); }) /* v7.5.135 : refus définitif = rien de plus */.catch(function(){ showSync('⚠️ Erreur sync commande', 'err'); if (!_rptFait && typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, { leve: true }, _rptCtx); } catch(e) {} } }); // Sync Supabase — AVANT renderDash ; erreur levée : trace seulement si la commande attend dans la file
     // v7.5.90 : la date de livraison a changé (= report) -> réinitialiser les drapeaux SMS
     // de tournée pour que le client reçoive bien veille + départ pour sa NOUVELLE date.
     if (cmdData.date && _ancienneDateLiv && cmdData.date !== _ancienneDateLiv) {
@@ -14250,6 +14270,7 @@ function chgStatut(id, st, _annOk) {
   // (revue native P2 sur 3aba95e) deux essais qui se chevauchent : la remise n'est faite que si CET essai est encore celui dont
   // l'écran porte le statut (statutEssaiRegler compare sa génération à la génération courante de la commande). Refus d'un essai
   // dépassé par un plus récent : rien n'est remis (ni statut, ni arrêt, ni demande de déduction du stock).
+  var _rptCtx = (typeof rptContexte === 'function') ? rptContexte(c && c.id, { date: c && c.date }) : null; // v7.5.219 (retour 5) : capturé AVANT l'envoi
   var _pSc = Promise.resolve(sbSaveCommande(c)).then(function(res) {
     var _refus = !!(res && res.ok === false && res.definitif);
     var _rem = statutEssaiRegler(id, _essai, _refus);
@@ -14258,7 +14279,7 @@ function chgStatut(id, st, _annOk) {
     // essai refusé sans remise, dépassé par un plus récent)
     if (_refus) { try { var _k = c.historique ? c.historique.indexOf(_hist) : -1; if (_k > -1) c.historique.splice(_k, 1); } catch(e) {} }
     // 14/12/2026 (suivi des reports) : « reporté » posé au bureau → trace « date à fixer » (jamais pour un statut refusé par la base)
-    if (!_refus && typeof rptApresStatutBureau === 'function') { try { rptApresStatutBureau(c, ancienStatut, st, res); } catch(e) {} } // v7.5.219 : liée au résultat réel
+    if (!_refus && typeof rptApresStatutBureau === 'function') { try { rptApresStatutBureau(c, ancienStatut, st, res, _rptCtx); } catch(e) {} } // v7.5.219 : liée au résultat réel
     return res;
   }); // Sync Supabase
   if (st === 'livré') stkDemanderDeduction(c, _pSc); // v7.5.197 : après l'enregistrement du « livré »
@@ -15881,11 +15902,12 @@ function lvValiderReport() {
   var statutRt = cible.statut === 'absent' ? 'absent' : 'reporté';
   if (c && v.date) c.instr = (String(c.instr || '') + (statutRt === 'absent' ? ' 🔔 Client absent — à reporter au ' : ' 📅 Report demandé par le client au ') + fmtDate(v.date) + ' (' + (livNom || role || '') + ', ' + new Date().toLocaleDateString('fr-FR') + ').').trim();
   lvFermerReport();
+  var _rptCtx = (typeof rptContexte === 'function') ? rptContexte(s.cmdId, c) : null; // v7.5.219 (retour 5) : capturé AVANT setLvSt
   var _pSt = setLvSt(cible.tid, cible.idx, statutRt);
   // 14/12/2026 (suivi des reports) : trace durable sur la commande (date facultative : vide = « à fixer » par le bureau).
   // v7.5.219 (avis Codex sur 2710884, point 4) : notée seulement si le statut n'est PAS refusé définitivement par la base
   // (hors ligne / en file d'attente = pas un refus : trace gardée, elle partira avec le statut)
-  var _rptNoter = function(res) { if (res && res.ok === false && res.definitif) return; if (typeof rptApresReportLivreur === 'function') { try { rptApresReportLivreur(t, s, c, statutRt, v.date, res); } catch(e) { console.warn('[reports] livreur :', e && e.message); } } };
+  var _rptNoter = function(res) { if (res && res.ok === false && res.definitif) return; if (typeof rptApresReportLivreur === 'function') { try { rptApresReportLivreur(t, s, c, statutRt, v.date, res, _rptCtx); } catch(e) { console.warn('[reports] livreur :', e && e.message); } } };
   // v7.5.219 (avis Codex sur a4c4d3c, point 3) : promesse REJETÉE = { leve: true } (trace seulement si la commande attend dans la file)
   if (_pSt && typeof _pSt.then === 'function') _pSt.then(_rptNoter, function() { _rptNoter({ leve: true }); }); else _rptNoter(null);
 }
