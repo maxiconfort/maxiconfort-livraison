@@ -258,6 +258,29 @@ essai('attribution unique', () => {
   test('Retour de tournée (rtInfosTournee, aussi utilisé par la page Encaissements simple) lit getCmdsLivresParTournee (même attribution)', /getCmdsLivresParTournee\(t\)/.test(src));
 });
 
+console.log('\n13. DÉCISION DE BORHEN (6e avis, point 1) : ATTRIBUTION UNIQUE AUSSI POUR LES TOURNÉES SANS ARRÊT DÉTAILLÉ');
+essai('règle de secours', () => {
+  const b = nouveauBac();
+  const S1 = CMD('#S1', 100, { date: '2026-12-14' }), S2 = CMD('#S2', 50, { date: '2026-12-15' }), S3 = CMD('#S3', 30, { date: '2026-12-13' }), S4 = CMD('#S4', 20, { date: '2026-12-14' });
+  b.commandes = [S1, S2, S3, S4];
+  b.tournees = [
+    T('T-A1', '2026-12-15', ['#S1']), T('T-V1', '2026-12-14', []),          // #S1 : arrêt livré dans T-A1 (15) ; T-V1 (14, sans arrêt) la réclamait aussi
+    T('T-V2', '2026-12-15', []), T('T-V3', '2026-12-15', []),               // #S2 : deux tournées sans arrêt, même jour → T-V3 (identifiant le plus grand)
+    T('T-A0', '2026-12-13', ['#S3']), T('T-V0', '2026-12-13', []),          // #S3 : avant le départ, arrêt livré dans T-A0 : T-V0 ne la prend pas
+    T('T-A4', '2026-12-13', ['#S4']),                                        // #S4 : arrêt livré le 13 (jour différent), T-V1 (14, sans arrêt) ne la prend pas
+  ];
+  const ids = (t) => b.getCmdsLivresParTournee(b.tournees.find((x) => x.id === t)).map((c) => c.id).sort().join(',');
+  test('commande à arrêt livré (T-A1) ET réclamée par une tournée sans arrêt (T-V1) : seulement T-A1', ids('T-A1') === '#S1' && !/#S1/.test(ids('T-V1')), { a1: ids('T-A1'), v1: ids('T-V1') });
+  test('deux tournées sans arrêt, même jour et même livreur : une seule (T-V3, identifiant le plus grand)', ids('T-V3') === '#S2' && ids('T-V2') === '', { v2: ids('T-V2'), v3: ids('T-V3') });
+  test('avant le départ (13) : T-A0 garde #S3, T-V0 ne la reprend pas', ids('T-A0') === '#S3' && ids('T-V0') === '');
+  test('jours différents : #S4 livrée le 13 (T-A4) jamais reprise par la tournée sans arrêt du 14 (T-V1 vide)', ids('T-A4') === '#S4' && ids('T-V1') === '', ids('T-V1'));
+  const r = b.caisseTotaux({ tournees: b.tournees, depenses: [], remises: {} });
+  test('Collectées depuis le départ : 150 € (#S1 100 + #S2 50), jamais compté deux fois', r.collectees === 150 && r.enAttente === 150, r);
+  b.caissesRemises = { 't_T-A1': { validee: true }, 't_T-V1': { validee: true }, 't_T-V2': { validee: true }, 't_T-V3': { validee: true } };
+  test('page Santé = Caisse générale : 150 € (toutes les tournées validées, aucun double compte)', b.santeCalculerCaisseEspeces() === 150, b.santeCalculerCaisseEspeces());
+  test('aucune commande « sans tournée »', b.caisseEspecesOrphelines(b.commandes, b.tournees, { aujourdhui: '2026-12-31' }).montant === 0);
+});
+
 console.log('\n10. AVIS CODEX SUR 3eef305 (point 4) : SOLDE NÉGATIF AFFICHÉ, JAMAIS 0 €');
 essai('solde négatif', () => {
   const b = nouveauBac();

@@ -17319,8 +17319,19 @@ function getCmdsLivresParTournee(t) {
   // existent mais dont aucun n'est livré (tous reportés / échoués) ne « prend » plus les commandes livrées du même jour et du même
   // livreur : une commande reportée puis livrée ailleurs était comptée dans cette tournée (parfois archivée avant le départ).
   if (t.stops.some(function(s){ return s && (s.cmdId || s.client); })) return [];
+  // v7.5.217 (décision de Borhen sur le 6e avis, point 1) : ATTRIBUTION UNIQUE aussi ici. (a) une commande déjà attribuée à une
+  // tournée par un arrêt « livré » (cmdId) n'est JAMAIS reprise par date + livreur ; (b) entre plusieurs tournées sans arrêt
+  // détaillé du même jour et du même livreur, une seule la prend : l'identifiant le plus grand (déterministe).
+  var liste = (typeof tournees !== 'undefined' && Array.isArray(tournees)) ? tournees : [t];
+  var tid = String(t.id);
+  var autrePrioritaire = liste.some(function(x) {
+    return x && x !== t && x.id != null && String(x.id) > tid && x.date === t.date && x.livreur === t.livreur && Array.isArray(x.stops)
+      && !x.stops.some(function(s){ return s && (s.cmdId || s.client); });
+  });
+  if (autrePrioritaire) return [];
+  var attrS = caisseAttributionTournees(liste);
   return commandes.filter(function(c){
-    return c.livreur === t.livreur && c.date === t.date && c.statut === 'livré';
+    return c.livreur === t.livreur && c.date === t.date && c.statut === 'livré' && !attrS[c.id];
   });
 }
 
