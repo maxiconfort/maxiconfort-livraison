@@ -234,6 +234,30 @@ essai('période et signalement', () => {
     /livreesToutes = \(commandes \|\| \[\]\)\.filter/.test(src) && /caisseEspecesOrphelines\(livreesToutes, tournees, \{ range: range \}\)/.test(src), src.slice(src.indexOf('caisseEspecesOrphelines') - 300, src.indexOf('caisseEspecesOrphelines') + 120));
 });
 
+console.log('\n12. AVIS SUR ac30dd5 (point 2) : UNE COMMANDE = UNE SEULE TOURNÉE (attribution unique, tous les écrans)');
+essai('attribution unique', () => {
+  const b = nouveauBac();
+  const D1 = CMD('#D1', 100, { date: '2026-12-14' }), D2 = CMD('#D2', 50, { date: '2026-12-14' }), D3 = CMD('#D3', 40, { date: '2026-12-13' });
+  b.commandes = [D1, D2, D3];
+  b.tournees = [
+    T('T-1', '2026-12-14', ['#D1']), T('T-2', '2026-12-15', ['#D1']),     // jours différents : la plus récente (T-2)
+    T('T-a', '2026-12-14', ['#D2']), T('T-b', '2026-12-14', ['#D2']),     // même jour : identifiant le plus grand (T-b)
+    T('T-0', '2026-12-13', ['#D3']), T('T-3', '2026-12-14', ['#D3']),     // avant / après le départ : celle du 14 (T-3)
+  ];
+  const ids = (t) => b.getCmdsLivresParTournee(b.tournees.find((x) => x.id === t)).map((c) => c.id).join(',');
+  test('jours différents : la commande est dans la tournée la plus récente seulement', ids('T-1') === '' && ids('T-2') === '#D1', { t1: ids('T-1'), t2: ids('T-2') });
+  test('même jour : une seule tournée, choix déterministe (identifiant le plus grand)', ids('T-a') === '' && ids('T-b') === '#D2', { a: ids('T-a'), b: ids('T-b') });
+  test('avant / après le départ : comptée une fois, dans la tournée du 14', ids('T-0') === '' && ids('T-3') === '#D3');
+  const r = b.caisseTotaux({ tournees: b.tournees, depenses: [], remises: {} });
+  test('Collectées / En attente : 190 € (100 + 50 + 40), jamais compté deux fois (330 avant)', r.collectees === 190 && r.enAttente === 190, r);
+  b.caissesRemises = { 't_T-2': { validee: true }, 't_T-b': { validee: true }, 't_T-3': { validee: true } };
+  test('page Santé = Caisse générale : 190 € (même attribution)', b.santeCalculerCaisseEspeces() === 190 && b.caisseTotaux({ tournees: b.tournees, depenses: [], remises: b.caissesRemises }).solde === 190, b.santeCalculerCaisseEspeces());
+  test('date de livraison effective = tournée attribuée (T-2 : 15)', b.caisseDateLivraison(D1, b.tournees) === '2026-12-15' && b.caisseDateLivraison(D2, b.tournees) === '2026-12-14');
+  test('aucune des commandes n\'est « sans tournée »', b.caisseEspecesOrphelines(b.commandes, b.tournees, { aujourdhui: '2026-12-31' }).montant === 0);
+  const src = extraireFonction('function rtInfosTournee(t)');
+  test('Retour de tournée (rtInfosTournee, aussi utilisé par la page Encaissements simple) lit getCmdsLivresParTournee (même attribution)', /getCmdsLivresParTournee\(t\)/.test(src));
+});
+
 console.log('\n10. AVIS CODEX SUR 3eef305 (point 4) : SOLDE NÉGATIF AFFICHÉ, JAMAIS 0 €');
 essai('solde négatif', () => {
   const b = nouveauBac();

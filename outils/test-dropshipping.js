@@ -340,6 +340,15 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     bac.depenses = [{ id: 'drop-32', montant: 185, modePaie: 'Espèces' }];
     const fL = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: undefined })] });
     test('fiche, montant absent mais dépense « drop-<achat> » présente sur l\'appareil : payé 185 (repli local)', /payé <strong>185 €<\/strong>/.test(fL), fL);
+    // avis sur ac30dd5, point 1 : la base dit « introuvable » (champ présent mais NUL, ou depense_absente) : JAMAIS de repli sur une
+    // copie locale (peut-être périmée)
+    bac.depenses = [{ id: 'drop-32', montant: 222, modePaie: 'Espèces' }];   // copie locale périmée (fictive)
+    const fP = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: null })] });
+    test('fiche, base 049 : montant de dépense NUL (introuvable) + copie locale périmée 222 : « dépense de caisse introuvable », jamais 222', /dépense de caisse introuvable/.test(fP) && !/payé <strong>222/.test(fP), fP);
+    const fQ = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: undefined, depense_absente: true })] });
+    test('fiche : depense_absente vrai + copie locale : « dépense de caisse introuvable », jamais le repli local', /dépense de caisse introuvable/.test(fQ) && !/payé <strong>222/.test(fQ), fQ);
+    test('dropDepensePayee : champ absent → repli local (222) ; champ NUL ou depense_absente → null', bac.dropDepensePayee({ id: 32, depense_id: 'drop-32' }) === 222
+      && bac.dropDepensePayee({ id: 32, depense_id: 'drop-32', depense_montant: null }) === null && bac.dropDepensePayee({ id: 32, depense_id: 'drop-32', depense_absente: true }) === null);
     bac.depenses = [];
     const fM = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: 'abc' })] });
     test('fiche, montant de dépense mal formé : jamais affiché comme payé', /dépense de caisse introuvable/.test(fM) && !/payé <strong>(abc|NaN|222)/.test(fM), fM);

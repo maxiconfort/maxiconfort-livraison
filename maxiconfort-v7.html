@@ -6238,10 +6238,13 @@ function dropMontant(txt, lib) {
 // déduite de la caisse si espèces) : ancien achat 041 = TTC saisi, nouveau (049) et automatique (048) = HT payé. Jamais le TTC
 // comptable (montant_paye_ttc). Source : depense_montant renvoyé par la base (049), sinon la dépense « drop-<achat> » / « auto-<achat> »
 // présente sur l'appareil ; sinon null (inconnu : rien n'est inventé). Achat sans dépense (depense_id vide) : null.
+// (avis sur ac30dd5, point 1) champ ABSENT (base sans la 048/049) : repli sur l'appareil autorisé ; champ PRÉSENT (même nul ou mal
+// formé) ou depense_absente vrai : la base fait foi, JAMAIS de repli sur une copie locale (peut-être périmée) → null (introuvable).
 function dropDepensePayee(a, achatId) {
-  if (!a || a.depense_id === null) return null;
+  if (!a || a.depense_id === null || a.depense_absente === true) return null;
   var v = (a.depense_montant === null || a.depense_montant === undefined || a.depense_montant === '') ? NaN : Number(a.depense_montant);
   if (isFinite(v) && v > 0) return Math.round(v * 100) / 100;
+  if (a.depense_montant !== undefined) return null;
   var id = achatId != null ? achatId : a.id;
   if (id == null || typeof depenses === 'undefined' || !Array.isArray(depenses)) return null;
   var d = depenses.find(function(x) { return x && (x.id === 'drop-' + id || x.id === 'auto-' + id); });
@@ -17296,9 +17299,13 @@ function finFiltrerDep(du, au) {
 function getCmdsLivresParTournee(t) {
   if (!t || !Array.isArray(t.stops)) return [];
   // 1) Stops livres avec cmdId : matcher par cmdId
-  var stopLivresIds = t.stops.filter(function(s){ return s.statut === 'livré'; }).map(function(s){ return s.cmdId; }).filter(Boolean);
+  var stopLivresIds = t.stops.filter(function(s){ return s && s.statut === 'livré'; }).map(function(s){ return s.cmdId; }).filter(Boolean);
   if (stopLivresIds.length > 0) {
-    return commandes.filter(function(c){ return stopLivresIds.includes(c.id) && c.statut === 'livré'; });
+    // v7.5.217 (avis sur ac30dd5, point 2) : ATTRIBUTION UNIQUE — une commande livrée (arrêt « livré ») dans plusieurs tournées
+    // n'appartient qu'à UNE : la plus récente, à date égale l'identifiant le plus grand (caisseAttributionTournees). Tous les
+    // écrans (caisse générale, Retour de tournée, page Encaissements simple, page Santé) passent par ici : même total partout.
+    var attr = caisseAttributionTournees(typeof tournees !== 'undefined' ? tournees : [t]);
+    return commandes.filter(function(c){ return stopLivresIds.includes(c.id) && c.statut === 'livré' && (!attr[c.id] || attr[c.id] === String(t.id)); });
   }
   // 2) Fallback par client name (legacy : stops sans cmdId)
   var stopLivresClients = t.stops.filter(function(s){ return s.statut === 'livré'; }).map(function(s){ return (s.client||'').toLowerCase(); }).filter(Boolean);
@@ -17359,14 +17366,28 @@ function caisseJourLocal(s) {
 // commande créée le 12, livrée le 14). Par ordre : tournée où son arrêt est LIVRÉ (la plus récente), tournée de l'encaissement
 // (encaisseTournee), jour de l'encaissement au « Livré » (encaisseAt), date de livraison de la commande (date). Une date
 // antérieure à la création de la commande (dateCmd) est impossible : '' (ignorée, signalée à vérifier). Rien de valide : ''.
+// (avis sur ac30dd5, point 2) ATTRIBUTION UNIQUE : commande → identifiant de LA tournée qui la compte, parmi celles où son arrêt
+// (cmdId) est « livré » : date la plus récente (date valide avant date absente ou mal formée), à date égale l'identifiant le plus
+// grand (ordre des chaînes) : déterministe. Pure ; recalculée à chaque appel (aucun cache périmé).
+function caisseAttributionTournees(liste) {
+  var best = {};
+  (Array.isArray(liste) ? liste : []).forEach(function(t) {
+    if (!t || !Array.isArray(t.stops) || t.id == null) return;
+    var td = caisseDateIso(t.date), tid = String(t.id);
+    t.stops.forEach(function(s) {
+      if (!s || !s.cmdId || s.statut !== 'livré') return;
+      var b = best[s.cmdId];
+      if (!b || td > b.d || (td === b.d && tid > b.id)) best[s.cmdId] = { d: td, id: tid };
+    });
+  });
+  var r = {}; Object.keys(best).forEach(function(k) { r[k] = best[k].id; });
+  return r;
+}
 function caisseDateLivraison(c, listeTournees) {
   if (!c) return '';
   var l = Array.isArray(listeTournees) ? listeTournees : [], d = '';
-  l.forEach(function(t) {
-    var td = t && caisseDateIso(t.date);
-    if (!td || !Array.isArray(t.stops)) return;
-    if (t.stops.some(function(s) { return s && s.cmdId && s.cmdId === c.id && s.statut === 'livré'; }) && td > d) d = td;
-  });
+  var at = caisseAttributionTournees(l)[c.id];
+  if (at) { var ta = l.find(function(t) { return t && String(t.id) === at; }); d = (ta && caisseDateIso(ta.date)) || ''; }
   if (!d && c.encaisseTournee) { var te = l.find(function(t) { return t && t.id === c.encaisseTournee; }); d = (te && caisseDateIso(te.date)) || ''; }
   if (!d) d = caisseJourLocal(c.encaisseAt);
   if (!d) d = caisseDateIso(c.date);
