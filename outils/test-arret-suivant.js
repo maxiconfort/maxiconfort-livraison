@@ -4,9 +4,10 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 
 let ok = 0, ko = 0;
 const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' — ' + JSON.stringify(d) : '')); } };
 const tr = (d, f) => { const i = html.indexOf(d), j = html.indexOf(f, i); if (i < 0 || j < 0) throw new Error('introuvable ' + d); return html.slice(i, j); };
-const ctx = vm.createContext({});
+const COMMANDE = { id: 'C1', produit: 'Ensemble Hybrid Comfort 160×200 20 cm', lignes: [{ produit: 'Matelas Hybrid Comfort 160×200', qte: 1 }, { produit: 'Sommier tapissier 160×200', qte: 2 }] };
+const ctx = vm.createContext({ commandes: [COMMANDE], chargements: { C1: { 0: { charge: true, charge_par: 'Ranou' } } }, findCmdForStop: () => COMMANDE });
 const arrEsc = tr('function arrEsc(', '\n') + '\n';
-vm.runInContext(arrEsc + "var RT_RESULTATS = ['livré', 'reporté', 'absent'];" + tr('function rtArretValide(', '// Arrêts sans résultat') + tr('function lvVerrouilleSelonOrdre(', '// La tournée peut-elle être clôturée').replace(/function lvChecklistChargementHtml[^]*?\n}\n/, ''), ctx);
+vm.runInContext(arrEsc + "var RT_RESULTATS = ['livré', 'reporté', 'absent'];" + tr('function rtArretValide(', '// Arrêts sans résultat') + tr('function lvVerrouilleSelonOrdre(', '// La tournée peut-elle être clôturée'), ctx);
 const V = (stops, i) => { ctx.__s = stops; ctx.__i = i; return vm.runInContext('lvVerrouilleSelonOrdre(__s, __i)', ctx); };
 const D = (stops) => { ctx.__s = stops; return vm.runInContext('lvTourneeDemarree(__s)', ctx); };
 const C = (stops) => { ctx.__s = stops; return vm.runInContext('lvArretEnCours(__s)', ctx); };
@@ -40,6 +41,8 @@ test('ville suivie d\'un numéro ou d\'un mot de voie : rien', ville('1 rue A 77
 test('« France » seul, adresse sans code postal, vide, null : rien', ville('1 rue A 77400 France') === '' && ville('12 rue sans ville') === '' && ville('') === '' && ville(null) === '');
 test('AVIS CODEX : indications d\'accès collées à la ville : rien', ['75001 Paris porte secrète', '75001 Paris code porte ABCD', '75001 Paris interphone Martin', '75001 Paris digicode ABCD', '75001 Paris bâtiment A', '75001 Paris Interphone Martin', '75001 PARIS CODE 4521'].every((a) => ville(a) === ''), ['75001 Paris porte secrète', '75001 Paris code porte ABCD', '75001 Paris interphone Martin', '75001 Paris digicode ABCD'].map(ville));
 test('villes composées légitimes conservées', ville('1 rue A 78100 Saint-Germain en Laye') === 'Saint-Germain en Laye' && ville('1 rue A 93160 NOISY LE GRAND') === 'NOISY LE GRAND' && ville('1 rue A 95300 Pontoise') === 'Pontoise' && ville('1 rue A 77700 Magny-le-Hongre') === 'Magny-le-Hongre' && ville("1 rue A 78700 Conflans-Sainte-Honorine") === 'Conflans-Sainte-Honorine');
+test('AVIS CODEX 2 : « 75001 Paris DigicodeABCD » et mots collés / codes en majuscules : rien', ['75001 Paris DigicodeABCD', '75001 Paris ParisCode', '75001 Paris ABCD', '75001 PARIS ABCD', '75001 Paris code1234'].every((a) => ville(a) === ''), ['75001 Paris DigicodeABCD', '75001 Paris ABCD'].map(ville));
+test('villes légitimes toujours acceptées après durcissement', ['10 rue A 77400 Lagny sur Marne', '1 rue B 94120 Fontenay-sous-Bois', '2 rue C 91310 Montlhéry', '3 rue D 94240 L\'Haÿ-les-Roses', '4 rue E 93160 NOISY LE GRAND', '5 rue F 78100 Saint-Germain en Laye'].every((a) => ville(a) !== ''), ['10 rue A 77400 Lagny sur Marne', '1 rue B 94120 Fontenay-sous-Bois', '3 rue D 94240 L\'Haÿ-les-Roses', '4 rue E 93160 NOISY LE GRAND'].map(ville));
 test('texte trop long : rien', ville('1 rue A 77400 ' + 'x'.repeat(50)) === '');
 
 console.log('\n4. CONTENU RÉEL DE LA CARTE MASQUÉE');
@@ -57,6 +60,8 @@ test('tournée pas démarrée : tous « en-attente »', D(st('en-attente', 'en-a
 test('démarrée dès qu\'un arrêt est en route, arrivé, livré, reporté ou absent', ['en-route', 'arrivé', 'livré', 'reporté', 'absent'].every((s) => D(st('en-attente', s)) === true));
 test('la carte masquée affiche la liste de chargement qu\'on lui donne, avant le premier départ', (() => { ctx.__st = { client: 'X', adresse: '1 rue A 77400 Lagny' }; ctx.__c = '<div class="lv-checklist">📦 Chargement camion 0/1</div>'; const g = vm.runInContext("lvCarteMasqueeHtml(1, __st, '#888', __c)", ctx); return g.includes('lv-checklist') && g.includes('Lagny'); })());
 test('sans liste donnée (tournée démarrée), la carte reste réduite au nom et à la ville', !carte({ client: 'X', adresse: '1 rue A 77400 Lagny' }).includes('lv-checklist'));
+test('AVIS CODEX 3 : rendu RÉEL avant le départ (vraie commande, produits, cases à cocher) : exception voulue, et RIEN d\'autre ne fuit', (() => { ctx.__st = Object.assign({}, stop); const cl = vm.runInContext('lvChecklistChargementHtml(__st)', ctx); const g = (ctx.__c = cl, vm.runInContext("lvCarteMasqueeHtml(1, __st, '#888', __c)", ctx));
+  return /Matelas Hybrid Comfort/.test(g) && /Sommier tapissier/.test(g) && /type="checkbox"/.test(g) && /BENALI Salahdin/.test(g) && /Lagny sur Marne/.test(g) && !/0695661643|Jacques|77400|4521|3e|342|Espèces|#2362|appeler/.test(g); })());
 test('la checklist est une fonction à part (réutilisée par la carte complète)', /lvChecklistChargementHtml\(s\)\+/.test(html) && /function lvChecklistChargementHtml\(s\)/.test(html));
 
 console.log('\n4 ter. DÉBLOCAGE : ADMINISTRATEUR SEULEMENT');
@@ -64,6 +69,9 @@ const debloque = (r) => { const c2 = vm.createContext({ tournees: [{ id: 'T', st
   vm.runInContext("function sbSaveTournee() { appels++; } var localStorage = { setItem() {} }; function renderLivreur() {} function toast() {}" + tr('function lvDebloquerArret(', 'function lvBandeauSuiteHtml('), c2);
   vm.runInContext("lvDebloquerArret('T', 1)", c2); return c2.tournees[0].stops[1].debloque === true && c2.appels === 1; };
 test('admin : débloque et enregistre', debloque('admin') === true);
+test('AVIS CODEX : le déblocage garde la trace de qui et quand (enregistrée avec la tournée)', (() => { const c2 = vm.createContext({ tournees: [{ id: 'T', stops: [{ statut: 'en-attente' }, { statut: 'en-attente' }] }], role: 'admin', sauve: null });
+  vm.runInContext("function sbSaveTournee(t) { sauve = JSON.parse(JSON.stringify(t)); } var localStorage = { setItem() {} }; function renderLivreur() {} function toast() {}" + tr('function lvDebloquerArret(', 'function lvBandeauSuiteHtml('), c2);
+  vm.runInContext("lvDebloquerArret('T', 1)", c2); const s = c2.sauve && c2.sauve.stops[1]; return !!s && s.debloque === true && s.debloquePar === 'admin' && !isNaN(Date.parse(s.debloqueLe)); })());
 test('livreur, collaborateur, rôle vide ou inconnu : refusé, rien enregistré', ['livreur', 'collab', null, undefined, '', 'visiteur'].every((r) => debloque(r) === false));
 test('bouton 🔓 affiché seulement à l\'admin', /var verrouAdmin = role === 'admin' &&/.test(html));
 

@@ -15748,8 +15748,10 @@ function lvChecklistChargementHtml(s) {
 // v7.5.226 : la tournée est « démarrée » dès qu'un arrêt n'est plus « en-attente » (en route, arrivé, livré, reporté, absent…)
 function lvTourneeDemarree(stops) { return (stops || []).some(function(s) { return s && (s.statut || 'en-attente') !== 'en-attente'; }); }
 // Ville d'une adresse, seulement si on peut l'ISOLER sans risque : le texte qui suit le code postal, jusqu'à la première virgule.
-// Règle de structure : lettres, espaces, tirets et apostrophes seulement ; le 1er mot est libre, chaque mot suivant doit être une particule
-// (sur, en, le, la, de, du, des, sous, lès…) OU commencer par une majuscule (« Lagny sur Marne », « Saint-Germain en Laye », « NOISY LE GRAND »).
+// Règle de structure : lettres, espaces, tirets et apostrophes seulement ; 4 mots au plus ; aucune majuscule au milieu d'un mot ; le 1er mot est libre,
+// chaque mot suivant est une particule (sur, en, le, la, de, du, des, sous, lès…) OU un mot capitalisé (« Lagny sur Marne », « Saint-Germain en Laye »)
+// OU, si tout est en majuscules, un qualificatif connu (« NOISY LE GRAND »). LIMITE ASSUMÉE : sur un texte libre, un mot capitalisé inattendu
+// (« Paris Martin ») ne peut pas être distingué d'une ville composée ; la vraie solution est un champ « ville » structuré dans la commande.
 // « Paris porte secrète », « Paris code porte ABCD », « Paris interphone Martin » : refusés. Mots d'accès/de voie : refusés aussi.
 // Tout doute = chaîne vide, et la carte affiche « Adresse masquée » : on préfère ne rien montrer que montrer une adresse.
 function lvVilleDe(adresse) {
@@ -15760,11 +15762,16 @@ function lvVilleDe(adresse) {
   if (!/^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' -]*$/.test(c)) return '';
   if (/(^|[\s'-])(rue|avenue|av|bd|boulevard|chemin|route|impasse|all[ée]e|place|quai|cours|square|r[ée]sidence|b[âa]timent|bat|appartement|appt?|apt|etage|[ée]tage|escalier|lotissement|hameau|passage|voie|zone|za|zi|code|porte|portail|interphone|digicode|badge|sonnette|cl[ée]|cle|gardien|loge|cour|fond|droite|gauche|face|derri[èe]re|sous-sol|entr[ée]e|h[ée]bergement|chez)($|[\s'-])/i.test(c)) return '';
   if (/^france$/i.test(c)) return '';
-  var particules = /^(sur|en|le|la|les|de|du|des|d|l|sous|lès|les|lez|aux|au|et|saint|sainte|st|ste)$/i;
+  if (/[a-zà-ÿ][A-ZÀ-Ý]/.test(c)) return ''; // majuscule au milieu d'un mot (« DigicodeABCD », « ParisCode ») : jamais une ville
+  var particules = /^(sur|en|le|la|les|de|du|des|d|l|sous|lès|lez|aux|au|et|saint|sainte|st|ste)$/i;
+  var qualificatifs = /^(grand|grande|petit|petite|haut|haute|bas|basse|neuf|neuve|vieux|vieille|marne|seine|oise|roses|laye|bois|foret|forêt|rois|paris|ville|villes)$/i;
+  var toutMajuscules = c === c.toUpperCase();
   var mots = c.split(/\s+/);
-  if (mots.length > 6) return '';
+  if (mots.length > 4) return '';
   for (var i = 1; i < mots.length; i++) {
-    if (!particules.test(mots[i]) && !/^[A-ZÀ-Ý]/.test(mots[i])) return '';
+    var w = mots[i].replace(/^[dl]'/i, '');
+    if (particules.test(w)) continue;
+    if (toutMajuscules ? !qualificatifs.test(w) : !/^[A-ZÀ-Ý][a-zà-ÿ']+(-[A-Za-zà-ÿ']+)*$/.test(w)) return ''; // « Paris ABCD » : refusé
   }
   return c;
 }
@@ -16393,6 +16400,8 @@ function lvDebloquerArret(tid, idx) {
   var t = tournees.find(function(x) { return x.id === tid; });
   if (!t || !t.stops[idx] || role !== 'admin') return; // v7.5.226 : administrateur seulement (ni livreur, ni collaborateur, ni rôle inconnu)
   t.stops[idx].debloque = true;
+  t.stops[idx].debloquePar = role; // v7.5.226 : trace de qui a débloqué quel arrêt et quand, enregistrée avec la tournée en base
+  t.stops[idx].debloqueLe = new Date().toISOString();
   sbSaveTournee(t);
   try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch (e) {}
   renderLivreur();
