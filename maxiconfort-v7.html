@@ -4233,6 +4233,7 @@ async function offlineQueueFlush() {
   }
 }
 
+// v7.5.226 (16/12/2026, arrêt suivant masqué) : le livreur ne voit que le nom et la ville des arrêts à venir tant que l'arrêt précédent n'a pas de résultat ; bandeau « arrêt en cours » ; l'administrateur peut débloquer (🔓).
 // v7.5.224 (16/12/2026, « Livré » du livreur qui ne remontait pas à l'administrateur) : la file d'attente n'était rejouée qu'au retour
 // du réseau (événement « online ») et au démarrage. Un « Livré » mis en file par une coupure brève, un délai dépassé ou une erreur
 // du serveur alors que le téléphone se croyait en ligne restait donc bloqué jusqu'à la fermeture de l'appli. Reprise à chaque passage
@@ -15698,6 +15699,31 @@ function rtArretsAValider(stops) {
   (stops || []).forEach(function(s, i) { if (s && !rtArretValide(s)) liste.push({ idx: i, client: s.client || '', statut: s.statut || 'en-attente' }); });
   return liste;
 }
+// v7.5.226 (16/12/2026) : ARRÊT SUIVANT MASQUÉ. Le livreur suit l'ordre de la tournée : tant qu'un arrêt précédent n'a pas de résultat
+// (Livré, Reporté, Absent ou Annulé), les arrêts suivants « en-attente » n'affichent que le nom du client et la ville (ni adresse, ni
+// téléphone, ni code, ni note). Un arrêt déjà commencé (en route, arrivé…) ou débloqué par l'administrateur (s.debloque) reste visible.
+// Confort d'usage, pas un coffre-fort : les données restent dans le téléphone.
+function lvVerrouilleSelonOrdre(stops, i) {
+  var s = (stops || [])[i];
+  if (!s || s.debloque === true) return false;
+  if ((s.statut || 'en-attente') !== 'en-attente') return false;
+  for (var j = 0; j < i; j++) { if (stops[j] && !rtArretValide(stops[j])) return true; }
+  return false;
+}
+// Premier arrêt sans résultat = « arrêt en cours » (index, ou -1).
+function lvArretEnCours(stops) {
+  for (var j = 0; j < (stops || []).length; j++) { if (stops[j] && !rtArretValide(stops[j])) return j; }
+  return -1;
+}
+// Ville d'une adresse : ce qui suit le code postal ; sinon la dernière partie après une virgule ; sinon rien.
+function lvVilleDe(adresse) {
+  var a = String(adresse || '').trim();
+  var m = a.match(/\b\d{5}\b\s*,?\s*([^,\d][^,]*)/);
+  if (m && m[1].trim()) return m[1].trim();
+  var p = a.split(',').map(function(z) { return z.trim(); }).filter(Boolean);
+  if (p.length > 1) return p[p.length - 1].replace(/\b\d{5}\b/g, '').trim();
+  return '';
+}
 // La tournée peut-elle être clôturée ? Il faut au moins un arrêt, et un résultat sur chacun.
 function rtPeutCloturer(t) {
   var stops = (t && t.stops) || [];
@@ -16305,6 +16331,23 @@ function lvNaviguerTournee(sens) {
 }
 // NAVLV-FIN
 
+// v7.5.226 : bandeau d'alerte du livreur : quel arrêt attend un résultat avant que la suite apparaisse
+function lvDebloquerArret(tid, idx) {
+  var t = tournees.find(function(x) { return x.id === tid; });
+  if (!t || !t.stops[idx] || role === 'livreur') return;
+  t.stops[idx].debloque = true;
+  sbSaveTournee(t);
+  try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch (e) {}
+  renderLivreur();
+  toast('🔓 Arrêt débloqué pour le livreur', 'ok');
+}
+function lvBandeauSuiteHtml(t) {
+  if (role !== 'livreur' || LV_APERCU_ACTIF || !t || !t.stops) return '';
+  var cur = lvArretEnCours(t.stops);
+  if (cur < 0 || !t.stops.some(function(_, k) { return lvVerrouilleSelonOrdre(t.stops, k); })) return '';
+  return '<div style="background:#E8A100;color:#000;font-weight:800;font-size:15px;padding:12px 14px;border-radius:12px;margin-bottom:10px">👉 Arrêt en cours : n°'+(cur+1)+' — '+arrEsc(t.stops[cur].client)+'<div style="font-weight:600;font-size:13px;margin-top:4px">Mets Livré, Reporté ou Absent pour voir l\'adresse du suivant.</div></div>';
+}
+
 function renderLivreur() {
   var sel = document.getElementById('lv-tournee-select');
   var selectorWrap = document.getElementById('lv-selector-wrap');
@@ -16454,7 +16497,7 @@ function renderLivreur() {
 
   // v7.5.199 : pièces des commandes de la tournée (dropshipping), relues au plus une fois par minute ; nouvel affichage si elles changent
   if (role === 'livreur' && typeof dropChargerTournee === 'function') { try { dropChargerTournee(t, function() { if (typeof dropRafraichir === 'function') dropRafraichir(); }); } catch(e) {} }
-  document.getElementById('lv-list').innerHTML = ((typeof dropListeMatinHtml === 'function') ? dropListeMatinHtml(t) : '') + t.stops.map(function(s, i) { // v7.5.212 : liste du matin en tête
+  document.getElementById('lv-list').innerHTML = lvBandeauSuiteHtml(t) + ((typeof dropListeMatinHtml === 'function') ? dropListeMatinHtml(t) : '') + t.stops.map(function(s, i) { // v7.5.212 : liste du matin en tête
     var st  = s.statut || 'en-attente';
     var cfg = stColors[st] || stColors['en-attente'];
     var done = st === 'livré';
@@ -16462,6 +16505,8 @@ function renderLivreur() {
     var tel = s.tel || '';
     var waNum = tel.startsWith('0') ? '33'+tel.slice(1) : tel;
     var adresseNav = encodeURIComponent(s.adresse || '');
+    var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre(t.stops, i); // v7.5.226 : arrêt suivant masqué
+    var verrouAdmin = role !== 'livreur' && lvVerrouilleSelonOrdre(t.stops, i); // l'administrateur voit tout et peut débloquer
 
     // v7.5.78 : bandeau ROUGE bien visible si le client a un impératif horaire (créneau)
     var crenLbl = (!done) ? lvCreneauLabel(s) : '';
@@ -16498,8 +16543,9 @@ function renderLivreur() {
             (s.etaDebut?'<div style="font-size:12px;color:var(--t3);margin-top:2px">Créneau prévu : <strong>'+s.etaDebut+'</strong> – <strong>'+s.etaFin+'</strong></div>':'')+'</div>'+
           '<span class="bdg '+(cfg.bdg)+'">'+stLbl+'</span>'+
         '</div>'+
-        '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-lieu"></i></span><span>'+ arrEsc(s.adresse)+'</span></div>'+
-        (s.etage?'<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-immeuble"></i></span><span>'+s.etage+(s.asc==='Oui'?' <strong style="color:var(--green)">· Asc. ✓</strong>':'')+(s.code?' · Code : <strong>'+s.code+'</strong>':'')+'</span></div>':'')+
+        '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-lieu"></i></span><span>'+ (verrou ? '<strong>'+arrEsc(lvVilleDe(s.adresse) || 'Adresse masquée')+'</strong> · 🔒 adresse visible quand l\'arrêt précédent a un résultat' : arrEsc(s.adresse))+'</span></div>'+
+        (verrouAdmin ? '<div class="lv-info-row"><button class="btn btn-sm lv-debloquer-btn" data-tid="'+t.id+'" data-idx="'+i+'" style="background:var(--ol);color:var(--od);border:none">🔓 Débloquer pour le livreur</button></div>' : '')+
+        (s.etage && !verrou?'<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-immeuble"></i></span><span>'+s.etage+(s.asc==='Oui'?' <strong style="color:var(--green)">· Asc. ✓</strong>':'')+(s.code?' · Code : <strong>'+s.code+'</strong>':'')+'</span></div>':'')+
         '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-colis"></i></span><span><strong>'+s.produit+'</strong></span></div>'+
         // ── v7.1 : CHECKLIST CHARGEMENT ──
         (function(){
@@ -16532,7 +16578,7 @@ function renderLivreur() {
           return html;
         })()+
         (typeof rptArretHtml === 'function' ? rptArretHtml(t, s) : '')+ // 14/12/2026 : « Reporté du 12/12 » (client venu d'un report) / date à fixer
-        (s.instr?'<div style="background:var(--ol);border-radius:14px;padding:12px 14px;margin-top:10px;font-size:15px;color:var(--od);font-weight:500;display:flex;gap:10px;align-items:flex-start"><i class="icd icd-info"></i><span>'+s.instr+'</span></div>':'')+
+        (s.instr && !verrou?'<div style="background:var(--ol);border-radius:14px;padding:12px 14px;margin-top:10px;font-size:15px;color:var(--od);font-weight:500;display:flex;gap:10px;align-items:flex-start"><i class="icd icd-info"></i><span>'+s.instr+'</span></div>':'')+
 
         // ── Montant + mode paiement ──
         // v7.5.113 : commande du site -> bandeau impossible à manquer (« déjà payé en ligne,
@@ -16559,7 +16605,7 @@ function renderLivreur() {
       '</div>'+
 
       // ── Boutons contact ──
-      (done
+      (verrou ? '<div class="lv-done-banner" style="background:var(--ol);color:var(--od)">🔒 Mets Livré, Reporté ou Absent sur l\'arrêt précédent pour voir la suite</div>' : done
         ? '<div class="lv-done-banner">✅ Livré à '+(s.heure||'—')+' · Signé par '+arrEsc(s.signataire||s.client)+
             // v7.1 : Bouton annulation livraison (admin uniquement)
             (role === 'admin' ? '<button onclick="annulerLivraison(\''+t.id+'\','+i+')" style="margin-left:auto;padding:5px 10px;border-radius:8px;border:1.5px solid var(--rd);background:transparent;color:var(--rd);font-size:11px;font-weight:700;cursor:pointer;font-family:var(--font)">↩️ Annuler livraison</button>' : '') +
@@ -16652,6 +16698,10 @@ function renderLivreur() {
     sel.addEventListener('change', function() {
       chgStopPaie(sel.dataset.tid, parseInt(sel.dataset.idx), sel.value);
     });
+  });
+  // v7.5.226 : l'administrateur débloque un arrêt masqué
+  document.querySelectorAll('.lv-debloquer-btn').forEach(function(btn) {
+    btn.addEventListener('click', function() { lvDebloquerArret(btn.dataset.tid, parseInt(btn.dataset.idx)); });
   });
   // Appeler
   document.querySelectorAll('.lv-call-btn').forEach(function(btn) {
