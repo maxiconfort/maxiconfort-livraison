@@ -34,6 +34,12 @@ Le journal détaillé du projet (historique des versions, cas clients, SAV) est 
 - **alerte-gls-sans-scan** : colis dont l'étiquette a ≥ 24 h sans aucun événement autre que `DATA_RECEIVED` → 1 SMS/jour à Borhen (8 colis max) + copie complète sur Telegram, 1 alerte max par colis et par jour (`gls_alertes`), cache des colis pris en charge (`gls_colis`). Crons `alerte-gls-sans-scan-semaine` (18h Paris lun-ven) et `-samedi` (10h Paris), corps `{"creneau":true}`. Ignorer un colis : note « SANS SCAN OK 00Lxxxxx » (ou « SANS SCAN OK » seul = toute la commande). Test : `{"dryRun":true}`.
 - Migration : `supabase/migrations/021_gls_preuves_livraison_avis_litiges.sql`.
 
+## GLS : nombre de colis par produit (gls-create-shipment v5.19, 16/12/2026)
+- Table `MULTICOLIS_RULES` (premier motif reconnu gagne, chaque ligne × quantité). **Lit NICO = 2 colis** `[6, 15]` quelle que soit la taille (règle Borhen du 16/12, cas #2287) ; vendu avec matelas `[6, 15, 15]`. Lit Coffre `[18, 18]` / avec matelas `[18, 18, 15]`.
+- Désignation propre à chaque colis (`designationColis`, v5.18) : « LIT NICO 160x200 NOIR (1/2) », « (2/2) ».
+- Tests : `node outils/test-colis-nico.js` et `node outils/test-designation-colis.js`.
+- ⚠️ Une fonction edge n'est pas déployée par la fusion : déploiement séparé, sur GO de Borhen.
+
 ## Demandes d'avis : automatique pour RANOU seulement (décision Borhen du 13/10/2026)
 - `sms-avis` v2.2 et `sms-avis-relance` v2.3 : l'envoi automatique et les relances ne concernent que les commandes livrées par notre équipe (colonne `transporteur` = RANOU ; fonction `envoiAutomatiqueAutorise` de `_shared/avis-garde.ts`). GLS et tout autre transporteur : `skip_sur_validation`, rien ne part tout seul et aucune relance.
 - GLS : une liste est soumise à Borhen, qui dit à qui envoyer. Envoi des fiches validées : `sms-avis` avec `{"valides":["#NNNN",...]}` (une seule demande, toutes les autres gardes restent actives ; `"dryRun":true` pour un essai à blanc). Le script qui prépare la liste est dans le dépôt privé du site (`avis/liste_avis_gls.js`).
