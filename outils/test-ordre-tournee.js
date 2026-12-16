@@ -75,6 +75,9 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('AVIS CODEX : créneau structuré (imperatif, creneauDebut, creneauFin) dans la signature', sg({}) !== sg({ imperatif: true, creneauFin: '09:30' }) && sg({ creneauDebut: '13:00' }) !== sg({ creneauDebut: '14:00' }) && sg({ creneauFin: '12:00' }) !== sg({ creneauFin: '13:00' }));
   test('AVIS CODEX : modifier ce créneau après la passe : on réordonne', (() => { const l = [rang('#1', 1), rang('#2', 2), rang('#3', 3)]; l[2].imperatif = true; l[2].creneauFin = '09:30'; return L.pourquoiIgnorer(tour(l), aj) === null; })());
 
+  test('AVIS CODEX : livreur ou domicile changé après la passe : on réordonne (autre point d\'arrivée)', (() => { const l = () => [rang('#1', 1), rang('#2', 2), rang('#3', 3)].map((st) => Object.assign(st, { ordreAutoSig: L.signatureArret(st, 'RANOU|Conflans') }));
+    return L.pourquoiIgnorer(tour(l()), aj, 'RANOU|Conflans') !== null && L.pourquoiIgnorer(tour(l()), aj, 'AUTRE|Conflans') === null && L.pourquoiIgnorer(tour(l()), aj, 'RANOU|Poissy') === null; })());
+
   console.log('\n3 ter. ATTENTE COMPTÉE QUELLE QUE SOIT L\'UNITÉ DU SCORE (modes de l\'appli : minutes, distance, trafic)');
   const A = await import(url('ordre-tournee-algo.mjs'));
   const dur = [[0, 10, 10], [10, 0, 10], [10, 10, 0]];

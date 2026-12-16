@@ -15,16 +15,17 @@ export const STATUTS_ACTIFS = ['en-attente'];
 const norm = (s) => String(s == null ? '' : s).trim();
 
 // Signature des entrées du calcul pour UN arrêt (ce qui peut changer l'ordre) : adresse et consigne.
-export function signatureArret(s) {
+// ctx = livreur + domicile utilisés pour la passe : s'ils changent (autre livreur, autre domicile), le point d'arrivée change et il faut recalculer.
+export function signatureArret(s, ctx) {
   // tout ce qui entre dans le calcul de l'ordre : adresse, consigne, ET le créneau structuré (imperatif / creneauDebut / creneauFin) que l'appli peut poser
-  return [norm(s.adresse), norm(s.instr), s.imperatif ? '1' : '0', norm(s.creneauDebut), norm(s.creneauFin)].join('|');
+  return [norm(s.adresse), norm(s.instr), s.imperatif ? '1' : '0', norm(s.creneauDebut), norm(s.creneauFin), norm(ctx)].join('|');
 }
 
 // Raison de ne PAS ordonner (null = on peut ordonner).
 // Mémoire de la dernière passe automatique = le champ ordreAutoRang (1, 2, 3…) posé sur chaque arrêt DANS LA MÊME ÉCRITURE que le nouvel
 // ordre : aucune seconde écriture, donc rien qui puisse se désynchroniser. Si les arrêts qui portent ce champ ne sont plus rangés dans
 // l'ordre de leur rang, quelqu'un a modifié l'ordre à la main : on n'y touche plus.
-export function pourquoiIgnorer(tournee, aujourdhui) {
+export function pourquoiIgnorer(tournee, aujourdhui, ctx) {
   if (!tournee || !Array.isArray(tournee.stops)) return 'tournée sans arrêts lisibles';
   if (norm(tournee.date_tournee) !== aujourdhui) return 'pas la tournée du jour';
   if (!/pr[ée]par[ée]e|en cours/i.test(norm(tournee.statut))) return 'statut de tournée ' + norm(tournee.statut);
@@ -40,7 +41,7 @@ export function pourquoiIgnorer(tournee, aujourdhui) {
     for (let i = 1; i < classes.length; i++) if (classes[i] <= classes[i - 1]) return 'ordre modifié à la main depuis la dernière passe : respecté';
     // La passe précédente est-elle encore EXACTEMENT d'actualité ? Même effectif (un arrêt ajouté ou retiré invalide) et mêmes entrées du calcul
     // (adresse et consigne de chaque arrêt : un créneau ajouté après coup invalide) ; sinon on recalcule.
-    const aJour = classes.length === stops.length && stops.every((s) => s.ordreAutoN === stops.length && s.ordreAutoSig === signatureArret(s));
+    const aJour = classes.length === stops.length && stops.every((s) => s.ordreAutoN === stops.length && s.ordreAutoSig === signatureArret(s, ctx));
     if (aJour) return 'déjà ordonnée automatiquement (rien de nouveau)';
   }
   return null;

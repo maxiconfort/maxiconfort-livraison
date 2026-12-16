@@ -8,7 +8,16 @@ import { DEPOT, DEPART_MIN, pourquoiIgnorer, matriceRepli, ordonner, signatureAr
 
 export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps) {
   const { sb, geocoder, matriceOsrm } = deps;
-  const raison = pourquoiIgnorer(t, aujourdhui);
+  // Domicile du livreur (fin de tournée) : lecture impossible = tournée non touchée (ordre faux sinon)
+  const nom = String(t.livreur || '').toUpperCase().trim();
+  const dom = await sb('parametres?select=valeur&cle=eq.' + encodeURIComponent('livreur_' + nom + '_domicile'));
+  if (!dom.ok || !Array.isArray(dom.data)) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur illisible (HTTP ' + dom.status + ') : tournée non touchée' };
+  const adrDom = dom.data[0] ? String(dom.data[0].valeur || '').trim() : '';
+  // Sans domicile, la tournée ne peut pas « finir près du domicile » : elle est laissée intacte (jamais d'ordre à moitié conforme)
+  if (!adrDom) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur non renseigné (livreur_' + nom + '_domicile) : tournée non touchée' };
+  // Mémoire de passe : livreur + domicile font partie des entrées (un autre livreur ou un autre domicile = autre point d'arrivée = nouveau calcul)
+  const ctx = nom + '|' + adrDom;
+  const raison = pourquoiIgnorer(t, aujourdhui, ctx);
   if (raison) return { tournee: t.id, action: 'ignorée', raison };
 
   // Coordonnées PRÉCISES seulement : adresse non trouvée = tournée intacte (jamais le centre de la commune)
@@ -19,13 +28,6 @@ export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps)
     if (!c) return { tournee: t.id, action: 'ignorée', raison: 'adresse introuvable avec précision : ' + s.cmdId + ' — tournée non touchée' };
     s._lat = c.lat; s._lng = c.lng; s._geoAdresse = s.adresse; s._geoApprox = false;
   }
-  // Domicile du livreur (fin de tournée) : lecture impossible = tournée non touchée (ordre faux sinon)
-  const nom = String(t.livreur || '').toUpperCase().trim();
-  const dom = await sb('parametres?select=valeur&cle=eq.' + encodeURIComponent('livreur_' + nom + '_domicile'));
-  if (!dom.ok || !Array.isArray(dom.data)) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur illisible (HTTP ' + dom.status + ') : tournée non touchée' };
-  const adrDom = dom.data[0] ? String(dom.data[0].valeur || '').trim() : '';
-  // Sans domicile, la tournée ne peut pas « finir près du domicile » : elle est laissée intacte (jamais d'ordre à moitié conforme)
-  if (!adrDom) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur non renseigné (livreur_' + nom + '_domicile) : tournée non touchée' };
   const domicile = await geocoder(adrDom);
   if (!domicile) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur introuvable : tournée non touchée' };
 
@@ -41,7 +43,7 @@ export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps)
 
   // L'ordre ET sa mémoire (ordreAutoRang / ordreAutoN / ordreAutoSig sur chaque arrêt) partent dans UNE SEULE écriture, qui fait aussi avancer updated_at
   // (sinon le compare-and-set laisserait passer deux écrivains partis de la même version)
-  const nouveaux = calc.stops.map((s, k) => ({ ...s, ordreAutoRang: k + 1, ordreAutoN: calc.stops.length, ordreAutoSig: signatureArret(s) }));
+  const nouveaux = calc.stops.map((s, k) => ({ ...s, ordreAutoRang: k + 1, ordreAutoN: calc.stops.length, ordreAutoSig: signatureArret(s, ctx) }));
   const ancienOrdre = t.stops.map((s) => s.cmdId), nouvelOrdre = nouveaux.map((s) => s.cmdId);
   const resultat = { tournee: t.id, action: dryRun ? 'calculée (aucune écriture)' : 'ordonnée', ancienOrdre, nouvelOrdre, source: osrm ? 'osrm' : 'repli distance', domicile: true };
   if (dryRun) return resultat;
