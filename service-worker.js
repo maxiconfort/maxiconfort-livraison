@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
+// v7.5.222 - Caisse generale : une tournee validee compte le montant REELLEMENT remis enregistre a la validation, negatif compris (remboursement au livreur = argent sorti de la caisse) ; avant, un remboursement de 50 EUR affichait 0 EUR au lieu de -50 EUR ; anciennes remises sans montant : calcul inchange (16/12/2026)
 // v7.5.221 - Suivi des reports : tournee d origine "Reporte au 14/12" ou "date a fixer", tournee de la nouvelle date "Reporte du 12/12", fiche commande (une ligne par changement de date, qui, quand, nombre de reports), badge "Date a fixer" dans la liste des commandes, alerte rouge du tableau de bord (admin et collaboratrices) avec relance apres 24 h ; trace durable par la migration 050 (NON appliquee), gardee sur l appareil sans elle (15/12/2026)
 // v7.5.220 - Fiche commande (administrateur) : pour une commande NON livree, une piece sans provenance affiche « provenance : sera declaree a la livraison » au lieu de « provenance non declaree » ; commande livree et autres provenances inchanges (15/12/2026)
 // v7.5.218 - Encart du chiffre d affaires de la page Commandes (administrateur) reductible : bouton fleche, FERME par defaut, etat memorise sur l appareil, chiffres et filtres inchanges (15/12/2026)
@@ -87,7 +88,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-221';
+const CACHE_VERSION = 'maxiconfort-v7-5-222';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)
