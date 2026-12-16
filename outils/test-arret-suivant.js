@@ -1,14 +1,16 @@
-// Arrêt suivant masqué (16/12/2026, v7.5.226) : règles pures + garde-fous de l'affichage.
+// Arrêt suivant masqué (16/12/2026, v7.5.226) : règles pures, ville, et CONTENU RÉEL de la carte masquée.
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
 let ok = 0, ko = 0;
 const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' — ' + JSON.stringify(d) : '')); } };
 const tr = (d, f) => { const i = html.indexOf(d), j = html.indexOf(f, i); if (i < 0 || j < 0) throw new Error('introuvable ' + d); return html.slice(i, j); };
 const ctx = vm.createContext({});
-vm.runInContext("var RT_RESULTATS = ['livré', 'reporté', 'absent'];" + tr('function rtArretValide(', '// Arrêts sans résultat') + tr('function lvVerrouilleSelonOrdre(', '// La tournée peut-elle être clôturée'), ctx);
+const arrEsc = tr('function arrEsc(', '\n') + '\n';
+vm.runInContext(arrEsc + "var RT_RESULTATS = ['livré', 'reporté', 'absent'];" + tr('function rtArretValide(', '// Arrêts sans résultat') + tr('function lvVerrouilleSelonOrdre(', '// La tournée peut-elle être clôturée'), ctx);
 const V = (stops, i) => { ctx.__s = stops; ctx.__i = i; return vm.runInContext('lvVerrouilleSelonOrdre(__s, __i)', ctx); };
 const C = (stops) => { ctx.__s = stops; return vm.runInContext('lvArretEnCours(__s)', ctx); };
 const ville = (a) => { ctx.__a = a; return vm.runInContext('lvVilleDe(__a)', ctx); };
+const carte = (s) => { ctx.__st = s; return vm.runInContext("lvCarteMasqueeHtml(3, __st, '#888780')", ctx); };
 const st = (...l) => l.map((s) => ({ statut: s }));
 
 console.log('1. QUI EST VERROUILLÉ');
@@ -27,19 +29,29 @@ console.log('\n2. ARRÊT EN COURS');
 test('premier arrêt sans résultat', C(st('livré', 'reporté', 'en-route', 'en-attente')) === 2);
 test('tout terminé : -1', C(st('livré', 'absent')) === -1);
 
-console.log('\n3. VILLE');
+console.log('\n3. VILLE (jamais plus qu\'une ville)');
 test('« 10 bis rue X, 77400 Lagny sur Marne »', ville('10 bis rue Jacques le paire, 77400 Lagny sur Marne') === 'Lagny sur Marne');
 test('« 3 av Y 93160 Noisy-le-Grand, France »', ville('3 av Y 93160 Noisy-le-Grand, France') === 'Noisy-le-Grand');
-test('sans code postal : dernière partie après virgule', ville('5 rue Z, Poissy') === 'Poissy');
-test('adresse illisible : vide (la carte affiche « Adresse masquée »)', ville('12 rue sans ville') === '' && ville('') === '' && ville(null) === '');
-test('la ville ne contient jamais le numéro ni la rue', !/rue|\d/.test(ville('10 rue Jacques, 77400 Lagny')));
+test('code postal collé : « 77400, Lagny »', ville('1 rue A, 77400, Lagny') === 'Lagny');
+test('CEDEX retiré', ville('1 rue A 93160 Noisy-le-Grand cedex') === 'Noisy-le-Grand');
+test('CAS DE L\'AVIS : « 75001 Paris 12 rue X » → rien (jamais « Paris 12 rue X »)', ville('75001 Paris 12 rue X') === '');
+test('ville suivie d\'un numéro ou d\'un mot de voie : rien', ville('1 rue A 77400 Lagny 3 avenue B') === '' && ville('77400 Lagny rue Z') === '');
+test('« France » seul, adresse sans code postal, vide, null : rien', ville('1 rue A 77400 France') === '' && ville('12 rue sans ville') === '' && ville('') === '' && ville(null) === '');
+test('texte trop long : rien', ville('1 rue A 77400 ' + 'x'.repeat(50)) === '');
 
-console.log('\n4. AFFICHAGE (garde-fous dans la page)');
+console.log('\n4. CONTENU RÉEL DE LA CARTE MASQUÉE');
+const stop = { client: 'BENALI Salahdin', tel: '0695661643', adresse: '10 bis rue Jacques le paire, 77400 Lagny sur Marne', produit: 'Ensemble Hybrid Comfort 160×200 20 cm', instr: 'code porte 4521, appeler avant', code: '4521', etage: '3e', prix: 342.5, paie: 'Espèces', cmdId: '#2362', statut: 'en-attente' };
+const h = carte(stop);
+test('contient le nom du client et la ville', h.includes('BENALI Salahdin') && h.includes('Lagny sur Marne'));
+test('ne contient NI téléphone, NI rue, NI code postal, NI code de porte, NI étage', !/0695661643|Jacques|77400|4521|3e/.test(h), h);
+test('ne contient NI produit, NI montant, NI mode de paiement, NI numéro de commande, NI note', !/Hybrid|Ensemble|342|Espèces|#2362|appeler/.test(h), h);
+test('ne contient AUCUN bouton (appel, GPS, résultat, chargement)', !/<button|<input|<a /.test(h));
+test('adresse ambiguë : « Adresse masquée » et toujours rien d\'autre', (() => { const g = carte({ client: 'X', adresse: '75001 Paris 12 rue Secrète', tel: '0600000000' }); return g.includes('Adresse masquée') && !/Secrète|Paris|0600000000|75001/.test(g); })());
+test('le nom du client est échappé (pas d\'injection de HTML)', carte({ client: '<b>x</b>', adresse: '' }).includes('&lt;b&gt;x&lt;/b&gt;') && !carte({ client: '<b>x</b>', adresse: '' }).includes('<b>x'));
+
+console.log('\n5. BRANCHEMENT DANS LA PAGE');
 const rl = html.slice(html.indexOf('function renderLivreur()'), html.indexOf('function renderLivreur()') + 40000);
-test('verrou seulement pour le rôle livreur, hors aperçu d\'une autre journée', /var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre\(t\.stops, i\)/.test(rl));
-test('adresse affichée seulement si non verrouillé', /\(verrou \? '<strong>'\+arrEsc\(lvVilleDe\(s\.adresse\)/.test(rl) && /: arrEsc\(s\.adresse\)\)/.test(rl));
-test('notes et étage/code masqués si verrouillé', /\(s\.instr && !verrou\?/.test(rl) && /\(s\.etage && !verrou\?/.test(rl));
-test('boutons Appeler/WhatsApp/Waze/Maps/résultat remplacés par le message de verrou', /\(verrou \? '<div class="lv-done-banner"[^]*?🔒 Mets Livré, Reporté ou Absent/.test(rl));
+test('verrou seulement pour le rôle livreur, hors aperçu d\'une autre journée, et sort AVANT la carte complète', /var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre\(t\.stops, i\)[^]*?if \(verrou\) return lvCarteMasqueeHtml\(i, s, cfg\.bg\)/.test(rl) && rl.indexOf('if (verrou) return lvCarteMasqueeHtml') < rl.indexOf('lv-card-top'));
 test('l\'administrateur voit tout et a le bouton 🔓', /verrouAdmin = role !== 'livreur'/.test(rl) && /lv-debloquer-btn/.test(rl));
 test('bandeau « arrêt en cours » en tête de liste', /lvBandeauSuiteHtml\(t\) \+ \(\(typeof dropListeMatinHtml/.test(rl));
 test('débloquer : refusé pour un livreur, enregistré en base', /function lvDebloquerArret[^]*?role === 'livreur'\) return;[^]*?debloque = true;[^]*?sbSaveTournee\(t\)/.test(html));
