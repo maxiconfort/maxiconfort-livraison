@@ -1,0 +1,68 @@
+// ════════════════════════════════════════════════════════════════════
+// Ordre automatique de la tournée du jour (demande Borhen du 16/12/2026) — LOGIQUE PURE, sans réseau ni base.
+// L'algorithme d'ordonnancement (créneaux, 2-opt, or-opt) est celui de l'appli : ordre-tournee-algo.mjs (généré).
+// Ici : quand ordonner, avec quels points de départ / d'arrivée, et comment reconstruire la liste d'arrêts.
+// ════════════════════════════════════════════════════════════════════
+import { optimOrdonnerCreneaux, optimResoudreCreneau } from './ordre-tournee-algo.mjs';
+
+// Dépôt : 10 rue du Ballon, 93160 Noisy-le-Grand (géocodé le 16/12/2026). L'appli avait Villiers-sur-Marne par erreur.
+export const DEPOT = { lat: 48.833265, lng: 2.5798 };
+export const DUREE_ARRET_MIN = 15;
+export const DEPART_MIN = 8 * 60;
+
+// Un arrêt « actif » n'est pas encore commencé. Tout autre statut (livré, absent, reporté, arrivé…) est figé.
+export const STATUTS_ACTIFS = ['en-attente'];
+const norm = (s) => String(s == null ? '' : s).trim();
+
+// Raison de ne PAS ordonner (null = on peut ordonner). marqueur = { ordre: [cmdId…] } écrit à la dernière passe automatique.
+export function pourquoiIgnorer(tournee, marqueur, aujourdhui) {
+  if (!tournee || !Array.isArray(tournee.stops)) return 'tournée sans arrêts lisibles';
+  if (norm(tournee.date_tournee) !== aujourdhui) return 'pas la tournée du jour';
+  if (!/pr[ée]par[ée]e|en cours/i.test(norm(tournee.statut))) return 'statut de tournée ' + norm(tournee.statut);
+  const stops = tournee.stops;
+  if (stops.some((s) => !s || !norm(s.cmdId))) return 'arrêt sans numéro de commande';
+  if (stops.length < 2) return 'moins de 2 arrêts';
+  if (stops.some((s) => !STATUTS_ACTIFS.includes(norm(s.statut)))) return 'tournée déjà commencée (un arrêt n\'est plus « en-attente »)';
+  if (stops.some((s) => !norm(s.adresse))) return 'arrêt sans adresse';
+  if (marqueur && Array.isArray(marqueur.ordre)) {
+    const actuel = stops.map((s) => norm(s.cmdId));
+    const connus = new Set(marqueur.ordre);
+    const filtre = actuel.filter((id) => connus.has(id));
+    const attendu = marqueur.ordre.filter((id) => actuel.includes(id));
+    if (filtre.length !== attendu.length || filtre.some((id, i) => id !== attendu[i])) return 'ordre modifié à la main depuis la dernière passe : respecté';
+    if (actuel.length === marqueur.ordre.length && actuel.every((id) => connus.has(id))) return 'déjà ordonnée automatiquement (rien de nouveau)';
+  }
+  return null;
+}
+
+// Distance à vol d'oiseau (km) et temps de repli quand le service de routes ne répond pas (×1,3 route, 35 km/h en ville).
+export function distanceKm(a, b) {
+  const R = 6371, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+export function matriceRepli(points) {
+  return points.map((a) => points.map((b) => (a === b ? 0 : (distanceKm(a, b) * 1.3 / 35) * 60)));
+}
+
+// Calcule le nouvel ordre. points = [dépôt, arrêt 1…N, (domicile)] ; matriceMin = minutes ; retourne les arrêts réordonnés.
+export function ordonner(stops, points, matriceMin, avecDomicile, departMin) {
+  const n = stops.length;
+  const indices = []; for (let i = 1; i <= n; i++) indices.push(i);
+  const endpoint = avecDomicile ? n + 1 : null;
+  const infos = {};
+  stops.forEach((s, k) => { const r = optimResoudreCreneau(s); infos[k + 1] = { ready: r.ready, due: r.due }; });
+  const ordre = optimOrdonnerCreneaux(indices, 0, endpoint, matriceMin, matriceMin, infos, departMin, DUREE_ARRET_MIN);
+  return ordre.map((idx, pos) => Object.assign({}, stops[idx - 1], { num: pos + 1 }));
+}
+
+export function minutesParis(date) {
+  const p = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(date);
+  const h = +p.find((x) => x.type === 'hour').value % 24, m = +p.find((x) => x.type === 'minute').value;
+  return h * 60 + m;
+}
+export function jourParis(date) {
+  return new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+export function marqueurPour(stops) { return { at: null, ordre: stops.map((s) => norm(s.cmdId)) }; }

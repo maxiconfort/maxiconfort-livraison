@@ -4233,6 +4233,7 @@ async function offlineQueueFlush() {
   }
 }
 
+// v7.5.225 (16/12/2026, ordre automatique de la tournée) : le coût d'un ordre compte maintenant l'attente devant un client « à partir de 13h » (voir optimCoutCreneaux) ; la fonction serveur tournee-ordre-auto (désactivée par défaut) range la tournée du jour à partir du même algorithme.
 // v7.5.224 (16/12/2026, « Livré » du livreur qui ne remontait pas à l'administrateur) : la file d'attente n'était rejouée qu'au retour
 // du réseau (événement « online ») et au démarrage. Un « Livré » mis en file par une coupure brève, un délai dépassé ou une erreur
 // du serveur alors que le téléphone se croyait en ligne restait donc bloqué jusqu'à la fermeture de l'appli. Reprise à chaque passage
@@ -20641,7 +20642,11 @@ function optimCoutCreneaux(ordre, matriceScore, matriceDuree, depotIdx, endpoint
   var courant = startMin + (matriceDuree[depotIdx][ordre[0]] || 0);
   for (var i = 0; i < ordre.length; i++) {
     var inf = infos[ordre[i]] || {};
-    if (inf.ready != null && courant < inf.ready) courant = inf.ready;   // attendre l'ouverture du créneau
+    if (inf.ready != null && courant < inf.ready) {   // attendre l'ouverture du créneau
+      // v7.5.225 : quand score et durée sont en MINUTES (même matrice), l'attente compte comme du trajet perdu : un client « à partir de 13h » n'est plus servi en premier pour attendre devant sa porte
+      if (matriceScore === matriceDuree) trajet += inf.ready - courant;
+      courant = inf.ready;
+    }
     if (inf.due != null && courant > inf.due) penalite += (courant - inf.due); // retard = arrivée après la fin
     courant += dureeStop;
     if (i < ordre.length - 1) {
