@@ -10,12 +10,14 @@
 //  - Ne touche que la tournée DU JOUR, tant qu'AUCUN arrêt n'est commencé (tous « en-attente »).
 //  - Un ordre modifié à la main après la passe automatique est respecté (marqueur parametres.ordre_auto_<tournée>).
 //  - Écriture « compare-and-set » sur updated_at : si la tournée a bougé entre la lecture et l'écriture, rien n'est écrit.
-//  - Adresse introuvable : la tournée n'est pas touchée (jamais d'ordre faux). Aucune commande, aucun stock, aucun SMS touchés.
+//  - Adresse non trouvée avec précision, marqueur ou domicile illisible, créneau impossible à tenir : la tournée n'est pas touchée (jamais d'ordre faux).
+//  - Ordre choisi par l'administrateur dans l'appli (ordreAdmin) ou modifié à la main après la passe : respecté. Aucune commande, aucun stock, aucun SMS touchés.
 //  - Appel réservé aux tâches internes (x-cron-secret / clé secrète) ; { dryRun:true } calcule sans écrire.
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { appelInterne, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
-import { DEPOT, DEPART_MIN, jourParis, minutesParis, pourquoiIgnorer, matriceRepli, ordonner } from '../_shared/ordre-tournee.mjs';
+import { jourParis, minutesParis } from '../_shared/ordre-tournee.mjs';
+import { traiterTournee } from '../_shared/ordre-tournee-service.mjs';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
 const SB_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -40,14 +42,8 @@ async function nominatim(q: string): Promise<{ lat: number; lng: number } | null
   } catch (_e) { /* null */ }
   return null;
 }
-// Géocode une adresse (1 requête/seconde exigée par Nominatim). Repli : code postal seul = centre de la commune (approximatif).
-async function geocoder(adresse: string): Promise<{ lat: number; lng: number; approx?: boolean } | null> {
-  let c: any = await nominatim(adresse + ', France'); await attendre(1100);
-  if (c) return c;
-  const cp = adresse.match(/\b\d{5}\b/);
-  if (cp) { c = await nominatim(cp[0] + ', France'); await attendre(1100); if (c) return { ...c, approx: true }; }
-  return null;
-}
+// Adresse précise seulement (1 requête/seconde exigée par Nominatim). Jamais de repli sur le centre de la commune.
+async function geocoder(adresse: string) { const c = await nominatim(adresse + ', France'); await attendre(1100); return c; }
 
 async function matriceOsrm(points: { lat: number; lng: number }[]): Promise<number[][] | null> {
   try {
@@ -58,50 +54,6 @@ async function matriceOsrm(points: { lat: number; lng: number }[]): Promise<numb
     if (d.code !== 'Ok' || !Array.isArray(d.durations)) return null;
     return d.durations.map((row: number[]) => row.map((v) => (v ? v / 60 : 0)));
   } catch (_e) { return null; }
-}
-
-async function traiterTournee(t: any, aujourdhui: string, maintenantMin: number, dryRun: boolean): Promise<any> {
-  const cleMarq = 'ordre_auto_' + t.id;
-  const m = await sb('parametres?select=valeur&cle=eq.' + encodeURIComponent(cleMarq));
-  let marqueur: any = null;
-  try { marqueur = m.data && m.data[0] ? JSON.parse(m.data[0].valeur) : null; } catch { marqueur = null; }
-  const raison = pourquoiIgnorer(t, marqueur, aujourdhui);
-  if (raison) return { tournee: t.id, action: 'ignorée', raison };
-
-  // Coordonnées : réutilise celles déjà mémorisées sur l'arrêt si l'adresse n'a pas changé
-  const stops: any[] = t.stops.map((s: any) => ({ ...s }));
-  for (const s of stops) {
-    if (typeof s._lat === 'number' && typeof s._lng === 'number' && s._geoAdresse === s.adresse) continue;
-    const c = await geocoder(String(s.adresse));
-    if (!c) return { tournee: t.id, action: 'ignorée', raison: 'adresse introuvable : ' + s.cmdId + ' (' + s.adresse + ') — tournée non touchée' };
-    s._lat = c.lat; s._lng = c.lng; s._geoAdresse = s.adresse; s._geoApprox = !!c.approx;
-  }
-  // Domicile du livreur (fin de tournée)
-  let domicile: { lat: number; lng: number } | null = null;
-  const nom = String(t.livreur || '').toUpperCase().trim();
-  const dom = await sb('parametres?select=valeur&cle=eq.' + encodeURIComponent('livreur_' + nom + '_domicile'));
-  const adrDom = dom.data && dom.data[0] ? String(dom.data[0].valeur || '').trim() : '';
-  if (adrDom) domicile = await geocoder(adrDom);
-
-  const points = [DEPOT, ...stops.map((s) => ({ lat: s._lat, lng: s._lng }))];
-  if (domicile) points.push(domicile);
-  const osrm = await matriceOsrm(points);
-  const matrice = osrm || matriceRepli(points);
-  const departMin = Math.max(DEPART_MIN, maintenantMin);
-  const nouveaux = ordonner(stops, points, matrice, !!domicile, departMin);
-
-  const ancienOrdre = t.stops.map((s: any) => s.cmdId), nouvelOrdre = nouveaux.map((s: any) => s.cmdId);
-  const resultat: any = { tournee: t.id, action: dryRun ? 'calculée (aucune écriture)' : 'ordonnée', ancienOrdre, nouvelOrdre, source: osrm ? 'osrm' : 'repli distance', domicile: !!domicile };
-  if (dryRun) return resultat;
-
-  // Écriture compare-and-set : seulement si la tournée n'a pas bougé depuis la lecture
-  const w = await sb('tournees?id=eq.' + encodeURIComponent(t.id) + '&updated_at=eq.' + encodeURIComponent(t.updated_at),
-    { method: 'PATCH', headers: { 'Prefer': 'return=representation' }, body: JSON.stringify({ stops: nouveaux }) });
-  if (!w.ok) return { tournee: t.id, action: 'erreur', raison: 'écriture refusée HTTP ' + w.status };
-  if (!Array.isArray(w.data) || w.data.length !== 1) return { tournee: t.id, action: 'ignorée', raison: 'tournée modifiée pendant le calcul : rien écrit' };
-  await sb('parametres?on_conflict=cle', { method: 'POST', headers: { 'Prefer': 'resolution=merge-duplicates' },
-    body: JSON.stringify({ cle: cleMarq, valeur: JSON.stringify({ at: new Date().toISOString(), ordre: nouvelOrdre }) }) });
-  return resultat;
 }
 
 Deno.serve(async (req: Request) => {
@@ -118,7 +70,7 @@ Deno.serve(async (req: Request) => {
     const lt = await sb('tournees?select=id,livreur,date_tournee,statut,stops,updated_at&date_tournee=eq.' + jour);
     if (!lt.ok) return new Response(JSON.stringify({ ok: false, error: 'lecture des tournées HTTP ' + lt.status }), { status: 500, headers: JSON_H });
     const resultats = [];
-    for (const t of lt.data || []) resultats.push(await traiterTournee(t, jour, minutes, dryRun));
+    for (const t of lt.data || []) resultats.push(await traiterTournee(t, jour, minutes, dryRun, { sb, geocoder, matriceOsrm }));
     console.log('tournee-ordre-auto', jour, JSON.stringify(resultats));
     return new Response(JSON.stringify({ ok: true, actif: true, dryRun, jour, resultats }), { headers: JSON_H });
   } catch (e: any) {

@@ -24,6 +24,7 @@ export function pourquoiIgnorer(tournee, marqueur, aujourdhui) {
   if (stops.length < 2) return 'moins de 2 arrêts';
   if (stops.some((s) => !STATUTS_ACTIFS.includes(norm(s.statut)))) return 'tournée déjà commencée (un arrêt n\'est plus « en-attente »)';
   if (stops.some((s) => !norm(s.adresse))) return 'arrêt sans adresse';
+  if (stops.some((s) => s.ordreAdmin === true)) return 'ordre choisi par l’administrateur (appli) : respecté';
   if (marqueur && Array.isArray(marqueur.ordre)) {
     const actuel = stops.map((s) => norm(s.cmdId));
     const connus = new Set(marqueur.ordre);
@@ -54,7 +55,25 @@ export function ordonner(stops, points, matriceMin, avecDomicile, departMin) {
   const infos = {};
   stops.forEach((s, k) => { const r = optimResoudreCreneau(s); infos[k + 1] = { ready: r.ready, due: r.due }; });
   const ordre = optimOrdonnerCreneaux(indices, 0, endpoint, matriceMin, matriceMin, infos, departMin, DUREE_ARRET_MIN);
-  return ordre.map((idx, pos) => Object.assign({}, stops[idx - 1], { num: pos + 1 }));
+  return {
+    stops: ordre.map((idx, pos) => Object.assign({}, stops[idx - 1], { num: pos + 1 })),
+    retards: creneauxEnRetard(ordre, stops, matriceMin, departMin),
+  };
+}
+
+// Arrivées simulées dans l'ordre choisi (ordreIdx = indices 1..N des points) : liste des arrêts servis APRÈS la fin de leur créneau.
+export function creneauxEnRetard(ordreIdx, stops, matriceMin, departMin) {
+  const retards = [];
+  let t = departMin, prec = 0;
+  ordreIdx.forEach((idx) => {
+    const s = stops[idx - 1];
+    t += matriceMin[prec][idx] || 0;
+    const r = optimResoudreCreneau(s);
+    if (r.ready != null && t < r.ready) t = r.ready;
+    if (r.due != null && t > r.due) retards.push({ cmdId: s.cmdId, arrivee: Math.round(t), fin: r.due });
+    t += DUREE_ARRET_MIN; prec = idx;
+  });
+  return retards;
 }
 
 export function minutesParis(date) {

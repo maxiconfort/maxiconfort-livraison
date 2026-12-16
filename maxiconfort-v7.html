@@ -21295,7 +21295,7 @@ function optimAppliquer() {
   // Réordonner les stops de la tournée selon l'ordre optimisé
   t.stops = optimStops.map((s, i) => {
     const orig = t.stops.find(o => o.client === s.client) || t.stops[s.idx];
-    if (orig) orig.num = i + 1;
+    if (orig) { orig.num = i + 1; orig.ordreAdmin = true; } // v7.5.225 : ordre choisi par l'administrateur, l'ordre automatique du matin n'y touche plus
     return orig;
   }).filter(Boolean);
   t.optimisee_at = new Date().toISOString();
@@ -21400,6 +21400,7 @@ async function optimiserTourneeRapide(tid) {
       var s = stopsAOptimiser[idxTous - 1]; // -1 car depot etait en 0
       delete s._lat; delete s._lng; // nettoyer les champs temporaires
       s.num = nouvelOrdre.length + 1;
+      s.ordreAdmin = true; // v7.5.225 : ordre choisi par l'administrateur, l'ordre automatique du matin n'y touche plus
       nouvelOrdre.push(s);
     });
 

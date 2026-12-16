@@ -57,7 +57,7 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   const mk = (id, g, instr) => ({ cmdId: id, statut: 'en-attente', adresse: id, instr: instr || '', _lat: geo[g][0], _lng: geo[g][1] });
   const lance = (stops, avecDomicile = true) => {
     const pts = [L.DEPOT, ...stops.map((s) => ({ lat: s._lat, lng: s._lng }))]; if (avecDomicile) pts.push(dom);
-    return L.ordonner(stops, pts, L.matriceRepli(pts), avecDomicile, 8 * 60).map((s) => s.cmdId);
+    return L.ordonner(stops, pts, L.matriceRepli(pts), avecDomicile, 8 * 60).stops.map((s) => s.cmdId);
   };
   let o = lance([mk('poissy', 'poissy'), mk('lagny', 'lagny'), mk('paris17', 'paris17'), mk('paris15', 'paris15')]);
   test('sans contrainte : on part de l\'est (Lagny) et on remonte vers l\'ouest jusqu\'à Poissy, près de Conflans', o[0] === 'lagny' && o[o.length - 1] === 'poissy', o);
@@ -66,8 +66,8 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   o = lance([mk('lagny', 'lagny'), mk('poissy', 'poissy', 'IMPERATIF AVANT 9H30'), mk('paris17', 'paris17')]);
   test('Poissy « impératif avant 9h30 » : servi en premier (règle de l\'impératif matinal)', o[0] === 'poissy', o);
   test('le résultat contient chaque arrêt une seule fois', new Set(o).size === 3 && o.length === 3);
-  const r = L.ordonner([mk('a', 'lagny'), mk('b', 'poissy')], [L.DEPOT, { lat: 48.8777, lng: 2.7014 }, { lat: 48.929, lng: 2.045 }], L.matriceRepli([L.DEPOT, { lat: 48.8777, lng: 2.7014 }, { lat: 48.929, lng: 2.045 }]), false, 480);
-  test('les arrêts sont renumérotés 1..N et gardent leurs champs', r[0].num === 1 && r[1].num === 2 && r[0].adresse === 'a');
+  const rr = L.ordonner([mk('a', 'lagny'), mk('b', 'poissy')], [L.DEPOT, { lat: 48.8777, lng: 2.7014 }, { lat: 48.929, lng: 2.045 }], L.matriceRepli([L.DEPOT, { lat: 48.8777, lng: 2.7014 }, { lat: 48.929, lng: 2.045 }]), false, 480).stops;
+  test('les arrêts sont renumérotés 1..N et gardent leurs champs', rr[0].num === 1 && rr[1].num === 2 && rr[0].adresse === 'a');
   test('dépôt = Noisy-le-Grand (≈ 48,833 ; 2,580), plus Villiers-sur-Marne', Math.abs(L.DEPOT.lat - 48.8333) < 0.01 && Math.abs(L.DEPOT.lng - 2.58) < 0.01);
 
   console.log('\n5. HEURE ET JOUR DE PARIS');
@@ -75,16 +75,59 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('23:30 UTC le 15/12 = déjà le 16/12 à Paris', L.jourParis(new Date('2026-12-15T23:30:00Z')) === '2026-12-16');
   test('matrice de repli : 0 sur la diagonale, symétrique', (() => { const m = L.matriceRepli([L.DEPOT, dom]); return m[0][0] === 0 && Math.abs(m[0][1] - m[1][0]) < 1e-9 && m[0][1] > 20; })());
 
-  console.log('\n6. GARDE-FOUS DE LA FONCTION (tournee-ordre-auto/index.ts)');
+  console.log('\n6. COMPORTEMENT DE LA FONCTION (base et réseau simulés)');
+  const S = await import(url('ordre-tournee-service.mjs'));
+  const geoTable = { '1 rue Lagny': [48.8777, 2.7014], '2 rue Paris17': [48.8835, 2.32], '3 rue Poissy': [48.929, 2.045], 'Conflans-Sainte-Honorine': [48.9938, 2.0949] };
+  // Fausse base : parametres (marqueur, domicile) et tournees ; options pour simuler les pannes
+  function monde(opt = {}) {
+    const j = { ecrit: [], marqueur: opt.marqueur, tournee: opt.tournee };
+    j.sb = async (chemin, init = {}) => {
+      if (chemin.startsWith('parametres?select=valeur&cle=eq.ordre_auto_')) { if (opt.marqueurHttp) return { ok: false, status: opt.marqueurHttp, data: null }; return { ok: true, status: 200, data: opt.marqueur === undefined ? [] : [{ valeur: opt.marqueur }] }; }
+      if (chemin.startsWith('parametres?select=valeur&cle=eq.livreur_')) { if (opt.domicileHttp) return { ok: false, status: opt.domicileHttp, data: null }; return { ok: true, status: 200, data: [{ valeur: 'Conflans-Sainte-Honorine' }] }; }
+      if (chemin.startsWith('parametres?on_conflict')) { j.ecrit.push(['marqueur', init.body]); return opt.marqueurEcritureHttp ? { ok: false, status: opt.marqueurEcritureHttp, data: null } : { ok: true, status: 201, data: null }; }
+      if (chemin.startsWith('tournees?id=')) { j.ecrit.push(['tournee', chemin, init.body]); if (opt.ecritureConcurrente) return { ok: true, status: 200, data: [] }; return { ok: true, status: 200, data: [{}] }; }
+      throw new Error('appel inattendu ' + chemin);
+    };
+    j.geocoder = async (a) => (opt.adresseInconnue && a === opt.adresseInconnue ? null : geoTable[a] ? { lat: geoTable[a][0], lng: geoTable[a][1] } : null);
+    j.matriceOsrm = async () => null;
+    return j;
+  }
+  const T = (extra = {}, instrs = {}) => Object.assign({ id: 'T-9', livreur: 'RANOU', date_tournee: aj, statut: 'préparée', updated_at: '2026-12-16T05:00:00Z',
+    stops: [['#1', '3 rue Poissy'], ['#2', '1 rue Lagny'], ['#3', '2 rue Paris17']].map(([id, ad]) => ({ cmdId: id, statut: 'en-attente', adresse: ad, instr: instrs[id] || '' })) }, extra);
+  const lancer = (w, t, dry = false) => S.traiterTournee(t, aj, 6 * 60 + 30, dry, w);
+  let w = monde(); let r1 = await lancer(w, T());
+  test('cas normal : tournée ordonnée, marqueur écrit AVANT la tournée', r1.action === 'ordonnée' && w.ecrit[0][0] === 'marqueur' && w.ecrit[1][0] === 'tournee', r1);
+  test('ordre écrit : de l\'est (Lagny) vers l\'ouest (Poissy)', JSON.parse(w.ecrit[1][2]).stops.map((s) => s.cmdId)[0] === '#2' && JSON.parse(w.ecrit[1][2]).stops.map((s) => s.cmdId).pop() === '#1');
+  test('compare-and-set : l\'écriture exige le updated_at lu', /updated_at=eq\./.test(w.ecrit[1][1]));
+  w = monde(); const rd = await lancer(w, T(), true);
+  test('dryRun : calcule mais n\'écrit rien', rd.action.startsWith('calculée') && w.ecrit.length === 0);
+  w = monde({ marqueurHttp: 503 }); r = await lancer(w, T());
+  test('lecture du marqueur en panne (HTTP 503) : tournée NON touchée, rien écrit', r.action === 'ignorée' && /illisible/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde({ marqueur: 'pas du json' }); r = await lancer(w, T());
+  test('marqueur au JSON invalide : tournée non touchée', r.action === 'ignorée' && /mal formé/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde({ marqueur: JSON.stringify({ at: 'x' }) }); r = await lancer(w, T());
+  test('marqueur sans liste d\'ordre : tournée non touchée', r.action === 'ignorée' && w.ecrit.length === 0, r);
+  w = monde({ marqueur: JSON.stringify({ ordre: ['#1', '#2', '#3'] }) }); r = await lancer(w, T({ stops: T().stops.slice().reverse() }));
+  test('ordre modifié à la main depuis la passe automatique : respecté', r.action === 'ignorée' && /à la main/.test(r.raison) && w.ecrit.length === 0, r);
+  const tAdmin = T(); tAdmin.stops[0].ordreAdmin = true; w = monde(); r = await lancer(w, tAdmin);
+  test('ordre choisi par l\'administrateur dans l\'appli (avant toute passe) : respecté', r.action === 'ignorée' && /administrateur/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde({ adresseInconnue: '2 rue Paris17' }); r = await lancer(w, T());
+  test('une adresse introuvable avec précision : tournée intacte (pas de repli sur la commune)', r.action === 'ignorée' && /introuvable/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde({ domicileHttp: 500 }); r = await lancer(w, T());
+  test('domicile du livreur illisible : tournée intacte', r.action === 'ignorée' && w.ecrit.length === 0, r);
+  w = monde({ marqueurEcritureHttp: 500 }); r = await lancer(w, T());
+  test('marqueur impossible à écrire : la tournée n\'est PAS réécrite', r.action === 'ignorée' && w.ecrit.every((e) => e[0] === 'marqueur'), r);
+  w = monde({ ecritureConcurrente: true }); r = await lancer(w, T());
+  test('tournée modifiée pendant le calcul (0 ligne mise à jour) : signalé, rien d\'écrasé', r.action === 'ignorée' && /pendant le calcul/.test(r.raison), r);
+  w = monde(); r = await lancer(w, T({}, { '#2': 'IMPERATIF AVANT 6H30' }));
+  test('créneau de fin impossible à tenir : tournée intacte, créneau cité', r.action === 'ignorée' && /impossible/.test(r.raison) && /#2/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde(); r = await lancer(w, T({}, { '#1': 'IMPERATIF AVANT 10H30' }));
+  test('créneau tenable : #1 (Poissy) passe en premier et la tournée est écrite', r.action === 'ordonnée' && r.nouvelOrdre[0] === '#1', r);
   const idx = fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8');
-  test('réservée aux appels internes (x-cron-secret / clé secrète)', /appelInterne\(req\)\)\s*return refus\(\)/.test(idx));
-  test('interrupteur ordre_auto_actif : sans « 1 », rien n\'est fait', /ordre_auto_actif/.test(idx) && /=== '1'/.test(idx) && /actif: false/.test(idx));
-  test('écriture compare-and-set sur updated_at, une seule ligne attendue', /updated_at=eq\./.test(idx) && /data\.length !== 1/.test(idx));
-  test('adresse introuvable : tournée non touchée', /adresse introuvable/.test(idx) && /non touchée/.test(idx));
-  test('dryRun : calcul sans écriture', /if \(dryRun\) return resultat/.test(idx));
-  test('seule la colonne stops de la table tournees est écrite (aucune commande, aucun SMS, aucun stock)', /PATCH/.test(idx) && /JSON\.stringify\(\{ stops: nouveaux \}\)/.test(idx) && !/commandes|send-sms|stock/i.test(idx.replace(/\/\/.*$/gm, '')));
+  test('appel réservé aux tâches internes, interrupteur ordre_auto_actif, jamais de repli sur le code postal', /appelInterne\(req\)\)\s*return refus\(\)/.test(idx) && /=== '1'/.test(idx) && !/approx/.test(idx));
   const mig = fs.readFileSync(path.join(racine, 'supabase', 'migrations', '051_ordre_tournee_auto.sql'), 'utf8');
-  test('migration : interrupteur créé ÉTEINT (0) et déclaré non appliquée par la fusion', /'ordre_auto_actif', '0'/.test(mig) && /NON APPLIQUÉE/.test(mig));
+  test('migration : interrupteur créé ÉTEINT (0) et non appliquée par la fusion', /'ordre_auto_actif', '0'/.test(mig) && /NON APPLIQUÉE/.test(mig));
+  test('l\'appli marque les ordres choisis par l\'administrateur (ordreAdmin) dans les deux chemins', (html.match(/ordreAdmin = true/g) || []).length === 2);
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
