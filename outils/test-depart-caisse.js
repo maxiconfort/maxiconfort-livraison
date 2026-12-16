@@ -400,6 +400,8 @@ essai('retours validés dépliables', () => {
   const neg = bac.rtRetourValideHtml(Object.assign({}, r, { remiseInfo: { date: '2026-12-16T09:45:00Z', attendu: -50, remis: -50, ecart: 0, cb: 0 }, depEspLv: 0, depEspDetail: [], especes: 0 }));
   test('remboursement au livreur (remis −50 €) : affiché -50 €, comme à l\'écran Caisse', /REMIS \(validé\)[\s\S]*-50 €/.test(neg.slice(neg.indexOf('class="rt-carte"'))));
   const ancien = bac.rtRetourValideHtml(Object.assign({}, r, { remiseInfo: { date: '2026-12-16T09:45:00Z' } }));
-  test('remise validée avant la v7.5.114 (sans montant remis enregistré) : repli sur le montant calculé, sans exception', /REMIS \(validé\)[\s\S]*90 €/.test(ancien.slice(ancien.indexOf('class="rt-carte"'))));
+  const cA = ancien.slice(ancien.indexOf('class="rt-carte"'));
+  test('remise validée avant la v7.5.114 (sans montant remis enregistré) : dit « NON ENREGISTRÉ », montant ESTIMÉ (≈ 90 €), jamais présenté comme remis', /MONTANT REMIS NON ENREGISTRÉ/.test(cA) && /ESTIMÉ/.test(cA) && /≈ 90 €/.test(cA) && !/REMIS \(validé\)/.test(cA), cA.slice(0, 600));
+  test('remise avec montant enregistré : « REMIS (validé) », sans « ≈ » ni « NON ENREGISTRÉ »', /REMIS \(validé\)/.test(carte) && !/≈|NON ENREGISTRÉ/.test(carte));
   test('finRender utilise cette fonction pour les retours validés', /traitees\.map\(rtRetourValideHtml\)/.test(html));
 });

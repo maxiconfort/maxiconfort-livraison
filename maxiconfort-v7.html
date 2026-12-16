@@ -19040,7 +19040,8 @@ function rtRetourValideHtml(r) {
   var rDate = (r.remiseInfo && r.remiseInfo.date) ? new Date(r.remiseInfo.date).toLocaleDateString('fr-FR') : '';
   // v7.5.223 (demande Borhen 16/12) : un clic sur la ligne verte déplie la carte d'origine de la tournée (lecture seule :
   // espèces, dépenses, montant remis, point de caisse) ; « Annuler » reste sur la ligne et ne déplie pas.
-  var remisV = (r.remiseInfo && r.remiseInfo.remis != null) ? r.remiseInfo.remis : r.aRemettre;
+  var remisEnreg = !!(r.remiseInfo && r.remiseInfo.remis != null);  // remise validée avant la v7.5.114 : aucun montant remis enregistré
+  var remisV = remisEnreg ? r.remiseInfo.remis : r.aRemettre;
   var depV = (r.depEspDetail || []).map(function(d){
     return '<div style="display:flex;justify-content:space-between;padding:3px 0 3px 10px;font-size:12px;color:var(--t2)"><span>' + rtEchapper((d.cat||'Dépense') + (d.comment ? ' (' + String(d.comment).substring(0,40) + ')' : '')) + '</span><span>− ' + eur(d.montant) + '</span></div>';
   }).join('');
@@ -19059,8 +19060,8 @@ function rtRetourValideHtml(r) {
         '<div style="display:flex;justify-content:space-between;padding:8px 0"><span style="color:var(--t2)">Dépenses du livreur (payées en espèces)</span><span style="color:' + (r.depEspLv>0?'var(--red)':'var(--t3)') + ';font-weight:700">' + (r.depEspLv>0?('− '+eur(r.depEspLv)):'0 €') + '</span></div>' +
         depV +
         '<div style="border-top:1px solid var(--brd);margin-top:4px;padding-top:10px;display:flex;align-items:center;justify-content:space-between">' +
-          '<span style="font-weight:800">REMIS (validé)<br><span style="font-size:11px;font-weight:600;color:var(--t3)">montant enregistré au point de caisse</span></span>' +
-          '<span style="font-size:24px;font-weight:900;color:var(--gd)">' + eur(remisV) + '</span>' +
+          '<span style="font-weight:800">' + (remisEnreg ? 'REMIS (validé)' : 'MONTANT REMIS NON ENREGISTRÉ') + '<br><span style="font-size:11px;font-weight:600;color:var(--t3)">' + (remisEnreg ? 'montant enregistré au point de caisse' : 'validée avant que le montant remis soit enregistré : le chiffre à droite est un montant ESTIMÉ (calcul actuel), pas un montant constaté') + '</span></span>' +
+          '<span style="font-size:24px;font-weight:900;color:' + (remisEnreg ? 'var(--gd)' : 'var(--t3)') + '">' + (remisEnreg ? '' : '≈ ') + eur(remisV) + '</span>' +
         '</div>' +
         '<div style="margin-bottom:12px"></div>' +
         rtLignesPoint(r.point, eur) +
