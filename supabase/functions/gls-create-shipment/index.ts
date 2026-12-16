@@ -1,5 +1,6 @@
 // ════════════════════════════════════════════════════════════════════
-// Edge Function : gls-create-shipment (v5.19 — 16/12/2026)
+// Edge Function : gls-create-shipment (v5.20 — 16/12/2026)
+// v5.20 : petit colis « vis / visserie / accessoires » (nom commençant par ce mot) = 1 colis de 1 kg (SAV pièces manquantes). Avant : 15 kg par défaut.
 // ════════════════════════════════════════════════════════════════════
 // v5.19 : Lit NICO = 2 colis [6,15] quelle que soit la taille (+ 1 matelas 15kg si vendu avec),
 //         regle Borhen du 16/12 (#2287 : 1 seule etiquette pour 2 cartons).
@@ -149,6 +150,9 @@ function normalizeTel(tel: string): string {
 // v5.1 (08/06) : refactor en array de poids pour gerer les colis de poids differents
 // (ex : Lit Coffre = [tete 6kg, longueur 15kg, longueur 15kg])
 const MULTICOLIS_RULES: { label: string; match: RegExp; colis: number[] }[] = [
+  // v5.20 (16/12, demande Borhen) : pièces manquantes envoyées en SAV (vis du sommier…) = petit paquet < 1 kg, déclaré 1 kg.
+  // Ancré en DÉBUT de nom : « Sommier … avec visserie » ne tombe pas ici. En tête : « Vis de sommier » matcherait sinon la règle sommier (12 kg).
+  { label: 'Vis / visserie / accessoires (1 colis, 1kg)', match: /^\s*(kit\s+de\s+)?(vis|visserie|accessoires?)\b/i, colis: [1] },
   // ─── LITS COFFRE / NICO (v5.16, 16/09, regle Borhen) ───
   // Lit Coffre = 2 colis. Poids = anciens totaux repartis (coffre 6+15+15=36 -> 18+18).
   // v5.19 (16/12, regle Borhen « 2 COLIS ») : Lit NICO = 2 colis quelle que soit la taille,

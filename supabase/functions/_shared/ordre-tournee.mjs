@@ -47,6 +47,14 @@ export function pourquoiIgnorer(tournee, aujourdhui, ctx) {
   return null;
 }
 
+// Le DOMICILE du livreur est saisi au niveau de la commune (« Conflans-Sainte-Honorine, France ») : on accepte une commune ou plus fin (place_rank >= 12),
+// jamais une région ou un pays. C'est seulement le point d'arrivée approximatif de la tournée.
+export function resultatNominatimCommune(r) {
+  if (!r || !Number.isFinite(parseFloat(r.lat)) || !Number.isFinite(parseFloat(r.lon))) return false;
+  const rang = Number(r.place_rank);
+  return Number.isFinite(rang) && rang >= 12;
+}
+
 // Un résultat Nominatim est-il assez PRÉCIS pour ordonner une tournée ? Au moins le niveau « rue » (place_rank >= 26) ; si l'adresse
 // contient un code postal, le résultat doit être dans le même code postal. Sinon : refusé (la tournée n'est pas touchée).
 export function resultatNominatimPrecis(r, adresse) {

@@ -1,6 +1,6 @@
 // ════════════════════════════════════════════════════════════════════
 // Traitement d'UNE tournée par l'ordre automatique (logique testée hors Deno : les accès réseau sont injectés).
-// deps = { sb(path, init), geocoder(adresse) -> {lat,lng}|null, matriceOsrm(points) -> minutes|null }
+// deps = { sb(path, init), geocoder(adresse) -> {lat,lng}|null (précis), geocoderDomicile(adresse) -> {lat,lng}|null (commune suffisante), matriceOsrm(points) -> minutes|null }
 // Règle de prudence : au moindre doute (lecture impossible, marqueur illisible, adresse non trouvée avec précision,
 // créneau impossible à tenir, tournée modifiée pendant le calcul), la tournée n'est PAS touchée.
 // ════════════════════════════════════════════════════════════════════
@@ -8,6 +8,7 @@ import { DEPOT, DEPART_MIN, pourquoiIgnorer, matriceRepli, ordonner, signatureAr
 
 export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps) {
   const { sb, geocoder, matriceOsrm } = deps;
+  const geocoderDomicile = deps.geocoderDomicile || geocoder; // le domicile est saisi au niveau de la commune : jamais le contrôle « adresse précise » des arrêts
   // Domicile du livreur (fin de tournée) : lecture impossible = tournée non touchée (ordre faux sinon)
   const nom = String(t.livreur || '').toUpperCase().trim();
   const dom = await sb('parametres?select=valeur&cle=eq.' + encodeURIComponent('livreur_' + nom + '_domicile'));
@@ -28,7 +29,7 @@ export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps)
     if (!c) return { tournee: t.id, action: 'ignorée', raison: 'adresse introuvable avec précision : ' + s.cmdId + ' — tournée non touchée' };
     s._lat = c.lat; s._lng = c.lng; s._geoAdresse = s.adresse; s._geoApprox = false;
   }
-  const domicile = await geocoder(adrDom);
+  const domicile = await geocoderDomicile(adrDom);
   if (!domicile) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur introuvable : tournée non touchée' };
 
   const points = [DEPOT, ...stops.map((s) => ({ lat: s._lat, lng: s._lng }))];

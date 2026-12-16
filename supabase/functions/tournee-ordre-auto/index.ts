@@ -16,7 +16,7 @@
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { appelInterne, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
-import { jourParis, minutesParis, resultatNominatimPrecis, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
+import { jourParis, minutesParis, resultatNominatimPrecis, resultatNominatimCommune, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
 import { traiterTournee } from '../_shared/ordre-tournee-service.mjs';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
@@ -33,18 +33,20 @@ async function sb(path: string, init: any = {}) {
   return { ok: r.ok, status: r.status, data: j };
 }
 
-async function nominatim(q: string, adresse: string): Promise<{ lat: number; lng: number } | null> {
+async function nominatim(q: string, adresse: string, commune = false): Promise<{ lat: number; lng: number } | null> {
   try {
     const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&countrycodes=fr&q=' + encodeURIComponent(q),
       { headers: { 'User-Agent': 'maxiconfort-livraison-tournee-auto/1.0', 'Accept-Language': 'fr' }, signal: AbortSignal.timeout(15000) });
     const d = await r.json();
     // Précision contrôlée (niveau rue au moins, même code postal) : sinon aucune coordonnée, donc tournée intacte
-    if (Array.isArray(d) && d.length && resultatNominatimPrecis(d[0], adresse)) return { lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) };
+    if (Array.isArray(d) && d.length && (commune ? resultatNominatimCommune(d[0]) : resultatNominatimPrecis(d[0], adresse))) return { lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) };
   } catch (_e) { /* null */ }
   return null;
 }
 // Adresse précise seulement (1 requête/seconde exigée par Nominatim). Jamais de repli sur le centre de la commune.
 async function geocoder(adresse: string) { const c = await nominatim(adresse + ', France', adresse); await attendre(1100); return c; }
+// Domicile du livreur (saisi au niveau de la commune, ex. « Conflans-Sainte-Honorine, France ») : une commune suffit, c'est un point d'arrivée indicatif.
+async function geocoderDomicile(adresse: string) { const c = await nominatim(/france/i.test(adresse) ? adresse : adresse + ', France', adresse, true); await attendre(1100); return c; }
 
 // Durées en minutes ; null = service injoignable (repli distance) ; 'impossible' = le service répond mais une durée est absente
 async function matriceOsrm(points: { lat: number; lng: number }[]): Promise<number[][] | null | 'impossible'> {
@@ -77,7 +79,7 @@ Deno.serve(async (req: Request) => {
     const lt = await sb('tournees?select=id,livreur,date_tournee,statut,stops,updated_at&date_tournee=eq.' + jour);
     if (!lt.ok) return new Response(JSON.stringify({ ok: false, error: 'lecture des tournées HTTP ' + lt.status }), { status: 500, headers: JSON_H });
     const resultats = [];
-    for (const t of lt.data || []) resultats.push(await traiterTournee(t, jour, minutes, dryRun, { sb, geocoder, matriceOsrm }));
+    for (const t of lt.data || []) resultats.push(await traiterTournee(t, jour, minutes, dryRun, { sb, geocoder, geocoderDomicile, matriceOsrm }));
     console.log('tournee-ordre-auto', jour, JSON.stringify(resultats));
     return new Response(JSON.stringify({ ok: true, actif: true, dryRun, jour, resultats }), { headers: JSON_H });
   } catch (e: any) {

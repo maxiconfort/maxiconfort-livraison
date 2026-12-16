@@ -78,6 +78,9 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('AVIS CODEX : livreur ou domicile changé après la passe : on réordonne (autre point d\'arrivée)', (() => { const l = () => [rang('#1', 1), rang('#2', 2), rang('#3', 3)].map((st) => Object.assign(st, { ordreAutoSig: L.signatureArret(st, 'RANOU|Conflans') }));
     return L.pourquoiIgnorer(tour(l()), aj, 'RANOU|Conflans') !== null && L.pourquoiIgnorer(tour(l()), aj, 'AUTRE|Conflans') === null && L.pourquoiIgnorer(tour(l()), aj, 'RANOU|Poissy') === null; })());
 
+  test('DOMICILE saisi au niveau de la commune (cas réel : « Conflans-Sainte-Honorine, France ») : accepté (rang commune), région ou pays refusés', L.resultatNominatimCommune({ lat: '48.99', lon: '2.09', place_rank: 16 }) && L.resultatNominatimCommune({ lat: '48.99', lon: '2.09', place_rank: 30 }) && !L.resultatNominatimCommune({ lat: '48', lon: '2', place_rank: 8 }) && !L.resultatNominatimCommune(null) && !L.resultatNominatimCommune({ lat: 'a', lon: 'b', place_rank: 16 }));
+  test('le contrôle « adresse précise » (rue) refuserait ce même domicile : d\'où le contrôle séparé', !L.resultatNominatimPrecis({ lat: '48.99', lon: '2.09', place_rank: 16, address: {} }, 'Conflans-Sainte-Honorine, France'));
+
   console.log('\n3 ter. ATTENTE COMPTÉE QUELLE QUE SOIT L\'UNITÉ DU SCORE (modes de l\'appli : minutes, distance, trafic)');
   const A = await import(url('ordre-tournee-algo.mjs'));
   const dur = [[0, 10, 10], [10, 0, 10], [10, 10, 0]];
@@ -132,7 +135,8 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
       }
       throw new Error('appel inattendu ' + chemin + ' (plus aucune écriture dans parametres)');
     };
-    j.geocoder = async (a) => (opt.adresseInconnue && a === opt.adresseInconnue ? null : geoTable[a] ? { lat: geoTable[a][0], lng: geoTable[a][1] } : null);
+    j.geocoder = async (a) => (opt.adresseInconnue && a === opt.adresseInconnue ? null : a === 'Conflans-Sainte-Honorine' ? null : geoTable[a] ? { lat: geoTable[a][0], lng: geoTable[a][1] } : null); // le contrôle « précis » refuse une commune seule, comme en réel
+    j.geocoderDomicile = async (a) => (opt.domicileIntrouvable ? null : geoTable[a] ? { lat: geoTable[a][0], lng: geoTable[a][1] } : null);
     j.matriceOsrm = async () => (opt.osrm === undefined ? null : opt.osrm);
     return j;
   }
@@ -158,6 +162,10 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('adresse introuvable avec précision : tournée intacte', r.action === 'ignorée' && /introuvable/.test(r.raison) && w.ecrit.length === 0, r);
   w = monde({ domicileHttp: 500 }); r = await lancer(w, T());
   test('domicile du livreur illisible : tournée intacte', r.action === 'ignorée' && w.ecrit.length === 0, r);
+  w = monde({ domicileIntrouvable: true }); r = await lancer(w, T());
+  test('domicile introuvable (commune inconnue) : tournée intacte', r.action === 'ignorée' && /introuvable/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde(); r = await lancer(w, T());
+  test('CAS RÉEL : domicile au niveau de la commune (refusé par le contrôle précis des arrêts) : la tournée est bien ordonnée', r.action === 'ordonnée', r);
   w = monde({ sansDomicile: true }); r = await lancer(w, T());
   test('domicile NON renseigné : tournée intacte (la fin près du domicile ne peut pas être tenue)', r.action === 'ignorée' && /non renseigné/.test(r.raison) && w.ecrit.length === 0, r);
   w = monde({ osrm: 'impossible' }); r = await lancer(w, T());
@@ -177,7 +185,7 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('créneau tenable : #1 (Poissy) passe en premier et la tournée est écrite', r.action === 'ordonnée' && r.nouvelOrdre[0] === '#1', r);
   const idx = fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8');
   test('le handler applique la fenêtre locale (sauf essai à blanc)', /!dryRun && !fenetreOuverte\(now\)/.test(idx));
-  test('appel réservé aux tâches internes, interrupteur ordre_auto_actif, jamais de repli sur le code postal, précision Nominatim contrôlée', /appelInterne\(req\)\)\s*return refus\(\)/.test(idx) && /=== '1'/.test(idx) && !/approx/.test(idx) && /resultatNominatimPrecis\(d\[0\], adresse\)/.test(idx) && /'impossible'/.test(idx));
+  test('appel réservé aux tâches internes, interrupteur ordre_auto_actif, jamais de repli sur le code postal, précision Nominatim contrôlée', /appelInterne\(req\)\)\s*return refus\(\)/.test(idx) && /=== '1'/.test(idx) && !/approx/.test(idx) && /resultatNominatimPrecis\(d\[0\], adresse\)/.test(idx) && /geocoderDomicile/.test(idx) && /'impossible'/.test(idx));
   const mig = fs.readFileSync(path.join(racine, 'supabase', 'migrations', '051_ordre_tournee_auto.sql'), 'utf8');
   test('migration : interrupteur créé ÉTEINT (0) et non appliquée par la fusion', /'ordre_auto_actif', '0'/.test(mig) && /NON APPLIQUÉE/.test(mig));
   test('l\'appli marque les ordres choisis par l\'administrateur (ordreAdmin) dans les deux chemins', (html.match(/ordreAdmin = true/g) || []).length === 2);
