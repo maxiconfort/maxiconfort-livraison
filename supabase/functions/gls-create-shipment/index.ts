@@ -1,6 +1,9 @@
 // ════════════════════════════════════════════════════════════════════
-// Edge Function : gls-create-shipment (v5.17 — 17/09/2026)
+// Edge Function : gls-create-shipment (v5.19 — 16/12/2026)
 // ════════════════════════════════════════════════════════════════════
+// v5.19 : Lit NICO = 2 colis [6,15] quelle que soit la taille (+ 1 matelas 15kg si vendu avec),
+//         regle Borhen du 16/12 (#2287 : 1 seule etiquette pour 2 cartons).
+// v5.18 : designation propre a chaque colis (designationColis), en service depuis le 08/12.
 // v5.17 : VERROU ANTI-DOUBLON (RPC gls_reserver_creation, migration 014) pour la
 //         création automatique (gls-auto-etiquette, body.auto=true) et le clic app.
 //         Refus 409 si étiquette déjà présente (pour recréer : vider le tracking) ou création en cours.
@@ -147,16 +150,18 @@ function normalizeTel(tel: string): string {
 // (ex : Lit Coffre = [tete 6kg, longueur 15kg, longueur 15kg])
 const MULTICOLIS_RULES: { label: string; match: RegExp; colis: number[] }[] = [
   // ─── LITS COFFRE / NICO (v5.16, 16/09, regle Borhen) ───
-  // Lit Coffre = 2 colis ; Lit NICO = 1 colis. Poids = anciens totaux repartis
-  // (coffre 6+15+15=36 -> 18+18 ; NICO 6+15=21 -> 21).
+  // Lit Coffre = 2 colis. Poids = anciens totaux repartis (coffre 6+15+15=36 -> 18+18).
+  // v5.19 (16/12, regle Borhen « 2 COLIS ») : Lit NICO = 2 colis quelle que soit la taille,
+  // poids d'avant le 16/09 (tete 6kg + longueur 15kg, regle v5.1 du commit fa7472d).
+  // La v5.16 l'avait passe a 1 colis [21] : #2287 n'avait qu'une etiquette pour 2 cartons.
   // Places EN TETE : "Ensemble Lit NICO 160x200 + Matelas" matcherait sinon la regle
   // "Ensemble 160x200" (= matelas + sommier) ci-dessous. Les libelles vendus AVEC le
   // matelas ("... + Matelas DODOCONFORT") ajoutent 1 colis matelas (15kg).
   // Le "Sommier a Lattes" des lits coffre fait partie du lit (pas de colis en plus).
   { label: 'Lit Coffre + Matelas (2 colis lit + 1 matelas)', match: /lit\s*coffre[\s\S]*?matelas/i, colis: [18, 18, 15] },
   { label: 'Lit Coffre (2 colis)',                           match: /lit\s*coffre/i,                colis: [18, 18] },
-  { label: 'Lit NICO + Matelas (1 colis lit + 1 matelas)',   match: /lit\s*nico[\s\S]*?matelas/i,   colis: [21, 15] },
-  { label: 'Lit NICO (1 colis)',                             match: /lit\s*nico/i,                  colis: [21] },
+  { label: 'Lit NICO + Matelas (2 colis lit + 1 matelas)',   match: /lit\s*nico[\s\S]*?matelas/i,   colis: [6, 15, 15] },
+  { label: 'Lit NICO (2 colis)',                             match: /lit\s*nico/i,                  colis: [6, 15] },
 
   // ─── ENSEMBLES / PACKS LITERIE (matelas + sommier scinde) ───
   // Ordre : avant matelas/sommier pour matcher en premier
@@ -215,7 +220,7 @@ function designationColis(nom: string, rang: number, nbColis: number): string {
   if (/sans\s+matelas/.test(t) || (/^\s*matelas/.test(t) && (coffre || nico || /lit\s*superpos/.test(t)))) return nom;
   let type = '';
   if (coffre) type = rang < 2 ? 'LIT COFFRE' : 'MATELAS';
-  else if (nico) type = rang < 1 ? 'LIT NICO' : 'MATELAS';
+  else if (nico) type = rang < 2 ? 'LIT NICO' : 'MATELAS'; // v5.19 : le lit NICO part en 2 colis
   else if (/^\s*lits?\s*superpos/.test(t)) type = 'LIT SUPERPOSE';
   // un ensemble parti en un seul colis, ou « matelas + sommier » non reconnu : on ne devine pas, nom vendu
   else if (/(ensemble|pack)/.test(t) && /sommier/.test(t) && /matelas/.test(t)) type = nbColis < 2 ? '' : rang < 1 ? 'MATELAS' : 'SOMMIER';
