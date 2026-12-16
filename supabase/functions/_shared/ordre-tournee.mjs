@@ -14,6 +14,9 @@ export const DEPART_MIN = 8 * 60;
 export const STATUTS_ACTIFS = ['en-attente'];
 const norm = (s) => String(s == null ? '' : s).trim();
 
+// Signature des entrées du calcul pour UN arrêt (ce qui peut changer l'ordre) : adresse et consigne.
+export function signatureArret(s) { return norm(s.adresse) + '|' + norm(s.instr); }
+
 // Raison de ne PAS ordonner (null = on peut ordonner).
 // Mémoire de la dernière passe automatique = le champ ordreAutoRang (1, 2, 3…) posé sur chaque arrêt DANS LA MÊME ÉCRITURE que le nouvel
 // ordre : aucune seconde écriture, donc rien qui puisse se désynchroniser. Si les arrêts qui portent ce champ ne sont plus rangés dans
@@ -32,7 +35,10 @@ export function pourquoiIgnorer(tournee, aujourdhui) {
   const classes = rangs.filter((r) => r !== null);
   if (classes.length) {
     for (let i = 1; i < classes.length; i++) if (classes[i] <= classes[i - 1]) return 'ordre modifié à la main depuis la dernière passe : respecté';
-    if (classes.length === stops.length) return 'déjà ordonnée automatiquement (rien de nouveau)';
+    // La passe précédente est-elle encore EXACTEMENT d'actualité ? Même effectif (un arrêt ajouté ou retiré invalide) et mêmes entrées du calcul
+    // (adresse et consigne de chaque arrêt : un créneau ajouté après coup invalide) ; sinon on recalcule.
+    const aJour = classes.length === stops.length && stops.every((s) => s.ordreAutoN === stops.length && s.ordreAutoSig === signatureArret(s));
+    if (aJour) return 'déjà ordonnée automatiquement (rien de nouveau)';
   }
   return null;
 }
@@ -45,7 +51,7 @@ export function resultatNominatimPrecis(r, adresse) {
   if (!Number.isFinite(rang) || rang < 26) return false;
   const cp = String(adresse || '').match(/\b\d{5}\b/);
   const cpRes = r.address && r.address.postcode ? String(r.address.postcode).replace(/\s/g, '') : '';
-  if (cp && cpRes && cpRes !== cp[0]) return false;
+  if (cp && cpRes !== cp[0]) return false; // code postal dans l'adresse : le résultat doit en renvoyer UN, identique (sinon sa commune n'est pas vérifiable)
   return true;
 }
 

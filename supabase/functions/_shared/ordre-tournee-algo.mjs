@@ -4,6 +4,7 @@
 export function optimCoutCreneaux(ordre, matriceScore, matriceDuree, depotIdx, endpointIdx, infos, startMin, dureeStop) {
   var LAMBDA = 1000;
   if (!ordre.length) return 0;
+  var echelle = optimEchelleScore(matriceScore, matriceDuree); // v7.5.225 : unité du score par minute (1 si le score est en minutes)
   var trajet = matriceScore[depotIdx][ordre[0]] || 0;
   var penalite = 0;
   var courant = startMin + (matriceDuree[depotIdx][ordre[0]] || 0);
@@ -11,7 +12,7 @@ export function optimCoutCreneaux(ordre, matriceScore, matriceDuree, depotIdx, e
     var inf = infos[ordre[i]] || {};
     if (inf.ready != null && courant < inf.ready) {   // attendre l'ouverture du créneau
       // v7.5.225 : quand score et durée sont en MINUTES (même matrice), l'attente compte comme du trajet perdu : un client « à partir de 13h » n'est plus servi en premier pour attendre devant sa porte
-      if (matriceScore === matriceDuree) trajet += inf.ready - courant;
+      trajet += (inf.ready - courant) * echelle;
       courant = inf.ready;
     }
     if (inf.due != null && courant > inf.due) penalite += (courant - inf.due); // retard = arrivée après la fin
@@ -23,6 +24,19 @@ export function optimCoutCreneaux(ordre, matriceScore, matriceDuree, depotIdx, e
   }
   if (endpointIdx != null) trajet += matriceScore[ordre[ordre.length-1]][endpointIdx] || 0;
   return trajet + LAMBDA * penalite;
+}
+// Unité du score par minute de trajet : 1 si score = durée (même matrice), sinon rapport moyen score/durée (km par minute en mode « distance »,
+// minutes pondérées en mode « trafic »). Mise en mémoire sur la matrice de score. Repli 1 si inexploitable.
+export function optimEchelleScore(matriceScore, matriceDuree) {
+  if (matriceScore === matriceDuree) return 1;
+  if (matriceScore.__echelle != null) return matriceScore.__echelle;
+  var s = 0, d = 0;
+  for (var i = 0; i < matriceScore.length; i++) for (var j = 0; j < matriceScore[i].length; j++) {
+    if (i !== j) { s += matriceScore[i][j] || 0; d += (matriceDuree[i] && matriceDuree[i][j]) || 0; }
+  }
+  var e = (d > 0 && s > 0 && isFinite(s / d)) ? s / d : 1;
+  try { Object.defineProperty(matriceScore, '__echelle', { value: e, enumerable: false }); } catch (err) {}
+  return e;
 }
 
 // Amélioration locale respectant les créneaux : 2-opt (inversion de segment) + or-opt

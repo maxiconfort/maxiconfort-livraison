@@ -4,7 +4,7 @@
 // Règle de prudence : au moindre doute (lecture impossible, marqueur illisible, adresse non trouvée avec précision,
 // créneau impossible à tenir, tournée modifiée pendant le calcul), la tournée n'est PAS touchée.
 // ════════════════════════════════════════════════════════════════════
-import { DEPOT, DEPART_MIN, pourquoiIgnorer, matriceRepli, ordonner } from './ordre-tournee.mjs';
+import { DEPOT, DEPART_MIN, pourquoiIgnorer, matriceRepli, ordonner, signatureArret } from './ordre-tournee.mjs';
 
 export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps) {
   const { sb, geocoder, matriceOsrm } = deps;
@@ -39,15 +39,16 @@ export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps)
   // Créneau de fin impossible à tenir : on laisse l'ordre actuel et on le dit
   if (calc.retards.length) return { tournee: t.id, action: 'ignorée', raison: 'créneau(x) impossible(s) à tenir (' + calc.retards.map((r) => r.cmdId + ' arrivée ' + r.arrivee + ' min > fin ' + r.fin + ' min').join(' ; ') + ') : tournée non touchée' };
 
-  // L'ordre ET sa mémoire (ordreAutoRang sur chaque arrêt) partent dans UNE SEULE écriture
-  const nouveaux = calc.stops.map((s, k) => ({ ...s, ordreAutoRang: k + 1 }));
+  // L'ordre ET sa mémoire (ordreAutoRang / ordreAutoN / ordreAutoSig sur chaque arrêt) partent dans UNE SEULE écriture, qui fait aussi avancer updated_at
+  // (sinon le compare-and-set laisserait passer deux écrivains partis de la même version)
+  const nouveaux = calc.stops.map((s, k) => ({ ...s, ordreAutoRang: k + 1, ordreAutoN: calc.stops.length, ordreAutoSig: signatureArret(s) }));
   const ancienOrdre = t.stops.map((s) => s.cmdId), nouvelOrdre = nouveaux.map((s) => s.cmdId);
   const resultat = { tournee: t.id, action: dryRun ? 'calculée (aucune écriture)' : 'ordonnée', ancienOrdre, nouvelOrdre, source: osrm ? 'osrm' : 'repli distance', domicile: true };
   if (dryRun) return resultat;
 
   // Écriture compare-and-set : seulement si la tournée n'a pas bougé depuis la lecture (une seule écriture : ordre + mémoire de la passe)
   const w = await sb('tournees?id=eq.' + encodeURIComponent(t.id) + '&updated_at=eq.' + encodeURIComponent(t.updated_at),
-    { method: 'PATCH', headers: { 'Prefer': 'return=representation' }, body: JSON.stringify({ stops: nouveaux }) });
+    { method: 'PATCH', headers: { 'Prefer': 'return=representation' }, body: JSON.stringify({ stops: nouveaux, updated_at: new Date().toISOString() }) });
   if (!w.ok) return { tournee: t.id, action: 'erreur', raison: 'écriture refusée HTTP ' + w.status };
   if (!Array.isArray(w.data) || w.data.length !== 1) return { tournee: t.id, action: 'ignorée', raison: 'tournée modifiée pendant le calcul : rien écrit' };
   return resultat;

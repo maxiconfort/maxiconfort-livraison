@@ -45,10 +45,14 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('un arrêt déjà « en-route » ou « livré » : tournée commencée, jamais réordonnée', /déjà commencée/.test(L.pourquoiIgnorer(tour([stop('#1', 'livré'), stop('#2')]), aj)) && /déjà commencée/.test(L.pourquoiIgnorer(tour([stop('#1', 'en-route'), stop('#2')]), aj)));
   test('arrêt sans adresse : ignorée', /sans adresse/.test(L.pourquoiIgnorer(tour([stop('#1'), stop('#2', 'en-attente', { adresse: '' })]), aj)));
   test('tournée terminée : ignorée', /statut de tournée/.test(L.pourquoiIgnorer(tour([stop('#1'), stop('#2')], { statut: 'terminée' }), aj)));
-  const rang = (id, r) => stop(id, 'en-attente', { ordreAutoRang: r });
+  const rang = (id, r, n = 3) => { const st = stop(id, 'en-attente', { ordreAutoRang: r, ordreAutoN: n }); st.ordreAutoSig = L.signatureArret(st); return st; };
   test('déjà ordonnée automatiquement (rangs 1,2,3 dans l\'ordre) et rien de changé : on ne refait pas', /déjà ordonnée/.test(L.pourquoiIgnorer(tour([rang('#1', 1), rang('#2', 2), rang('#3', 3)]), aj)));
   test('ordre changé à la main depuis la passe automatique (rangs dans le désordre) : RESPECTÉ', /modifié à la main/.test(L.pourquoiIgnorer(tour([rang('#2', 2), rang('#1', 1), rang('#3', 3)]), aj)));
   test('nouvelle commande ajoutée (sans rang, rangs des autres en ordre) : on réordonne', L.pourquoiIgnorer(tour([rang('#1', 1), rang('#2', 2), rang('#3', 3), stop('#4')]), aj) === null);
+  test('AVIS CODEX : dernier arrêt RETIRÉ (rangs restants 1,2 encore en ordre) : on réordonne', L.pourquoiIgnorer(tour([rang('#1', 1), rang('#2', 2)]), aj) === null);
+  test('arrêt retiré au milieu : on réordonne', L.pourquoiIgnorer(tour([rang('#1', 1), rang('#3', 3)]), aj) === null);
+  test('AVIS CODEX : consigne ajoutée après la passe (créneau impératif) : on réordonne', (() => { const l = [rang('#1', 1), rang('#2', 2), rang('#3', 3)]; l[2].instr = 'IMPERATIF AVANT 9H30'; return L.pourquoiIgnorer(tour(l), aj) === null; })());
+  test('adresse corrigée après la passe : on réordonne', (() => { const l = [rang('#1', 1), rang('#2', 2), rang('#3', 3)]; l[1].adresse = '99 rue Nouvelle, 77400 Lagny'; return L.pourquoiIgnorer(tour(l), aj) === null; })());
   test('commande retirée (rangs restants en ordre) : on réordonne', L.pourquoiIgnorer(tour([rang('#1', 1), rang('#3', 3), stop('#5')]), aj) === null);
   test('nouvelle commande glissée AU MILIEU des rangs en ordre : pas de faux « modifié à la main »', L.pourquoiIgnorer(tour([rang('#1', 1), stop('#9'), rang('#2', 2)]), aj) === null);
   test('ordre choisi dans l\'appli (ordreAdmin) : respecté même sans aucune passe', /administrateur/.test(L.pourquoiIgnorer(tour([stop('#1', 'en-attente', { ordreAdmin: true }), stop('#2')]), aj)));
@@ -57,7 +61,21 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('adresse de niveau rue ou numéro (rang 26 à 30), même code postal : acceptée', L.resultatNominatimPrecis(nom(30, '77400'), '10 rue X, 77400 Lagny') && L.resultatNominatimPrecis(nom(26, '77400'), '10 rue X, 77400 Lagny'));
   test('centre de ville ou de code postal (rang < 26) : refusé', !L.resultatNominatimPrecis(nom(16, '77400'), '10 rue X, 77400 Lagny') && !L.resultatNominatimPrecis(nom(21, '77400'), '10 rue X, 77400 Lagny'));
   test('résultat dans un AUTRE code postal que celui de l\'adresse : refusé', !L.resultatNominatimPrecis(nom(30, '75001'), '10 rue X, 77400 Lagny'));
+  test('AVIS CODEX : adresse AVEC code postal et résultat SANS code postal : refusé', !L.resultatNominatimPrecis({ lat: '48.8', lon: '2.5', place_rank: 26, address: { road: 'Rue X' } }, '1 rue X 77400 Lagny'));
+  test('adresse SANS code postal : un résultat sans code postal reste accepté (rien à comparer)', L.resultatNominatimPrecis({ lat: '48.8', lon: '2.5', place_rank: 30, address: { road: 'Rue X' } }, '1 rue X Lagny'));
   test('résultat vide, sans coordonnées ou sans rang : refusé', !L.resultatNominatimPrecis(null, 'x') && !L.resultatNominatimPrecis({ lat: 'a', lon: 'b', place_rank: 30 }, 'x') && !L.resultatNominatimPrecis({ lat: '48', lon: '2' }, 'x'));
+
+  console.log('\n3 ter. ATTENTE COMPTÉE QUELLE QUE SOIT L\'UNITÉ DU SCORE (modes de l\'appli : minutes, distance, trafic)');
+  const A = await import(url('ordre-tournee-algo.mjs'));
+  const dur = [[0, 10, 10], [10, 0, 10], [10, 10, 0]];
+  const infos = [{}, { ready: 520 }, {}]; // l'arrêt 1 n'ouvre qu'à 8h40
+  const coutDe = (score, ordre) => A.optimCoutCreneaux(ordre, score, dur, 0, null, infos, 480, 15);
+  const kmScore = [[0, 5, 5], [5, 0, 5], [5, 5, 0]]; // mode « distance » : score en km, matrice distincte de la durée
+  test('mode distance (score ≠ durée) : arriver tôt chez le client qui n\'ouvre qu\'à 8h40 coûte plus cher que de le servir après l\'autre', coutDe(kmScore, [1, 2]) > coutDe(kmScore, [2, 1]), [coutDe(kmScore, [1, 2]), coutDe(kmScore, [2, 1])]);
+  const traficScore = dur.map((r) => r.map((v) => v * 1.4));
+  test('mode trafic (minutes pondérées) : même conclusion', coutDe(traficScore, [1, 2]) > coutDe(traficScore, [2, 1]));
+  test('mode minutes (même matrice) : même conclusion', A.optimCoutCreneaux([1, 2], dur, dur, 0, null, infos, 480, 15) > A.optimCoutCreneaux([2, 1], dur, dur, 0, null, infos, 480, 15));
+  test('matrices inexploitables (tout à zéro) : pas de plantage, échelle 1', Number.isFinite(A.optimCoutCreneaux([1, 2], [[0, 0, 0], [0, 0, 0], [0, 0, 0]], dur, 0, null, infos, 480, 15)));
 
   console.log('\n4. L\'ORDRE : DÉPART NOISY-LE-GRAND, FIN VERS CONFLANS, CRÉNEAUX RESPECTÉS');
   const dom = { lat: 48.9938791, lng: 2.0949768 }; // Conflans-Sainte-Honorine
@@ -88,10 +106,17 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   const geoTable = { '1 rue Lagny': [48.8777, 2.7014], '2 rue Paris17': [48.8835, 2.32], '3 rue Poissy': [48.929, 2.045], 'Conflans-Sainte-Honorine': [48.9938, 2.0949] };
   // Fausse base : domicile et tournées ; options pour simuler les pannes
   function monde(opt = {}) {
-    const j = { ecrit: [], lectures: [] };
+    const j = { ecrit: [], lectures: [], version: '2026-12-16T05:00:00Z' };
     j.sb = async (chemin, init = {}) => {
       if (chemin.startsWith('parametres?select=valeur&cle=eq.livreur_')) { if (opt.domicileHttp) return { ok: false, status: opt.domicileHttp, data: null }; return { ok: true, status: 200, data: opt.sansDomicile ? [] : [{ valeur: 'Conflans-Sainte-Honorine' }] }; }
-      if (chemin.startsWith('tournees?id=')) { j.ecrit.push([chemin, init.body]); if (opt.ecritureHttp) return { ok: false, status: opt.ecritureHttp, data: null }; if (opt.ecritureConcurrente) return { ok: true, status: 200, data: [] }; return { ok: true, status: 200, data: [{}] }; }
+      if (chemin.startsWith('tournees?id=')) {
+        j.ecrit.push([chemin, init.body]); if (opt.ecritureHttp) return { ok: false, status: opt.ecritureHttp, data: null }; if (opt.ecritureConcurrente) return { ok: true, status: 200, data: [] };
+        // base à état : l'écriture ne réussit que si updated_at lu = updated_at courant, et ne fait avancer la version que si le corps en fournit une NOUVELLE
+        const lu = decodeURIComponent((chemin.match(/updated_at=eq\.(.+)$/) || [])[1] || '');
+        if (lu !== j.version) return { ok: true, status: 200, data: [] };
+        const corps = JSON.parse(init.body); if (corps.updated_at && corps.updated_at !== j.version) j.version = corps.updated_at; j.stopsEcrits = corps.stops;
+        return { ok: true, status: 200, data: [{}] };
+      }
       throw new Error('appel inattendu ' + chemin + ' (plus aucune écriture dans parametres)');
     };
     j.geocoder = async (a) => (opt.adresseInconnue && a === opt.adresseInconnue ? null : geoTable[a] ? { lat: geoTable[a][0], lng: geoTable[a][1] } : null);
@@ -131,7 +156,8 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   w = monde({ ecritureConcurrente: true }); r = await lancer(w, T());
   test('tournée modifiée pendant le calcul (0 ligne mise à jour) : rien d\'écrasé, signalé', r.action === 'ignorée' && /pendant le calcul/.test(r.raison), r);
   const deux = monde(); const [ra, rb] = await Promise.all([lancer(deux, T()), lancer(deux, T())]);
-  test('deux passages concurrents : une seule écriture par passage, chacune protégée par le compare-and-set', deux.ecrit.length === 2 && deux.ecrit.every((e) => /updated_at=eq\./.test(e[0])) && ra.action === 'ordonnée' && rb.action === 'ordonnée');
+  test('AVIS CODEX : deux passages concurrents sur la même version : UNE SEULE écriture réussit, l\'autre n\'écrase rien', [ra, rb].filter((r) => r.action === 'ordonnée').length === 1 && [ra, rb].filter((r) => r.action === 'ignorée' && /pendant le calcul/.test(r.raison)).length === 1 && deux.version !== '2026-12-16T05:00:00Z', [ra, rb]);
+  test('l\'écriture porte une NOUVELLE version (updated_at) et la mémoire de passe complète (rang, effectif, signature)', JSON.parse(deux.ecrit[0][1]).updated_at && JSON.parse(deux.ecrit[0][1]).stops.every((st, k) => st.ordreAutoRang === k + 1 && st.ordreAutoN === 3 && typeof st.ordreAutoSig === 'string'));
   w = monde(); r = await lancer(w, T({}, { '#2': 'IMPERATIF AVANT 6H30' }));
   test('créneau de fin impossible à tenir : tournée intacte, créneau cité', r.action === 'ignorée' && /impossible/.test(r.raison) && /#2/.test(r.raison) && w.ecrit.length === 0, r);
   w = monde(); r = await lancer(w, T({}, { '#1': 'IMPERATIF AVANT 10H30' }));
