@@ -18378,8 +18378,11 @@ function caisseRepartir(infos) {
   (infos || []).forEach(function(x) { if (x && x.t && caisseCompte(x.t.date)) c.push(x); else if (x) a.push(x); });
   return { courants: c, archives: a };
 }
+var CAISSE_AFFICHER_ARCHIVE = false; // v7.5.223 : passer à true pour réafficher le repli des tournées d'avant le départ
 // Repli « Avant le 14/12/2026 (archivé) » : lecture seule, fermé par défaut, aucun bouton.
 function caisseArchiveHtmlDe(archives) {
+  // v7.5.223 (16/12/2026, demande Borhen) : le repli « Avant le 14/12 » est MASQUÉ pour ne pas embrouiller ; les tournées restent en base.
+  if (!CAISSE_AFFICHER_ARCHIVE) return '';
   if (!archives || !archives.length) return '';
   var esc = function(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
   var l = archives.slice().sort(function(a, b) { return String((b.t && b.t.date) || '').localeCompare(String((a.t && a.t.date) || '')); });

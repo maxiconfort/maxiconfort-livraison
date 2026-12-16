@@ -126,6 +126,8 @@ essai('archive', () => {
   const infos = b.tournees.filter((t) => t.date).map((t) => ({ t, lv: t.livreur, cmdsLv: [], especes: 100, depEspLv: 0, aRemettre: 100, dejaRemis: !!b.caissesRemises['t_' + t.id], caisseKey: 't_' + t.id, point: { aValider: 2 } }));
   const s = b.caisseRepartir(infos);
   test('tournées d\'avant le 14 rangées à part ; celles du 14 et après restent à traiter', s.archives.map((x) => x.t.id).sort().join(',') === 'T-A,T-D' && s.courants.map((x) => x.t.id).sort().join(',') === 'T-B,T-C,T-E,T-F');
+  test('repli « Avant le 14 » MASQUÉ par défaut (demande Borhen 16/12) : rien affiché, tournées gardées en base', b.CAISSE_AFFICHER_ARCHIVE === false && b.caisseArchiveHtmlDe(s.archives) === '');
+  b.CAISSE_AFFICHER_ARCHIVE = true; // contenu du repli vérifié quand on le réactive
   const h = b.caisseArchiveHtmlDe(s.archives);
   test('repli « Avant le 14/12/2026 (archivé) » fermé par défaut, sans bouton de validation ni alerte d\'arrêts', /<details/.test(h) && !/<details[^>]*open/.test(h) && /Avant le 14\/12\/2026 \(archivé\)/.test(h)
     && !/validerRemiseCaisse|annulerRemiseCaisse/.test(h) && !/sans résultat/.test(h), h);
