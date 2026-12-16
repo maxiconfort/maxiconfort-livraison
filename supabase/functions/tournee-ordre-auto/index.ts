@@ -8,15 +8,15 @@
 // GARDE-FOUS
 //  - INTERRUPTEUR parametres.ordre_auto_actif : ÉTEINT par défaut (valeur autre que '1' = la fonction ne fait rien).
 //  - Ne touche que la tournée DU JOUR, tant qu'AUCUN arrêt n'est commencé (tous « en-attente »).
-//  - Un ordre modifié à la main après la passe automatique est respecté (marqueur parametres.ordre_auto_<tournée>).
 //  - Écriture « compare-and-set » sur updated_at : si la tournée a bougé entre la lecture et l'écriture, rien n'est écrit.
 //  - Adresse non trouvée avec précision, marqueur ou domicile illisible, créneau impossible à tenir : la tournée n'est pas touchée (jamais d'ordre faux).
-//  - Ordre choisi par l'administrateur dans l'appli (ordreAdmin) ou modifié à la main après la passe : respecté. Aucune commande, aucun stock, aucun SMS touchés.
+//  - Ordre choisi par l'administrateur dans l'appli (ordreAdmin) ou modifié à la main après la passe (ordreAutoRang, écrit avec l'ordre) : respecté.
+//  - Sans domicile du livreur, adresse de précision insuffisante (niveau rue, même code postal) ou durée de trajet absente : tournée intacte. Aucune commande, aucun stock, aucun SMS touchés.
 //  - Appel réservé aux tâches internes (x-cron-secret / clé secrète) ; { dryRun:true } calcule sans écrire.
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { appelInterne, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
-import { jourParis, minutesParis } from '../_shared/ordre-tournee.mjs';
+import { jourParis, minutesParis, resultatNominatimPrecis } from '../_shared/ordre-tournee.mjs';
 import { traiterTournee } from '../_shared/ordre-tournee-service.mjs';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
@@ -33,26 +33,30 @@ async function sb(path: string, init: any = {}) {
   return { ok: r.ok, status: r.status, data: j };
 }
 
-async function nominatim(q: string): Promise<{ lat: number; lng: number } | null> {
+async function nominatim(q: string, adresse: string): Promise<{ lat: number; lng: number } | null> {
   try {
-    const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=fr&q=' + encodeURIComponent(q),
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&countrycodes=fr&q=' + encodeURIComponent(q),
       { headers: { 'User-Agent': 'maxiconfort-livraison-tournee-auto/1.0', 'Accept-Language': 'fr' }, signal: AbortSignal.timeout(15000) });
     const d = await r.json();
-    if (Array.isArray(d) && d.length) return { lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) };
+    // Précision contrôlée (niveau rue au moins, même code postal) : sinon aucune coordonnée, donc tournée intacte
+    if (Array.isArray(d) && d.length && resultatNominatimPrecis(d[0], adresse)) return { lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) };
   } catch (_e) { /* null */ }
   return null;
 }
 // Adresse précise seulement (1 requête/seconde exigée par Nominatim). Jamais de repli sur le centre de la commune.
-async function geocoder(adresse: string) { const c = await nominatim(adresse + ', France'); await attendre(1100); return c; }
+async function geocoder(adresse: string) { const c = await nominatim(adresse + ', France', adresse); await attendre(1100); return c; }
 
-async function matriceOsrm(points: { lat: number; lng: number }[]): Promise<number[][] | null> {
+// Durées en minutes ; null = service injoignable (repli distance) ; 'impossible' = le service répond mais une durée est absente
+async function matriceOsrm(points: { lat: number; lng: number }[]): Promise<number[][] | null | 'impossible'> {
   try {
     const coords = points.map((p) => p.lng + ',' + p.lat).join(';');
     const r = await fetch('https://router.project-osrm.org/table/v1/driving/' + coords + '?annotations=duration', { signal: AbortSignal.timeout(20000) });
     if (!r.ok) return null;
     const d = await r.json();
     if (d.code !== 'Ok' || !Array.isArray(d.durations)) return null;
-    return d.durations.map((row: number[]) => row.map((v) => (v ? v / 60 : 0)));
+    const n = points.length;
+    if (d.durations.length !== n || d.durations.some((row: any) => !Array.isArray(row) || row.length !== n || row.some((v: any) => typeof v !== 'number' || !isFinite(v)))) return 'impossible';
+    return d.durations.map((row: number[]) => row.map((v) => v / 60));
   } catch (_e) { return null; }
 }
 

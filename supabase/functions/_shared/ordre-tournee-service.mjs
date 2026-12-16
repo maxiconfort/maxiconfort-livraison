@@ -8,16 +8,7 @@ import { DEPOT, DEPART_MIN, pourquoiIgnorer, matriceRepli, ordonner } from './or
 
 export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps) {
   const { sb, geocoder, matriceOsrm } = deps;
-  const cleMarq = 'ordre_auto_' + t.id;
-  // Marqueur : absent (aucune ligne) ≠ illisible (erreur de lecture, JSON invalide, forme inattendue) → illisible = on ne touche à rien
-  const m = await sb('parametres?select=valeur&cle=eq.' + encodeURIComponent(cleMarq));
-  if (!m.ok || !Array.isArray(m.data)) return { tournee: t.id, action: 'ignorée', raison: 'marqueur de l\'ordre automatique illisible (HTTP ' + m.status + ') : tournée non touchée' };
-  let marqueur = null;
-  if (m.data.length) {
-    try { marqueur = JSON.parse(m.data[0].valeur); } catch { marqueur = undefined; }
-    if (!marqueur || !Array.isArray(marqueur.ordre)) return { tournee: t.id, action: 'ignorée', raison: 'marqueur de l\'ordre automatique mal formé : tournée non touchée' };
-  }
-  const raison = pourquoiIgnorer(t, marqueur, aujourdhui);
+  const raison = pourquoiIgnorer(t, aujourdhui);
   if (raison) return { tournee: t.id, action: 'ignorée', raison };
 
   // Coordonnées PRÉCISES seulement : adresse non trouvée = tournée intacte (jamais le centre de la commune)
@@ -33,33 +24,30 @@ export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps)
   const dom = await sb('parametres?select=valeur&cle=eq.' + encodeURIComponent('livreur_' + nom + '_domicile'));
   if (!dom.ok || !Array.isArray(dom.data)) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur illisible (HTTP ' + dom.status + ') : tournée non touchée' };
   const adrDom = dom.data[0] ? String(dom.data[0].valeur || '').trim() : '';
-  let domicile = null;
-  if (adrDom) {
-    domicile = await geocoder(adrDom);
-    if (!domicile) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur introuvable : tournée non touchée' };
-  }
+  // Sans domicile, la tournée ne peut pas « finir près du domicile » : elle est laissée intacte (jamais d'ordre à moitié conforme)
+  if (!adrDom) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur non renseigné (livreur_' + nom + '_domicile) : tournée non touchée' };
+  const domicile = await geocoder(adrDom);
+  if (!domicile) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur introuvable : tournée non touchée' };
 
   const points = [DEPOT, ...stops.map((s) => ({ lat: s._lat, lng: s._lng }))];
-  if (domicile) points.push(domicile);
+  points.push(domicile);
   const osrm = await matriceOsrm(points);
+  if (osrm === 'impossible') return { tournee: t.id, action: 'ignorée', raison: 'trajet impossible signalé par le service de routes (durée absente) : tournée non touchée' };
   const matrice = osrm || matriceRepli(points);
   const departMin = Math.max(DEPART_MIN, maintenantMin);
-  const calc = ordonner(stops, points, matrice, !!domicile, departMin);
+  const calc = ordonner(stops, points, matrice, true, departMin);
   // Créneau de fin impossible à tenir : on laisse l'ordre actuel et on le dit
   if (calc.retards.length) return { tournee: t.id, action: 'ignorée', raison: 'créneau(x) impossible(s) à tenir (' + calc.retards.map((r) => r.cmdId + ' arrivée ' + r.arrivee + ' min > fin ' + r.fin + ' min').join(' ; ') + ') : tournée non touchée' };
 
-  const ancienOrdre = t.stops.map((s) => s.cmdId), nouvelOrdre = calc.stops.map((s) => s.cmdId);
-  const resultat = { tournee: t.id, action: dryRun ? 'calculée (aucune écriture)' : 'ordonnée', ancienOrdre, nouvelOrdre, source: osrm ? 'osrm' : 'repli distance', domicile: !!domicile };
+  // L'ordre ET sa mémoire (ordreAutoRang sur chaque arrêt) partent dans UNE SEULE écriture
+  const nouveaux = calc.stops.map((s, k) => ({ ...s, ordreAutoRang: k + 1 }));
+  const ancienOrdre = t.stops.map((s) => s.cmdId), nouvelOrdre = nouveaux.map((s) => s.cmdId);
+  const resultat = { tournee: t.id, action: dryRun ? 'calculée (aucune écriture)' : 'ordonnée', ancienOrdre, nouvelOrdre, source: osrm ? 'osrm' : 'repli distance', domicile: true };
   if (dryRun) return resultat;
 
-  // 1) Le marqueur d'abord : sans lui, aucune écriture (il protège l'ordre contre un réordonnancement ultérieur).
-  //    Si la suite échoue, le marqueur périmé fait considérer l'ordre comme « modifié à la main » : on ne touche plus à la tournée (prudent).
-  const mw = await sb('parametres?on_conflict=cle', { method: 'POST', headers: { 'Prefer': 'resolution=merge-duplicates' },
-    body: JSON.stringify({ cle: cleMarq, valeur: JSON.stringify({ at: new Date().toISOString(), ordre: nouvelOrdre }) }) });
-  if (!mw.ok) return { tournee: t.id, action: 'ignorée', raison: 'marqueur non écrit (HTTP ' + mw.status + ') : tournée non touchée' };
-  // 2) Écriture compare-and-set : seulement si la tournée n'a pas bougé depuis la lecture
+  // Écriture compare-and-set : seulement si la tournée n'a pas bougé depuis la lecture (une seule écriture : ordre + mémoire de la passe)
   const w = await sb('tournees?id=eq.' + encodeURIComponent(t.id) + '&updated_at=eq.' + encodeURIComponent(t.updated_at),
-    { method: 'PATCH', headers: { 'Prefer': 'return=representation' }, body: JSON.stringify({ stops: calc.stops }) });
+    { method: 'PATCH', headers: { 'Prefer': 'return=representation' }, body: JSON.stringify({ stops: nouveaux }) });
   if (!w.ok) return { tournee: t.id, action: 'erreur', raison: 'écriture refusée HTTP ' + w.status };
   if (!Array.isArray(w.data) || w.data.length !== 1) return { tournee: t.id, action: 'ignorée', raison: 'tournée modifiée pendant le calcul : rien écrit' };
   return resultat;

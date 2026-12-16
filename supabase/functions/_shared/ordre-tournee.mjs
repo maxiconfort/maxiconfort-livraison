@@ -14,8 +14,11 @@ export const DEPART_MIN = 8 * 60;
 export const STATUTS_ACTIFS = ['en-attente'];
 const norm = (s) => String(s == null ? '' : s).trim();
 
-// Raison de ne PAS ordonner (null = on peut ordonner). marqueur = { ordre: [cmdId…] } écrit à la dernière passe automatique.
-export function pourquoiIgnorer(tournee, marqueur, aujourdhui) {
+// Raison de ne PAS ordonner (null = on peut ordonner).
+// Mémoire de la dernière passe automatique = le champ ordreAutoRang (1, 2, 3…) posé sur chaque arrêt DANS LA MÊME ÉCRITURE que le nouvel
+// ordre : aucune seconde écriture, donc rien qui puisse se désynchroniser. Si les arrêts qui portent ce champ ne sont plus rangés dans
+// l'ordre de leur rang, quelqu'un a modifié l'ordre à la main : on n'y touche plus.
+export function pourquoiIgnorer(tournee, aujourdhui) {
   if (!tournee || !Array.isArray(tournee.stops)) return 'tournée sans arrêts lisibles';
   if (norm(tournee.date_tournee) !== aujourdhui) return 'pas la tournée du jour';
   if (!/pr[ée]par[ée]e|en cours/i.test(norm(tournee.statut))) return 'statut de tournée ' + norm(tournee.statut);
@@ -25,15 +28,25 @@ export function pourquoiIgnorer(tournee, marqueur, aujourdhui) {
   if (stops.some((s) => !STATUTS_ACTIFS.includes(norm(s.statut)))) return 'tournée déjà commencée (un arrêt n\'est plus « en-attente »)';
   if (stops.some((s) => !norm(s.adresse))) return 'arrêt sans adresse';
   if (stops.some((s) => s.ordreAdmin === true)) return 'ordre choisi par l’administrateur (appli) : respecté';
-  if (marqueur && Array.isArray(marqueur.ordre)) {
-    const actuel = stops.map((s) => norm(s.cmdId));
-    const connus = new Set(marqueur.ordre);
-    const filtre = actuel.filter((id) => connus.has(id));
-    const attendu = marqueur.ordre.filter((id) => actuel.includes(id));
-    if (filtre.length !== attendu.length || filtre.some((id, i) => id !== attendu[i])) return 'ordre modifié à la main depuis la dernière passe : respecté';
-    if (actuel.length === marqueur.ordre.length && actuel.every((id) => connus.has(id))) return 'déjà ordonnée automatiquement (rien de nouveau)';
+  const rangs = stops.map((s) => (Number.isInteger(s.ordreAutoRang) ? s.ordreAutoRang : null));
+  const classes = rangs.filter((r) => r !== null);
+  if (classes.length) {
+    for (let i = 1; i < classes.length; i++) if (classes[i] <= classes[i - 1]) return 'ordre modifié à la main depuis la dernière passe : respecté';
+    if (classes.length === stops.length) return 'déjà ordonnée automatiquement (rien de nouveau)';
   }
   return null;
+}
+
+// Un résultat Nominatim est-il assez PRÉCIS pour ordonner une tournée ? Au moins le niveau « rue » (place_rank >= 26) ; si l'adresse
+// contient un code postal, le résultat doit être dans le même code postal. Sinon : refusé (la tournée n'est pas touchée).
+export function resultatNominatimPrecis(r, adresse) {
+  if (!r || !Number.isFinite(parseFloat(r.lat)) || !Number.isFinite(parseFloat(r.lon))) return false;
+  const rang = Number(r.place_rank);
+  if (!Number.isFinite(rang) || rang < 26) return false;
+  const cp = String(adresse || '').match(/\b\d{5}\b/);
+  const cpRes = r.address && r.address.postcode ? String(r.address.postcode).replace(/\s/g, '') : '';
+  if (cp && cpRes && cpRes !== cp[0]) return false;
+  return true;
 }
 
 // Distance à vol d'oiseau (km) et temps de repli quand le service de routes ne répond pas (×1,3 route, 35 km/h en ville).

@@ -17,7 +17,7 @@ let src = '// GÉNÉRÉ par outils/generer-ordre-tournee.js depuis maxiconfort-v
   '// Fonctions d\'ordonnancement de tournée (créneaux horaires, 2-opt, or-opt) identiques à celles de l\'appli.\n\n' +
   morceaux.join('\n').replace(/^function /gm, 'export function ');
 if (process.argv.includes('--verifier')) {
-  const actuel = fs.existsSync(cible) ? fs.readFileSync(cible, 'utf8') : '';
+  const actuel = (fs.existsSync(cible) ? fs.readFileSync(cible, 'utf8') : '').replace(/\r\n/g, '\n');
   if (actuel !== src) { console.log('PÉRIMÉ : relancer node outils/generer-ordre-tournee.js'); process.exit(1); }
   console.log('À JOUR'); process.exit(0);
 }
