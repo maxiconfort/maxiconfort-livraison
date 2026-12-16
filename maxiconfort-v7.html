@@ -18326,6 +18326,17 @@ function caisseNetTournee(t, deps, listeTournees) {
   }).reduce(function(s, d) { return s + (parseFloat(d.montant) || 0); }, 0);
   return { especes: esp, depenses: dep, net: Math.max(0, esp - dep) };
 }
+// v7.5.222 (16/12/2026, cas d'un remboursement au livreur de 50 € : la caisse affichait 0 € au lieu de −50 €) : montant
+// RÉELLEMENT remis enregistré à la validation de la remise (colonne especes_remises, lue dans caissesRemises[…].remis), NÉGATIF
+// COMPRIS (remboursement au livreur = argent sorti de la caisse). null si la remise n'est pas validée ou si le montant n'est pas
+// exploitable (anciennes remises sans montant, valeur vide ou mal formée) : l'appelant garde alors l'ancien calcul. Pure.
+function caisseMontantRemis(info) {
+  if (!info || typeof info !== 'object' || !info.validee) return null;
+  var v = info.remis, n = NaN;
+  if (typeof v === 'number') n = v;
+  else if (typeof v === 'string' && /^\s*-?\d+(?:[.,]\d+)?\s*$/.test(v)) n = parseFloat(v.replace(',', '.'));
+  return isFinite(n) ? caisseR2(n) : null;
+}
 // o = { tournees, depenses, remises (caissesRemises), range { du, au } (période affichée, facultative), depart, ouverture }.
 // Collectées / Remises / En attente : tournées de la période ET depuis le départ ; Solde : depuis le départ, quelle que soit la période.
 function caisseTotaux(o) {
@@ -18339,12 +18350,15 @@ function caisseTotaux(o) {
   liste.forEach(function(t) {
     if (!t || !t.date) return;
     if (!caisseCompte(t.date, depart)) { if (dansPeriode(t.date)) r.archives.push(t); return; }
-    var valide = !!(rem['t_' + t.id] && rem['t_' + t.id].validee);
+    var info = rem['t_' + t.id], valide = !!(info && info.validee);
     var n = caisseNetTournee(t, deps, liste);
-    if (valide) r.soldeRemises += n.net;
+    // v7.5.222 : tournée VALIDÉE = montant réellement remis enregistré (négatif compris : remboursement au livreur) ; repli sur
+    // le net recalculé (jamais négatif) pour une ancienne remise sans montant exploitable. Non validée : net inchangé (En attente).
+    var mr = valide ? caisseMontantRemis(info) : null, remis = mr != null ? mr : n.net;
+    if (valide) r.soldeRemises += remis;
     if (!dansPeriode(t.date)) return;
     r.collectees += n.especes;
-    if (valide) r.remises += n.net; else r.enAttente += n.net;
+    if (valide) r.remises += remis; else r.enAttente += n.net;
   });
   deps.forEach(function(d) {
     if (!d || String(d.livreur || '').toUpperCase() !== 'CAISSE' || !caisseCompte(d.date, depart)) return;
@@ -18382,18 +18396,20 @@ function caisseArchiveHtmlDe(archives) {
 // ancien appel, le montant des espèces sans tournée depuis le départ).
 function caisseGeneraleHtmlDe(tot, orph) {
   var fr = function(n) { return (caisseR2(n)).toLocaleString('fr-FR') + ' €'; };
+  var frS = function(n) { return caisseSoldeAffiche(n).texte; };   // v7.5.222 : montant signé lisible (« −50 € »)
+  var remNeg = caisseR2(tot.remises) < 0;
   var orphelines = (orph && typeof orph === 'object') ? caisseR2(orph.montant) : caisseR2(orph);
   var aVerif = (orph && typeof orph === 'object') ? caisseR2(orph.aVerifier) : 0, nbVerif = (orph && typeof orph === 'object') ? (orph.nbAVerifier || 0) : 0;
   var sa = caisseSoldeAffiche(tot.solde);
   var collectees = caisseR2((tot.collectees || 0) + (orphelines || 0));
-  var pctRemis = collectees > 0 ? Math.round(tot.remises / collectees * 100) : 0;
+  var pctRemis = collectees > 0 ? Math.max(0, Math.round(tot.remises / collectees * 100)) : 0;
   var att = tot.enAttente || 0;
   return '<div style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
     '<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">' +
       '<div style="width:36px;height:36px;border-radius:50%;background:var(--violet);color:var(--sur-violet);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">🏦</div>' +
       '<div style="flex:1">' +
         '<div style="font-size:16px;font-weight:800">Caisse générale <span style="font-size:11px;font-weight:700;color:var(--t3)">depuis le ' + caisseDepartTexte(tot.depart) + '</span></div>' +
-        '<div style="font-size:12px;color:var(--t2)">Remises validées : ' + fr(tot.remises) + ' sur ' + fr(collectees) + ' collectés (' + pctRemis + '%)</div>' +
+        '<div style="font-size:12px;color:var(--t2)">Remises validées : ' + frS(tot.remises) + ' sur ' + fr(collectees) + ' collectés (' + pctRemis + '%)</div>' +
       '</div>' +
     '</div>' +
     '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px">' +
@@ -18403,11 +18419,11 @@ function caisseGeneraleHtmlDe(tot, orph) {
         '<div style="font-size:11px;color:var(--od);font-weight:700">Collectées</div>' +
         '<div style="font-size:10px;color:var(--t3)">terrain</div>' +
       '</div>' +
-      '<div style="background:var(--gl);border-radius:10px;padding:10px;text-align:center;border:2px solid var(--green)">' +
+      '<div style="background:' + (remNeg ? 'var(--rl)' : 'var(--gl)') + ';border-radius:10px;padding:10px;text-align:center;border:2px solid ' + (remNeg ? 'var(--red)' : 'var(--green)') + '">' +
         '<div style="font-size:20px">🏦</div>' +
-        '<div style="font-size:18px;font-weight:800;color:var(--gd)">' + fr(tot.remises) + '</div>' +
-        '<div style="font-size:11px;color:var(--gd);font-weight:700">Remises</div>' +
-        '<div style="font-size:10px;color:var(--t3)">caisse OK</div>' +
+        '<div style="font-size:18px;font-weight:800;color:' + (remNeg ? 'var(--red)' : 'var(--gd)') + '">' + frS(tot.remises) + '</div>' +
+        '<div style="font-size:11px;color:' + (remNeg ? 'var(--red)' : 'var(--gd)') + ';font-weight:700">Remises</div>' +
+        '<div style="font-size:10px;color:var(--t3)">' + (remNeg ? 'remboursé au livreur' : 'caisse OK') + '</div>' +
       '</div>' +
       '<div style="background:' + (att > 0 ? '#FFF4E5' : 'var(--bg2)') + ';border-radius:10px;padding:10px;text-align:center' + (att > 0 ? ';border:2px dashed var(--orange)' : '') + '" title="Espèces de tournées non encore validées (le livreur doit remettre l\'enveloppe)">' +
         '<div style="font-size:20px">📦</div>' +
@@ -18440,7 +18456,7 @@ function caisseGeneraleHtmlDe(tot, orph) {
     '<div style="background:' + (sa.negatif ? 'var(--red)' : 'var(--green)') + ';border-radius:12px;padding:14px;display:flex;justify-content:space-between;align-items:center">' +
       '<div style="color:#fff">' +
         '<div style="font-size:14px;font-weight:700">' + (sa.negatif ? '⚠️ Caisse négative' : '💰 Solde caisse réel') + '</div>' +
-        '<div style="font-size:11px;opacity:0.9">' + (CAISSE_SOLDE_OUVERTURE ? fr(CAISSE_SOLDE_OUVERTURE) + ' à l\'ouverture + ' : '') + fr(tot.soldeRemises) + ' remis − ' + fr(tot.depCaisseEspSolde) + ' dép. (depuis le ' + caisseDepartTexte(tot.depart) + ')</div>' +
+        '<div style="font-size:11px;opacity:0.9">' + (CAISSE_SOLDE_OUVERTURE ? fr(CAISSE_SOLDE_OUVERTURE) + ' à l\'ouverture + ' : '') + frS(tot.soldeRemises) + ' remis − ' + fr(tot.depCaisseEspSolde) + ' dép. (depuis le ' + caisseDepartTexte(tot.depart) + ')</div>' +
       '</div>' +
       '<div style="color:#fff;font-size:24px;font-weight:900">' + sa.texte + '</div>' +
     '</div>' +
