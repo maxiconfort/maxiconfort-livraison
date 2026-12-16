@@ -126,6 +126,8 @@ essai('archive', () => {
   const infos = b.tournees.filter((t) => t.date).map((t) => ({ t, lv: t.livreur, cmdsLv: [], especes: 100, depEspLv: 0, aRemettre: 100, dejaRemis: !!b.caissesRemises['t_' + t.id], caisseKey: 't_' + t.id, point: { aValider: 2 } }));
   const s = b.caisseRepartir(infos);
   test('tournées d\'avant le 14 rangées à part ; celles du 14 et après restent à traiter', s.archives.map((x) => x.t.id).sort().join(',') === 'T-A,T-D' && s.courants.map((x) => x.t.id).sort().join(',') === 'T-B,T-C,T-E,T-F');
+  test('repli « Avant le 14 » MASQUÉ par défaut (demande Borhen 16/12) : rien affiché, tournées gardées en base', b.CAISSE_AFFICHER_ARCHIVE === false && b.caisseArchiveHtmlDe(s.archives) === '');
+  b.CAISSE_AFFICHER_ARCHIVE = true; // contenu du repli vérifié quand on le réactive
   const h = b.caisseArchiveHtmlDe(s.archives);
   test('repli « Avant le 14/12/2026 (archivé) » fermé par défaut, sans bouton de validation ni alerte d\'arrêts', /<details/.test(h) && !/<details[^>]*open/.test(h) && /Avant le 14\/12\/2026 \(archivé\)/.test(h)
     && !/validerRemiseCaisse|annulerRemiseCaisse/.test(h) && !/sans résultat/.test(h), h);
@@ -373,3 +375,33 @@ essai('régularisation', () => {
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.log('ÉCHEC exception : ' + (e && e.stack)); process.exit(1); });
+
+
+console.log('\n6. RETOURS VALIDÉS : UN CLIC DÉPLIE LA CARTE D\'ORIGINE (v7.5.223)');
+essai('retours validés dépliables', () => {
+  const bac = { console, Math, Date, String, parseFloat, parseInt, Number, Array, Object, JSON, isNaN, RegExp };
+  vm.createContext(bac);
+  for (const f of ['function paiEur(n)', 'function rtEchapper(s)']) { const i = html.indexOf(f); vm.runInContext(html.slice(i, html.indexOf('\n', i)), bac); }
+  for (const f of ['function rtLignesPoint(', 'function rtResumeCourt(', 'function paiRemiseTexte(', 'function rtRetourValideHtml(']) vm.runInContext(extraireFonction(f), bac);
+  const point = { livres: 2, aValider: 0, cb: 0, nbCb: 0, dejaPaye: { nb: 2, montant: 428 }, reportes: [], absents: [], resteAEncaisser: { montant: 0, nb: 0, liste: [] } };
+  const r = { t: { date: '2026-12-15', id: 'T-184' }, lv: 'RANOU', cmdsLv: [{}, {}], especes: 120, depEspLv: 30, aRemettre: 90, caisseKey: 't_T-184', point,
+    depEspDetail: [{ cat: 'Gazole', montant: 30, comment: '<b>plein</b>' }], remiseInfo: { date: '2026-12-16T09:45:00Z', attendu: 90, remis: 88, ecart: -2, cb: 0 } };
+  const h = bac.rtRetourValideHtml(r);
+  const iSum = h.indexOf('<summary'), fSum = h.indexOf('</summary>'), iCarte = h.indexOf('class="rt-carte"');
+  const resume = h.slice(iSum, fSum), carte = h.slice(iCarte);
+  test('ligne verte = <details> fermé par défaut ; la ligne est dans le <summary>, la carte d\'origine vient APRÈS (cachée tant qu\'on ne clique pas)', /^<details class="rt-valide"(?![^>]*open)/.test(h) && iSum > 0 && fSum > iSum && iCarte > fSum, h.slice(0, 120));
+  test('le résumé garde le texte de la remise (attendu, remis, écart) et la date de validation', /ESPÈCES ATTENDUES : 90 €/.test(resume) && /RÉELLEMENT REMISES : 88 €/.test(resume) && /ÉCART : -2 € ⚠️/.test(resume) && /validée le/.test(resume), resume.slice(0, 400));
+  test('carte dépliée : tournée, livreur, 2 livraisons, espèces +120 €, dépenses − 30 €, remis enregistré 88 € (pas le calcul du jour)', /Tournée du 15\/12\/2026 · RANOU/.test(carte) && /validée · 2 livr\./.test(carte) && /\+ 120 €/.test(carte) && /− 30 €/.test(carte) && /REMIS \(validé\)[\s\S]*88 €/.test(carte) && !/>90 €</.test(carte), carte.slice(0, 300));
+  test('détail des dépenses affiché et échappé (pas de HTML injecté)', /Gazole/.test(carte) && /&lt;b&gt;plein/.test(carte) && !/<b>plein/.test(carte));
+  test('point de caisse repris (déjà payées, 428 €)', /Déjà payées/.test(carte) && /428 €/.test(carte));
+  const btn = resume.match(/<button onclick="([^"]*)"/);
+  test('« Annuler » est dans le résumé, bloque l\'ouverture (stopPropagation + preventDefault) puis appelle annulerRemiseCaisse(\'t_T-184\')', !!btn && /^event\.stopPropagation\(\);event\.preventDefault\(\);annulerRemiseCaisse\('t_T-184'\)$/.test(btn[1]), btn && btn[1]);
+  test('lecture seule : aucun bouton de validation ni de correction de dépense dans la carte', !/validerRemiseCaisse|<button|<input/.test(carte));
+  const neg = bac.rtRetourValideHtml(Object.assign({}, r, { remiseInfo: { date: '2026-12-16T09:45:00Z', attendu: -50, remis: -50, ecart: 0, cb: 0 }, depEspLv: 0, depEspDetail: [], especes: 0 }));
+  test('remboursement au livreur (remis −50 €) : affiché -50 €, comme à l\'écran Caisse', /REMIS \(validé\)[\s\S]*-50 €/.test(neg.slice(neg.indexOf('class="rt-carte"'))));
+  const ancien = bac.rtRetourValideHtml(Object.assign({}, r, { remiseInfo: { date: '2026-12-16T09:45:00Z' } }));
+  const cA = ancien.slice(ancien.indexOf('class="rt-carte"'));
+  test('remise validée avant la v7.5.114 (sans montant remis enregistré) : dit « NON ENREGISTRÉ », montant ESTIMÉ (≈ 90 €), jamais présenté comme remis', /MONTANT REMIS NON ENREGISTRÉ/.test(cA) && /ESTIMÉ/.test(cA) && /≈ 90 €/.test(cA) && !/REMIS \(validé\)/.test(cA), cA.slice(0, 600));
+  test('remise avec montant enregistré : « REMIS (validé) », sans « ≈ » ni « NON ENREGISTRÉ »', /REMIS \(validé\)/.test(carte) && !/≈|NON ENREGISTRÉ/.test(carte));
+  test('finRender utilise cette fonction pour les retours validés', /traitees\.map\(rtRetourValideHtml\)/.test(html));
+});
