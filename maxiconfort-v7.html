@@ -15596,6 +15596,30 @@ function genererCmdId() {
   return '#' + (maxN + 1);
 }
 
+// v7.5.227 : ordre d'affichage de la liste des tournées. Pure : ne modifie pas la liste reçue, renvoie une nouvelle liste.
+// 1) la date du jour, 2) les dates à venir, de la plus proche à la plus lointaine, 3) les dates passées, de la plus récente à la plus ancienne ;
+// dates absentes ou illisibles en dernier. À date égale : ordre d'origine conservé (tri stable).
+function trnTrierListe(liste, aujourdhui) {
+  var groupe = function(t) {
+    var d = (t && t.date) ? String(t.date) : '';
+    if (!/^\d{4}-\d{2}-\d{2}/.test(d)) return 3;
+    d = d.slice(0, 10);
+    return d === aujourdhui ? 0 : (d > aujourdhui ? 1 : 2);
+  };
+  return (liste || []).map(function(t, i) { return { t: t, i: i }; }).sort(function(a, b) {
+    var ga = groupe(a.t), gb = groupe(b.t);
+    if (ga !== gb) return ga - gb;
+    var da = String((a.t && a.t.date) || '').slice(0, 10), db = String((b.t && b.t.date) || '').slice(0, 10);
+    if (ga === 1 && da !== db) return da < db ? -1 : 1;  // à venir : croissant
+    if (ga === 2 && da !== db) return da < db ? 1 : -1;  // passé : décroissant
+    return a.i - b.i;
+  }).map(function(o) { return o.t; });
+}
+// Date du jour (AAAA-MM-JJ) à l'heure LOCALE de l'appareil, jamais en UTC (sinon, entre minuit et 1 h/2 h, « aujourd'hui » serait hier).
+function trnAujourdhuiLocal() {
+  var n = new Date();
+  return n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
+}
 function renderTournees() {
   const el = document.getElementById('tournees-actives');
   if (!el) return;
@@ -15620,7 +15644,9 @@ function renderTournees() {
   // v7.5.66 : tri par DATE décroissante (plus récente en haut), quel que soit le statut.
   // Avant : tri par statut (préparée/en cours/terminée) -> les tournées terminées
   // récentes étaient reléguées tout en bas et semblaient "disparues".
-  liste.sort(function(a, b){ return (b.date||'').localeCompare(a.date||''); });
+  // v7.5.227 (demande Borhen 16/12/2026, « option 2 ») : AUJOURD'HUI en premier, puis les jours à venir dans l'ordre (demain, après-demain…), puis le passé
+  // du plus récent au plus ancien. Toujours quel que soit le statut.
+  liste = trnTrierListe(liste, trnAujourdhuiLocal());
 
   if (!liste.length) {
     el.innerHTML = '<div style="text-align:center;padding:20px;color:var(--t3);font-size:12px">Aucun résultat<br><span style="font-size:11px;opacity:.7">Ajuste tes filtres</span></div>';

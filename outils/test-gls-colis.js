@@ -1,0 +1,24 @@
+// Règle « vis / visserie / accessoires » de gls-create-shipment (v5.20, 16/12/2026) : lit les VRAIES règles du fichier de la fonction.
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'gls-create-shipment', 'index.ts'), 'utf8').replace(/\r\n/g, '\n');
+const i = src.indexOf('const MULTICOLIS_RULES'), debut = src.indexOf('= [\n', i) + 2, fin = src.indexOf('\n];', debut) + 2;
+const regles = vm.runInNewContext(src.slice(debut, fin));
+const colisDe = (nom) => { const r = regles.find((x) => x.match.test(nom)); return r ? r.colis : null; };
+let ok = 0, ko = 0;
+const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' — ' + JSON.stringify(d) : '')); } };
+const egal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+test('les règles sont bien lues (au moins 15)', regles.length >= 15, regles.length);
+test('« Vis de fixation (SAV) » = 1 colis de 1 kg', egal(colisDe('Vis de fixation (SAV)'), [1]));
+test('« Vis de sommier » = 1 kg, PAS 12 kg (priorité sur la règle sommier)', egal(colisDe('Vis de sommier'), [1]));
+test('« Kit de visserie » = 1 kg', egal(colisDe('Kit de visserie'), [1]));
+test('« Kit de vis » = 1 kg', egal(colisDe('Kit de vis'), [1]));
+test('« Accessoires » et « Accessoire lit » = 1 kg', egal(colisDe('Accessoires'), [1]) && egal(colisDe('Accessoire lit'), [1]));
+test('espaces en tête et majuscules acceptés', egal(colisDe('  VIS de fixation'), [1]));
+test('« Sommier avec visserie » reste un sommier (12 kg, règle sommier)', egal(colisDe('Sommier avec visserie'), [12]));
+test('« Sommier Tapissier 140×190 Blanc » inchangé (14 kg)', egal(colisDe('Sommier Tapissier 140×190 Blanc'), [14]));
+test('« Matelas 140x190 » inchangé (15 kg)', egal(colisDe('Matelas 140x190'), [15]));
+test('« Lit NICO 160x200 » inchangé (2 colis)', egal(colisDe('Lit NICO 160x200'), [6, 15]));
+test('« Visa » ou « Visite » ne sont pas des vis (aucune règle)', colisDe('Visa') === null && colisDe('Visite technique') === null);
+test('la règle vis est la PREMIÈRE de la table', /vis/.test(String(regles[0].match)));
+console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+process.exit(ko ? 1 : 0);
