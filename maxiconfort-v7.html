@@ -8215,7 +8215,7 @@ function renderCamionContenu() {
       '<div>' +
         '<div style="font-size:32px;font-weight:900;color:'+(totalProduits>0?'var(--orange)':'var(--green)')+'">🚛 ' + totalProduits + '</div>' +
         '<div style="font-size:13px;color:var(--t2);margin-top:4px">' + (totalProduits>1?'produits dans le camion':totalProduits===1?'produit dans le camion':'camion vide') + '</div>' +
-        (valeurMarch > 0 ? '<div style="font-size:13px;color:var(--green);font-weight:800;margin-top:4px">💰 ' + valeurMarch.toLocaleString('fr-FR',{maximumFractionDigits:0}) + ' € de marchandise</div>' : '') +
+        ((valeurMarch > 0 && role !== 'livreur') ? '<div style="font-size:13px;color:var(--green);font-weight:800;margin-top:4px">💰 ' + valeurMarch.toLocaleString('fr-FR',{maximumFractionDigits:0}) + ' € de marchandise</div>' : '') +
       '</div>' +
       '<div style="font-size:48px">' + (totalProduits>0?'📦':'✅') + '</div>' +
     '</div>' +
@@ -8240,14 +8240,15 @@ function renderCamionContenu() {
     var items = parCmd[cmdId];
     var cmd = commandes.find(function(c){ return c.id === cmdId; });
     var clientNom = cmd ? cmd.client : 'Commande inconnue';
-    var adresse = cmd ? (cmd.ad || '') : '';
+    // v7.5.226 : le livreur ne voit ici que la VILLE (jamais l'adresse), ni le numéro de commande, ni la valeur de la marchandise (relecture indépendante #61)
+    var adresse = cmd ? (role === 'livreur' ? (lvVilleDe(cmd.ad) || 'Adresse masquée') : (cmd.ad || '')) : '';
     html += '<div style="background:var(--card);border:2px solid var(--brd);border-radius:14px;padding:14px;margin-bottom:12px">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--brd)">' +
         '<div>' +
           '<div style="font-weight:900;font-size:15px;color:var(--text)">👤 ' + clientNom + '</div>' +
           (adresse ? '<div style="font-size:11px;color:var(--t2);margin-top:2px">📍 ' + adresse + '</div>' : '') +
         '</div>' +
-        (cmd ? '<div style="font-size:12px;font-weight:700;color:var(--blue);background:var(--bl);padding:4px 10px;border-radius:6px">'+cmdId+'</div>' : '') +
+        ((cmd && role !== 'livreur') ? '<div style="font-size:12px;font-weight:700;color:var(--blue);background:var(--bl);padding:4px 10px;border-radius:6px">'+cmdId+'</div>' : '') +
       '</div>';
     items.forEach(function(item) {
       var dateCh = item.charge_at ? new Date(item.charge_at).toLocaleString('fr-FR', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
@@ -8256,7 +8257,7 @@ function renderCamionContenu() {
         ? '<div style="font-size:11px;color:var(--t3);background:var(--bg);border:1px dashed var(--brd);border-radius:8px;padding:6px 10px;white-space:nowrap">📍 En attente</div>'
         : '<button onclick="retourDepotUnique(\''+item.id+'\')" style="background:var(--orange);color:var(--sur-orange);border:none;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:700;cursor:pointer;font-family:var(--font);white-space:nowrap">📥 Retour dépôt</button>';
       var dateLabel = item.auto
-        ? 'Auto-déduit (cmd ' + (item.source_cmd_id||'?') + ')'
+        ? (role === 'livreur' ? 'Dans le camion' : 'Auto-déduit (cmd ' + (item.source_cmd_id||'?') + ')') // livreur : pas de numéro de commande
         : 'Chargé le ' + dateCh + (item.charge_par ? ' par ' + item.charge_par : '');
       html += '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid var(--bg2)">' +
         '<div style="flex:1">' +
@@ -15745,8 +15746,8 @@ function lvChecklistChargementHtml(s) {
     html += '</div>';
     return html;
 }
-// v7.5.226 : la tournée est « démarrée » dès qu'un arrêt n'est plus « en-attente » (en route, arrivé, livré, reporté, absent…)
-function lvTourneeDemarree(stops) { return (stops || []).some(function(s) { return s && (s.statut || 'en-attente') !== 'en-attente'; }); }
+// v7.5.226 : la tournée est « démarrée » dès qu'un arrêt est en route, arrivé, livré, reporté, absent ou en problème (annulé : non)
+function lvTourneeDemarree(stops) { return (stops || []).some(function(s) { return s && ['en-route', 'arrivé', 'livré', 'reporté', 'absent', 'problème'].indexOf(s.statut) !== -1; }); } // même liste que sasDoitAfficher : un arrêt annulé avant le départ ne cache pas la liste de chargement
 // Ville d'une adresse, seulement si on peut l'ISOLER sans risque : le texte qui suit le code postal, jusqu'à la première virgule.
 // Règle de structure : lettres, espaces, tirets et apostrophes seulement ; 4 mots au plus ; aucune majuscule au milieu d'un mot ; le 1er mot est libre,
 // chaque mot suivant est une particule (sur, en, le, la, de, du, des, sous, lès…) OU un mot capitalisé (« Lagny sur Marne », « Saint-Germain en Laye »)
@@ -16519,7 +16520,7 @@ function renderLivreur() {
 
   var _glv_stat_restants=document.getElementById('lv-stat-restants'); if(_glv_stat_restants) _glv_stat_restants.textContent=restants;
 
-  var _glv_bar_montant=document.getElementById('lv-bar-montant'); if(_glv_bar_montant) _glv_bar_montant.textContent=montant + ' €';
+  var _glv_bar_montant=document.getElementById('lv-bar-montant'); if(_glv_bar_montant) _glv_bar_montant.textContent=(role === 'livreur' ? '—' : montant + ' €');
 
   // Couleur header selon avancement
   var hdr = document.getElementById('lv-header');

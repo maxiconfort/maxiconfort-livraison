@@ -57,7 +57,8 @@ test('le nom du client est échappé (pas d\'injection de HTML)', carte({ client
 
 console.log('\n4 bis. CHARGEMENT DU CAMION (accord Borhen 16/12 : visible avant le premier départ)');
 test('tournée pas démarrée : tous « en-attente »', D(st('en-attente', 'en-attente')) === false);
-test('démarrée dès qu\'un arrêt est en route, arrivé, livré, reporté ou absent', ['en-route', 'arrivé', 'livré', 'reporté', 'absent'].every((s) => D(st('en-attente', s)) === true));
+test('démarrée dès qu\'un arrêt est en route, arrivé, livré, reporté, absent ou en problème', ['en-route', 'arrivé', 'livré', 'reporté', 'absent', 'problème'].every((s) => D(st('en-attente', s)) === true));
+test('RELECTURE INDÉPENDANTE : un arrêt annulé avant le départ ne fait pas disparaître la liste de chargement', D(st('annulé', 'en-attente')) === false);
 test('la carte masquée affiche la liste de chargement qu\'on lui donne, avant le premier départ', (() => { ctx.__st = { client: 'X', adresse: '1 rue A 77400 Lagny' }; ctx.__c = '<div class="lv-checklist">📦 Chargement camion 0/1</div>'; const g = vm.runInContext("lvCarteMasqueeHtml(1, __st, '#888', __c)", ctx); return g.includes('lv-checklist') && g.includes('Lagny'); })());
 test('sans liste donnée (tournée démarrée), la carte reste réduite au nom et à la ville', !carte({ client: 'X', adresse: '1 rue A 77400 Lagny' }).includes('lv-checklist'));
 test('AVIS CODEX 3 : rendu RÉEL avant le départ (vraie commande, produits, cases à cocher) : exception voulue, et RIEN d\'autre ne fuit', (() => { ctx.__st = Object.assign({}, stop); const cl = vm.runInContext('lvChecklistChargementHtml(__st)', ctx); const g = (ctx.__c = cl, vm.runInContext("lvCarteMasqueeHtml(1, __st, '#888', __c)", ctx));
@@ -74,6 +75,21 @@ test('AVIS CODEX : le déblocage garde la trace de qui et quand (enregistrée av
   vm.runInContext("lvDebloquerArret('T', 1)", c2); const s = c2.sauve && c2.sauve.stops[1]; return !!s && s.debloque === true && s.debloquePar === 'admin' && !isNaN(Date.parse(s.debloqueLe)); })());
 test('livreur, collaborateur, rôle vide ou inconnu : refusé, rien enregistré', ['livreur', 'collab', null, undefined, '', 'visiteur'].every((r) => debloque(r) === false));
 test('bouton 🔓 affiché seulement à l\'admin', /var verrouAdmin = role === 'admin' &&/.test(html));
+
+console.log('\n4 quater. AUTRES ÉCRANS DU LIVREUR (relecture indépendante du 16/12)');
+test('« Mon camion » : pour le livreur, ville seulement ; jamais l\'adresse, le numéro de commande ni la valeur de la marchandise', /var adresse = cmd \? \(role === 'livreur' \? \(lvVilleDe\(cmd\.ad\) \|\| 'Adresse masquée'\) : \(cmd\.ad \|\| ''\)\) : '';/.test(html) && /\(cmd && role !== 'livreur'\) \? '<div style="font-size:12px;font-weight:700;color:var\(--blue\)/.test(html) && /\(valeurMarch > 0 && role !== 'livreur'\)/.test(html));
+test('« Mon camion » : RENDU RÉEL pour le livreur — ville, produits ; jamais adresse, code de porte, numéro, valeur', (() => {
+  const auj = new Date().toISOString().split('T')[0];
+  const cmds = [{ id: '#2362', client: 'BENALI Salahdin', ad: '10 bis rue Jacques le paire, 77400 Lagny sur Marne', produit: 'Ensemble Hybrid Comfort', prix: 342.5, livreur: 'RANOU', transporteur: 'RANOU', statut: 'en-attente', date: auj, lignes: [{ produit: 'Matelas Hybrid Comfort 160×200', qte: 1 }] }];
+  const els = {}; const el = (id) => els[id] || (els[id] = { id, innerHTML: '', textContent: '', style: {}, classList: { contains: () => true }, options: [], value: '' });
+  const c2 = vm.createContext({ commandes: cmds, stockCamion: [], role: 'livreur', livNom: 'RANOU', livreurs: [], document: { getElementById: el, querySelectorAll: () => [] }, console });
+  const rendu = (() => { const d = html.indexOf('function renderCamionContenu()'); return html.slice(d, html.indexOf('\n}\n', d) + 3); })();
+  vm.runInContext(arrEsc + tr('function getContenuCamion(', '// Compter le nombre de produits') + 'function getNbProduitsCamion(l) { return getContenuCamion(l).length; }' + tr('function lvVilleDe(', 'function lvCarteMasqueeHtml(') + rendu, c2);
+  try { vm.runInContext('renderCamionContenu()', c2); } catch (e) { console.log('   erreur de rendu :', e.message); return false; }
+  const sortie = Object.values(els).map((e) => e.innerHTML + ' ' + e.textContent).join(' ');
+  return /Matelas Hybrid Comfort/.test(sortie) && /BENALI Salahdin/.test(sortie) && /Lagny sur Marne/.test(sortie) && !/Jacques|77400|#2362|342|marchandise/.test(sortie);
+})());
+test('montant de l\'en-tête : jamais la valeur pour le livreur', /textContent=\(role === 'livreur' \? '—' : montant \+ ' €'\)/.test(html));
 
 console.log('\n5. BRANCHEMENT DANS LA PAGE');
 const rl = html.slice(html.indexOf('function renderLivreur()'), html.indexOf('function renderLivreur()') + 40000);
