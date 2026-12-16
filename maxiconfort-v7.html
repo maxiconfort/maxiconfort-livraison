@@ -15747,18 +15747,26 @@ function lvChecklistChargementHtml(s) {
 }
 // v7.5.226 : la tournée est « démarrée » dès qu'un arrêt n'est plus « en-attente » (en route, arrivé, livré, reporté, absent…)
 function lvTourneeDemarree(stops) { return (stops || []).some(function(s) { return s && (s.statut || 'en-attente') !== 'en-attente'; }); }
-// Ville d'une adresse, seulement si on peut l'ISOLER sans risque : le texte qui suit le code postal, jusqu'à la première virgule, composé de
-// lettres, espaces, tirets et apostrophes (« Lagny sur Marne », « Noisy-le-Grand »). Tout doute (chiffre, mot de voie : « 75001 Paris 12 rue X »)
-// = chaîne vide, et la carte affiche « Adresse masquée » : on préfère ne rien montrer que montrer une adresse.
+// Ville d'une adresse, seulement si on peut l'ISOLER sans risque : le texte qui suit le code postal, jusqu'à la première virgule.
+// Règle de structure : lettres, espaces, tirets et apostrophes seulement ; le 1er mot est libre, chaque mot suivant doit être une particule
+// (sur, en, le, la, de, du, des, sous, lès…) OU commencer par une majuscule (« Lagny sur Marne », « Saint-Germain en Laye », « NOISY LE GRAND »).
+// « Paris porte secrète », « Paris code porte ABCD », « Paris interphone Martin » : refusés. Mots d'accès/de voie : refusés aussi.
+// Tout doute = chaîne vide, et la carte affiche « Adresse masquée » : on préfère ne rien montrer que montrer une adresse.
 function lvVilleDe(adresse) {
   var a = String(adresse || '').trim();
   var m = a.match(/\b\d{5}\b\s*,?\s*([^,]+)/);
-  var c = m ? m[1].trim() : '';
+  var c = m ? m[1].trim().replace(/\s+cedex\b.*$/i, '').trim() : '';
   if (!c || c.length > 40) return '';
   if (!/^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' -]*$/.test(c)) return '';
-  if (/\b(rue|avenue|av|bd|boulevard|chemin|route|impasse|all[ée]e|place|quai|cours|square|r[ée]sidence|b[âa]timent|bat|appartement|appt?|etage|[ée]tage|escalier|lotissement|hameau|passage|voie|zone|za|zi)\b/i.test(c)) return '';
+  if (/(^|[\s'-])(rue|avenue|av|bd|boulevard|chemin|route|impasse|all[ée]e|place|quai|cours|square|r[ée]sidence|b[âa]timent|bat|appartement|appt?|apt|etage|[ée]tage|escalier|lotissement|hameau|passage|voie|zone|za|zi|code|porte|portail|interphone|digicode|badge|sonnette|cl[ée]|cle|gardien|loge|cour|fond|droite|gauche|face|derri[èe]re|sous-sol|entr[ée]e|h[ée]bergement|chez)($|[\s'-])/i.test(c)) return '';
   if (/^france$/i.test(c)) return '';
-  return c.replace(/\s+cedex\b.*$/i, '').trim();
+  var particules = /^(sur|en|le|la|les|de|du|des|d|l|sous|lès|les|lez|aux|au|et|saint|sainte|st|ste)$/i;
+  var mots = c.split(/\s+/);
+  if (mots.length > 6) return '';
+  for (var i = 1; i < mots.length; i++) {
+    if (!particules.test(mots[i]) && !/^[A-ZÀ-Ý]/.test(mots[i])) return '';
+  }
+  return c;
 }
 // v7.5.226 : carte d'un arrêt MASQUÉ — numéro, nom du client, ville, cadenas ; et, AVANT LE PREMIER DÉPART seulement (accord Borhen 16/12), la liste de chargement du camion. Rien d'autre.
 function lvCarteMasqueeHtml(i, s, couleur, checklistHtml) {
@@ -16383,7 +16391,7 @@ function lvNaviguerTournee(sens) {
 // v7.5.226 : bandeau d'alerte du livreur : quel arrêt attend un résultat avant que la suite apparaisse
 function lvDebloquerArret(tid, idx) {
   var t = tournees.find(function(x) { return x.id === tid; });
-  if (!t || !t.stops[idx] || role === 'livreur') return;
+  if (!t || !t.stops[idx] || role !== 'admin') return; // v7.5.226 : administrateur seulement (ni livreur, ni collaborateur, ni rôle inconnu)
   t.stops[idx].debloque = true;
   sbSaveTournee(t);
   try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch (e) {}
@@ -16555,7 +16563,7 @@ function renderLivreur() {
     var waNum = tel.startsWith('0') ? '33'+tel.slice(1) : tel;
     var adresseNav = encodeURIComponent(s.adresse || '');
     var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre(t.stops, i); // v7.5.226 : arrêt suivant masqué
-    var verrouAdmin = role !== 'livreur' && lvVerrouilleSelonOrdre(t.stops, i); // l'administrateur voit tout et peut débloquer
+    var verrouAdmin = role === 'admin' && lvVerrouilleSelonOrdre(t.stops, i); // l'administrateur voit tout et peut débloquer
     if (verrou) return lvCarteMasqueeHtml(i, s, cfg.bg, lvTourneeDemarree(t.stops) ? '' : lvChecklistChargementHtml(s)); // v7.5.226 : nom + ville, RIEN d'autre (ni produit, ni montant, ni adresse, ni téléphone, ni note)
 
     // v7.5.78 : bandeau ROUGE bien visible si le client a un impératif horaire (créneau)

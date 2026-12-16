@@ -38,6 +38,8 @@ test('CEDEX retiré', ville('1 rue A 93160 Noisy-le-Grand cedex') === 'Noisy-le-
 test('CAS DE L\'AVIS : « 75001 Paris 12 rue X » → rien (jamais « Paris 12 rue X »)', ville('75001 Paris 12 rue X') === '');
 test('ville suivie d\'un numéro ou d\'un mot de voie : rien', ville('1 rue A 77400 Lagny 3 avenue B') === '' && ville('77400 Lagny rue Z') === '');
 test('« France » seul, adresse sans code postal, vide, null : rien', ville('1 rue A 77400 France') === '' && ville('12 rue sans ville') === '' && ville('') === '' && ville(null) === '');
+test('AVIS CODEX : indications d\'accès collées à la ville : rien', ['75001 Paris porte secrète', '75001 Paris code porte ABCD', '75001 Paris interphone Martin', '75001 Paris digicode ABCD', '75001 Paris bâtiment A', '75001 Paris Interphone Martin', '75001 PARIS CODE 4521'].every((a) => ville(a) === ''), ['75001 Paris porte secrète', '75001 Paris code porte ABCD', '75001 Paris interphone Martin', '75001 Paris digicode ABCD'].map(ville));
+test('villes composées légitimes conservées', ville('1 rue A 78100 Saint-Germain en Laye') === 'Saint-Germain en Laye' && ville('1 rue A 93160 NOISY LE GRAND') === 'NOISY LE GRAND' && ville('1 rue A 95300 Pontoise') === 'Pontoise' && ville('1 rue A 77700 Magny-le-Hongre') === 'Magny-le-Hongre' && ville("1 rue A 78700 Conflans-Sainte-Honorine") === 'Conflans-Sainte-Honorine');
 test('texte trop long : rien', ville('1 rue A 77400 ' + 'x'.repeat(50)) === '');
 
 console.log('\n4. CONTENU RÉEL DE LA CARTE MASQUÉE');
@@ -57,12 +59,20 @@ test('la carte masquée affiche la liste de chargement qu\'on lui donne, avant l
 test('sans liste donnée (tournée démarrée), la carte reste réduite au nom et à la ville', !carte({ client: 'X', adresse: '1 rue A 77400 Lagny' }).includes('lv-checklist'));
 test('la checklist est une fonction à part (réutilisée par la carte complète)', /lvChecklistChargementHtml\(s\)\+/.test(html) && /function lvChecklistChargementHtml\(s\)/.test(html));
 
+console.log('\n4 ter. DÉBLOCAGE : ADMINISTRATEUR SEULEMENT');
+const debloque = (r) => { const c2 = vm.createContext({ tournees: [{ id: 'T', stops: [{ statut: 'en-attente' }, { statut: 'en-attente' }] }], role: r, appels: 0 });
+  vm.runInContext("function sbSaveTournee() { appels++; } var localStorage = { setItem() {} }; function renderLivreur() {} function toast() {}" + tr('function lvDebloquerArret(', 'function lvBandeauSuiteHtml('), c2);
+  vm.runInContext("lvDebloquerArret('T', 1)", c2); return c2.tournees[0].stops[1].debloque === true && c2.appels === 1; };
+test('admin : débloque et enregistre', debloque('admin') === true);
+test('livreur, collaborateur, rôle vide ou inconnu : refusé, rien enregistré', ['livreur', 'collab', null, undefined, '', 'visiteur'].every((r) => debloque(r) === false));
+test('bouton 🔓 affiché seulement à l\'admin', /var verrouAdmin = role === 'admin' &&/.test(html));
+
 console.log('\n5. BRANCHEMENT DANS LA PAGE');
 const rl = html.slice(html.indexOf('function renderLivreur()'), html.indexOf('function renderLivreur()') + 40000);
 test('verrou seulement pour le rôle livreur, hors aperçu d\'une autre journée, et sort AVANT la carte complète', /var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre\(t\.stops, i\)[^]*?if \(verrou\) return lvCarteMasqueeHtml\(i, s, cfg\.bg, lvTourneeDemarree\(t\.stops\) \? '' : lvChecklistChargementHtml\(s\)\)/.test(rl) && rl.indexOf('if (verrou) return lvCarteMasqueeHtml') < rl.indexOf('lv-card-top'));
-test('l\'administrateur voit tout et a le bouton 🔓', /verrouAdmin = role !== 'livreur'/.test(rl) && /lv-debloquer-btn/.test(rl));
+test('l\'administrateur voit tout et a le bouton 🔓', /verrouAdmin = role === 'admin'/.test(rl) && /lv-debloquer-btn/.test(rl));
 test('bandeau « arrêt en cours » en tête de liste', /lvBandeauSuiteHtml\(t\) \+ \(\(typeof dropListeMatinHtml/.test(rl));
-test('débloquer : refusé pour un livreur, enregistré en base', /function lvDebloquerArret[^]*?role === 'livreur'\) return;[^]*?debloque = true;[^]*?sbSaveTournee\(t\)/.test(html));
+test('débloquer : refusé pour un livreur, enregistré en base', /function lvDebloquerArret[^]*?role !== 'admin'\) return;[^]*?debloque = true;[^]*?sbSaveTournee\(t\)/.test(html));
 test('toute la page se compile (aucune erreur de syntaxe)', (() => { const s = [...html.matchAll(/<script>([^]*?)<\/script>/g)].map((m) => m[1]).join('\n'); try { new vm.Script(s); return true; } catch (e) { console.log(e.message); return false; } })());
 
 console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
