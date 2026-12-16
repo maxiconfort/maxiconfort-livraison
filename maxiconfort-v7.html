@@ -4233,6 +4233,7 @@ async function offlineQueueFlush() {
   }
 }
 
+// v7.5.229 (16/12/2026, ordre automatique de la tournée) : le coût d'un ordre compte maintenant l'attente devant un client « à partir de 13h » (voir optimCoutCreneaux) ; la fonction serveur tournee-ordre-auto (désactivée par défaut) range la tournée du jour à partir du même algorithme.
 // v7.5.226 (16/12/2026, arrêt suivant masqué) : le livreur ne voit que le nom et la ville des arrêts à venir tant que l'arrêt précédent n'a pas de résultat ; bandeau « arrêt en cours » ; l'administrateur peut débloquer (🔓).
 // v7.5.224 (16/12/2026, « Livré » du livreur qui ne remontait pas à l'administrateur) : la file d'attente n'était rejouée qu'au retour
 // du réseau (événement « online ») et au démarrage. Un « Livré » mis en file par une coupure brève, un délai dépassé ou une erreur
@@ -20751,12 +20752,17 @@ function optim2opt(ordre, matrice, depotIdx, endpointIdx) {
 function optimCoutCreneaux(ordre, matriceScore, matriceDuree, depotIdx, endpointIdx, infos, startMin, dureeStop) {
   var LAMBDA = 1000;
   if (!ordre.length) return 0;
+  var echelle = optimEchelleScore(matriceScore, matriceDuree); // v7.5.225 : unité du score par minute (1 si le score est en minutes)
   var trajet = matriceScore[depotIdx][ordre[0]] || 0;
   var penalite = 0;
   var courant = startMin + (matriceDuree[depotIdx][ordre[0]] || 0);
   for (var i = 0; i < ordre.length; i++) {
     var inf = infos[ordre[i]] || {};
-    if (inf.ready != null && courant < inf.ready) courant = inf.ready;   // attendre l'ouverture du créneau
+    if (inf.ready != null && courant < inf.ready) {   // attendre l'ouverture du créneau
+      // v7.5.225 : quand score et durée sont en MINUTES (même matrice), l'attente compte comme du trajet perdu : un client « à partir de 13h » n'est plus servi en premier pour attendre devant sa porte
+      trajet += (inf.ready - courant) * echelle;
+      courant = inf.ready;
+    }
     if (inf.due != null && courant > inf.due) penalite += (courant - inf.due); // retard = arrivée après la fin
     courant += dureeStop;
     if (i < ordre.length - 1) {
@@ -20766,6 +20772,19 @@ function optimCoutCreneaux(ordre, matriceScore, matriceDuree, depotIdx, endpoint
   }
   if (endpointIdx != null) trajet += matriceScore[ordre[ordre.length-1]][endpointIdx] || 0;
   return trajet + LAMBDA * penalite;
+}
+// Unité du score par minute de trajet : 1 si score = durée (même matrice), sinon rapport moyen score/durée (km par minute en mode « distance »,
+// minutes pondérées en mode « trafic »). Mise en mémoire sur la matrice de score. Repli 1 si inexploitable.
+function optimEchelleScore(matriceScore, matriceDuree) {
+  if (matriceScore === matriceDuree) return 1;
+  if (matriceScore.__echelle != null) return matriceScore.__echelle;
+  var s = 0, d = 0;
+  for (var i = 0; i < matriceScore.length; i++) for (var j = 0; j < matriceScore[i].length; j++) {
+    if (i !== j) { s += matriceScore[i][j] || 0; d += (matriceDuree[i] && matriceDuree[i][j]) || 0; }
+  }
+  var e = (d > 0 && s > 0 && isFinite(s / d)) ? s / d : 1;
+  try { Object.defineProperty(matriceScore, '__echelle', { value: e, enumerable: false }); } catch (err) {}
+  return e;
 }
 
 // Amélioration locale respectant les créneaux : 2-opt (inversion de segment) + or-opt
@@ -21405,7 +21424,7 @@ function optimAppliquer() {
   // Réordonner les stops de la tournée selon l'ordre optimisé
   t.stops = optimStops.map((s, i) => {
     const orig = t.stops.find(o => o.client === s.client) || t.stops[s.idx];
-    if (orig) orig.num = i + 1;
+    if (orig) { orig.num = i + 1; orig.ordreAdmin = true; } // v7.5.225 : ordre choisi par l'administrateur, l'ordre automatique du matin n'y touche plus
     return orig;
   }).filter(Boolean);
   t.optimisee_at = new Date().toISOString();
@@ -21510,6 +21529,7 @@ async function optimiserTourneeRapide(tid) {
       var s = stopsAOptimiser[idxTous - 1]; // -1 car depot etait en 0
       delete s._lat; delete s._lng; // nettoyer les champs temporaires
       s.num = nouvelOrdre.length + 1;
+      s.ordreAdmin = true; // v7.5.225 : ordre choisi par l'administrateur, l'ordre automatique du matin n'y touche plus
       nouvelOrdre.push(s);
     });
 
