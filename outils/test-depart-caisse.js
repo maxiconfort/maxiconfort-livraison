@@ -375,3 +375,11 @@ essai('régularisation', () => {
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.log('ÉCHEC exception : ' + (e && e.stack)); process.exit(1); });
+
+console.log('\n6. RETOURS VALIDÉS : UN CLIC DÉPLIE LA CARTE D\'ORIGINE (v7.5.223)');
+essai('retours validés dépliables', () => {
+  const src = extraireBloc('// Retours VALIDÉS (repliés en bas)', 'Aucune tournée depuis le');
+  test('la ligne verte est un <details> dépliable', /<details class="rt-valide"/.test(src) && /<summary/.test(src));
+  test('« Annuler » ne déplie pas (stopPropagation) et reste branché sur annulerRemiseCaisse', /event\.stopPropagation\(\);event\.preventDefault\(\);annulerRemiseCaisse/.test(src));
+  test('carte dépliée en lecture seule : montant remis + point de caisse, aucun bouton de validation ni de correction', /REMIS \(validé\)/.test(src) && /rtLignesPoint\(r\.point/.test(src) && !/validerRemiseCaisse|rtLignesDepenses/.test(src));
+});
