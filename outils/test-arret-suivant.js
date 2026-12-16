@@ -6,8 +6,9 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
 const tr = (d, f) => { const i = html.indexOf(d), j = html.indexOf(f, i); if (i < 0 || j < 0) throw new Error('introuvable ' + d); return html.slice(i, j); };
 const ctx = vm.createContext({});
 const arrEsc = tr('function arrEsc(', '\n') + '\n';
-vm.runInContext(arrEsc + "var RT_RESULTATS = ['livré', 'reporté', 'absent'];" + tr('function rtArretValide(', '// Arrêts sans résultat') + tr('function lvVerrouilleSelonOrdre(', '// La tournée peut-elle être clôturée'), ctx);
+vm.runInContext(arrEsc + "var RT_RESULTATS = ['livré', 'reporté', 'absent'];" + tr('function rtArretValide(', '// Arrêts sans résultat') + tr('function lvVerrouilleSelonOrdre(', '// La tournée peut-elle être clôturée').replace(/function lvChecklistChargementHtml[^]*?\n}\n/, ''), ctx);
 const V = (stops, i) => { ctx.__s = stops; ctx.__i = i; return vm.runInContext('lvVerrouilleSelonOrdre(__s, __i)', ctx); };
+const D = (stops) => { ctx.__s = stops; return vm.runInContext('lvTourneeDemarree(__s)', ctx); };
 const C = (stops) => { ctx.__s = stops; return vm.runInContext('lvArretEnCours(__s)', ctx); };
 const ville = (a) => { ctx.__a = a; return vm.runInContext('lvVilleDe(__a)', ctx); };
 const carte = (s) => { ctx.__st = s; return vm.runInContext("lvCarteMasqueeHtml(3, __st, '#888780')", ctx); };
@@ -49,9 +50,16 @@ test('ne contient AUCUN bouton (appel, GPS, résultat, chargement)', !/<button|<
 test('adresse ambiguë : « Adresse masquée » et toujours rien d\'autre', (() => { const g = carte({ client: 'X', adresse: '75001 Paris 12 rue Secrète', tel: '0600000000' }); return g.includes('Adresse masquée') && !/Secrète|Paris|0600000000|75001/.test(g); })());
 test('le nom du client est échappé (pas d\'injection de HTML)', carte({ client: '<b>x</b>', adresse: '' }).includes('&lt;b&gt;x&lt;/b&gt;') && !carte({ client: '<b>x</b>', adresse: '' }).includes('<b>x'));
 
+console.log('\n4 bis. CHARGEMENT DU CAMION (accord Borhen 16/12 : visible avant le premier départ)');
+test('tournée pas démarrée : tous « en-attente »', D(st('en-attente', 'en-attente')) === false);
+test('démarrée dès qu\'un arrêt est en route, arrivé, livré, reporté ou absent', ['en-route', 'arrivé', 'livré', 'reporté', 'absent'].every((s) => D(st('en-attente', s)) === true));
+test('la carte masquée affiche la liste de chargement qu\'on lui donne, avant le premier départ', (() => { ctx.__st = { client: 'X', adresse: '1 rue A 77400 Lagny' }; ctx.__c = '<div class="lv-checklist">📦 Chargement camion 0/1</div>'; const g = vm.runInContext("lvCarteMasqueeHtml(1, __st, '#888', __c)", ctx); return g.includes('lv-checklist') && g.includes('Lagny'); })());
+test('sans liste donnée (tournée démarrée), la carte reste réduite au nom et à la ville', !carte({ client: 'X', adresse: '1 rue A 77400 Lagny' }).includes('lv-checklist'));
+test('la checklist est une fonction à part (réutilisée par la carte complète)', /lvChecklistChargementHtml\(s\)\+/.test(html) && /function lvChecklistChargementHtml\(s\)/.test(html));
+
 console.log('\n5. BRANCHEMENT DANS LA PAGE');
 const rl = html.slice(html.indexOf('function renderLivreur()'), html.indexOf('function renderLivreur()') + 40000);
-test('verrou seulement pour le rôle livreur, hors aperçu d\'une autre journée, et sort AVANT la carte complète', /var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre\(t\.stops, i\)[^]*?if \(verrou\) return lvCarteMasqueeHtml\(i, s, cfg\.bg\)/.test(rl) && rl.indexOf('if (verrou) return lvCarteMasqueeHtml') < rl.indexOf('lv-card-top'));
+test('verrou seulement pour le rôle livreur, hors aperçu d\'une autre journée, et sort AVANT la carte complète', /var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre\(t\.stops, i\)[^]*?if \(verrou\) return lvCarteMasqueeHtml\(i, s, cfg\.bg, lvTourneeDemarree\(t\.stops\) \? '' : lvChecklistChargementHtml\(s\)\)/.test(rl) && rl.indexOf('if (verrou) return lvCarteMasqueeHtml') < rl.indexOf('lv-card-top'));
 test('l\'administrateur voit tout et a le bouton 🔓', /verrouAdmin = role !== 'livreur'/.test(rl) && /lv-debloquer-btn/.test(rl));
 test('bandeau « arrêt en cours » en tête de liste', /lvBandeauSuiteHtml\(t\) \+ \(\(typeof dropListeMatinHtml/.test(rl));
 test('débloquer : refusé pour un livreur, enregistré en base', /function lvDebloquerArret[^]*?role === 'livreur'\) return;[^]*?debloque = true;[^]*?sbSaveTournee\(t\)/.test(html));

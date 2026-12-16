@@ -15715,6 +15715,38 @@ function lvArretEnCours(stops) {
   for (var j = 0; j < (stops || []).length; j++) { if (stops[j] && !rtArretValide(stops[j])) return j; }
   return -1;
 }
+// v7.1 : checklist de CHARGEMENT du camion d'un arrêt (sortie de renderLivreur en v7.5.226 : la carte masquée l'affiche avant le premier départ)
+function lvChecklistChargementHtml(s) {
+    var linkedCmd = findCmdForStop(s); // v7.5.70 : repli homonyme sûr
+    if (!linkedCmd) return '';
+    var lignes = linkedCmd.lignes && linkedCmd.lignes.length ? linkedCmd.lignes : [{produit: linkedCmd.produit, qte: linkedCmd.qte || 1}];
+    var chCmd = chargements[linkedCmd.id] || {};
+    var totalL = lignes.length, chargesL = 0;
+    lignes.forEach(function(l, idx){ if (chCmd[idx] && chCmd[idx].charge) chargesL++; });
+    var allCharges = chargesL === totalL;
+    var html = '<div class="lv-checklist" style="background:'+(allCharges?'var(--gl)':'var(--bg2)')+';border:1.5px solid '+(allCharges?'var(--green)':'var(--brd)')+';border-radius:10px;padding:10px 12px;margin-top:8px">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'+
+        '<div style="font-size:12px;font-weight:800;color:'+(allCharges?'var(--gd)':'var(--t2)')+'">'+
+          (allCharges?'✅ ':'📦 ')+'Chargement camion '+chargesL+'/'+totalL+
+        '</div>'+
+      '</div>';
+    lignes.forEach(function(ligne, idx) {
+      var isCharged = !!(chCmd[idx] && chCmd[idx].charge);
+      var lib = ligne.produit || ligne.nom || 'Produit';
+      var qte = ligne.qte || 1;
+      html += '<label class="lv-check-row" style="display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer;border-bottom:1px solid var(--brd);font-size:13px" data-cmdid="'+linkedCmd.id+'" data-idx="'+idx+'">'+
+        '<input type="checkbox" class="lv-check-input" data-cmdid="'+linkedCmd.id+'" data-idx="'+idx+'" '+(isCharged?'checked':'')+' style="width:22px;height:22px;cursor:pointer;accent-color:var(--green);flex-shrink:0">'+
+        '<span style="flex:1;'+(isCharged?'text-decoration:line-through;color:var(--t3)':'color:var(--text);font-weight:600')+'">'+
+          (qte>1?'<strong style="color:var(--blue)">×'+qte+'</strong> ':'')+lib+
+        '</span>'+
+        (isCharged && chCmd[idx].charge_par ? '<span style="font-size:10px;color:var(--t3)">'+chCmd[idx].charge_par+'</span>' : '')+
+      '</label>';
+    });
+    html += '</div>';
+    return html;
+}
+// v7.5.226 : la tournée est « démarrée » dès qu'un arrêt n'est plus « en-attente » (en route, arrivé, livré, reporté, absent…)
+function lvTourneeDemarree(stops) { return (stops || []).some(function(s) { return s && (s.statut || 'en-attente') !== 'en-attente'; }); }
 // Ville d'une adresse, seulement si on peut l'ISOLER sans risque : le texte qui suit le code postal, jusqu'à la première virgule, composé de
 // lettres, espaces, tirets et apostrophes (« Lagny sur Marne », « Noisy-le-Grand »). Tout doute (chiffre, mot de voie : « 75001 Paris 12 rue X »)
 // = chaîne vide, et la carte affiche « Adresse masquée » : on préfère ne rien montrer que montrer une adresse.
@@ -15728,8 +15760,8 @@ function lvVilleDe(adresse) {
   if (/^france$/i.test(c)) return '';
   return c.replace(/\s+cedex\b.*$/i, '').trim();
 }
-// v7.5.226 : carte d'un arrêt MASQUÉ — uniquement le numéro, le nom du client, la ville et le cadenas. Aucune autre donnée de l'arrêt n'y entre.
-function lvCarteMasqueeHtml(i, s, couleur) {
+// v7.5.226 : carte d'un arrêt MASQUÉ — numéro, nom du client, ville, cadenas ; et, AVANT LE PREMIER DÉPART seulement (accord Borhen 16/12), la liste de chargement du camion. Rien d'autre.
+function lvCarteMasqueeHtml(i, s, couleur, checklistHtml) {
   var ville = lvVilleDe(s && s.adresse);
   return '<div class="lv-card lv-masque" id="lvc-' + i + '"><div class="lv-card-top">' +
     '<div style="display:flex;align-items:flex-start;gap:12px">' +
@@ -15737,6 +15769,7 @@ function lvCarteMasqueeHtml(i, s, couleur) {
       '<div style="flex:1"><div class="lv-card-name">' + arrEsc(s && s.client) + '</div>' +
       '<div style="font-size:13px;color:var(--t3);margin-top:2px">' + arrEsc(ville || 'Adresse masquée') + '</div></div>' +
       '<span class="bdg b-gray">🔒</span></div>' +
+    (checklistHtml || '') +
     '<div class="lv-done-banner" style="background:var(--ol);color:var(--od);margin-top:10px">Mets Livré, Reporté ou Absent sur l\'arrêt précédent pour voir la suite</div>' +
     '</div></div>';
 }
@@ -16523,7 +16556,7 @@ function renderLivreur() {
     var adresseNav = encodeURIComponent(s.adresse || '');
     var verrou = role === 'livreur' && !LV_APERCU_ACTIF && lvVerrouilleSelonOrdre(t.stops, i); // v7.5.226 : arrêt suivant masqué
     var verrouAdmin = role !== 'livreur' && lvVerrouilleSelonOrdre(t.stops, i); // l'administrateur voit tout et peut débloquer
-    if (verrou) return lvCarteMasqueeHtml(i, s, cfg.bg); // v7.5.226 : nom + ville, RIEN d'autre (ni produit, ni montant, ni adresse, ni téléphone, ni note)
+    if (verrou) return lvCarteMasqueeHtml(i, s, cfg.bg, lvTourneeDemarree(t.stops) ? '' : lvChecklistChargementHtml(s)); // v7.5.226 : nom + ville, RIEN d'autre (ni produit, ni montant, ni adresse, ni téléphone, ni note)
 
     // v7.5.78 : bandeau ROUGE bien visible si le client a un impératif horaire (créneau)
     var crenLbl = (!done) ? lvCreneauLabel(s) : '';
@@ -16564,36 +16597,7 @@ function renderLivreur() {
         (verrouAdmin ? '<div class="lv-info-row"><button class="btn btn-sm lv-debloquer-btn" data-tid="'+t.id+'" data-idx="'+i+'" style="background:var(--ol);color:var(--od);border:none">🔓 Débloquer pour le livreur</button></div>' : '')+
         (s.etage?'<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-immeuble"></i></span><span>'+s.etage+(s.asc==='Oui'?' <strong style="color:var(--green)">· Asc. ✓</strong>':'')+(s.code?' · Code : <strong>'+s.code+'</strong>':'')+'</span></div>':'')+
         '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-colis"></i></span><span><strong>'+s.produit+'</strong></span></div>'+
-        // ── v7.1 : CHECKLIST CHARGEMENT ──
-        (function(){
-          var linkedCmd = findCmdForStop(s); // v7.5.70 : repli homonyme sûr
-          if (!linkedCmd) return '';
-          var lignes = linkedCmd.lignes && linkedCmd.lignes.length ? linkedCmd.lignes : [{produit: linkedCmd.produit, qte: linkedCmd.qte || 1}];
-          var chCmd = chargements[linkedCmd.id] || {};
-          var totalL = lignes.length, chargesL = 0;
-          lignes.forEach(function(l, idx){ if (chCmd[idx] && chCmd[idx].charge) chargesL++; });
-          var allCharges = chargesL === totalL;
-          var html = '<div class="lv-checklist" style="background:'+(allCharges?'var(--gl)':'var(--bg2)')+';border:1.5px solid '+(allCharges?'var(--green)':'var(--brd)')+';border-radius:10px;padding:10px 12px;margin-top:8px">'+
-            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'+
-              '<div style="font-size:12px;font-weight:800;color:'+(allCharges?'var(--gd)':'var(--t2)')+'">'+
-                (allCharges?'✅ ':'📦 ')+'Chargement camion '+chargesL+'/'+totalL+
-              '</div>'+
-            '</div>';
-          lignes.forEach(function(ligne, idx) {
-            var isCharged = !!(chCmd[idx] && chCmd[idx].charge);
-            var lib = ligne.produit || ligne.nom || 'Produit';
-            var qte = ligne.qte || 1;
-            html += '<label class="lv-check-row" style="display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer;border-bottom:1px solid var(--brd);font-size:13px" data-cmdid="'+linkedCmd.id+'" data-idx="'+idx+'">'+
-              '<input type="checkbox" class="lv-check-input" data-cmdid="'+linkedCmd.id+'" data-idx="'+idx+'" '+(isCharged?'checked':'')+' style="width:22px;height:22px;cursor:pointer;accent-color:var(--green);flex-shrink:0">'+
-              '<span style="flex:1;'+(isCharged?'text-decoration:line-through;color:var(--t3)':'color:var(--text);font-weight:600')+'">'+
-                (qte>1?'<strong style="color:var(--blue)">×'+qte+'</strong> ':'')+lib+
-              '</span>'+
-              (isCharged && chCmd[idx].charge_par ? '<span style="font-size:10px;color:var(--t3)">'+chCmd[idx].charge_par+'</span>' : '')+
-            '</label>';
-          });
-          html += '</div>';
-          return html;
-        })()+
+        lvChecklistChargementHtml(s)+ // v7.5.226 : même liste, aussi montrée avant le premier départ sur les arrêts masqués
         (typeof rptArretHtml === 'function' ? rptArretHtml(t, s) : '')+ // 14/12/2026 : « Reporté du 12/12 » (client venu d'un report) / date à fixer
         (s.instr?'<div style="background:var(--ol);border-radius:14px;padding:12px 14px;margin-top:10px;font-size:15px;color:var(--od);font-weight:500;display:flex;gap:10px;align-items:flex-start"><i class="icd icd-info"></i><span>'+s.instr+'</span></div>':'')+
 
