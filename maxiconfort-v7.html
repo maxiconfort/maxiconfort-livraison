@@ -18836,38 +18836,7 @@ function finRender() {
       // Retours VALIDÉS (repliés en bas)
       if (traitees.length > 0) {
         html += '<div style="margin:18px 2px 8px;font-size:13px;font-weight:800;color:var(--gd)">✅ Retours validés (' + traitees.length + ')</div>';
-        html += traitees.map(function(r){
-          var rDate = (r.remiseInfo && r.remiseInfo.date) ? new Date(r.remiseInfo.date).toLocaleDateString('fr-FR') : '';
-          // v7.5.223 (demande Borhen 16/12) : un clic sur la ligne verte déplie la carte d'origine de la tournée (lecture seule :
-          // espèces, dépenses, montant remis, point de caisse) ; « Annuler » reste sur la ligne et ne déplie pas.
-          var remisV = (r.remiseInfo && r.remiseInfo.remis != null) ? r.remiseInfo.remis : r.aRemettre;
-          var depV = (r.depEspDetail || []).map(function(d){
-            return '<div style="display:flex;justify-content:space-between;padding:3px 0 3px 10px;font-size:12px;color:var(--t2)"><span>' + rtEchapper((d.cat||'Dépense') + (d.comment ? ' (' + String(d.comment).substring(0,40) + ')' : '')) + '</span><span>− ' + eur(d.montant) + '</span></div>';
-          }).join('');
-          return '<details class="rt-valide" style="background:var(--gl);border-radius:10px;margin-bottom:8px">' +
-            '<summary style="cursor:pointer;list-style:none;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-              '<span style="font-size:13px;color:var(--gd)">▸ ✓ Tournée du ' + dFr(r.t.date) + ' — ' + paiRemiseTexte(r) + (rDate?(' · validée le '+rDate):'') + '<br><span style="font-size:11px;color:var(--t2)">' + rtResumeCourt(r.point) + '</span></span>' +
-              '<button onclick="event.stopPropagation();event.preventDefault();annulerRemiseCaisse(\'' + r.caisseKey + '\')" style="padding:4px 10px;border-radius:8px;border:1px solid var(--brd2);background:var(--card);color:var(--t2);font-size:11px;cursor:pointer;font-family:var(--font)">↩ Annuler</button>' +
-            '</summary>' +
-            '<div class="rt-carte" style="background:var(--card);border:1.5px solid var(--green);border-radius:16px;padding:16px;margin:0 8px 8px">' +
-              '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">' +
-                '<div style="font-size:15px;font-weight:800">Tournée du ' + dFr(r.t.date) + ' · ' + rtEchapper(r.lv) + '</div>' +
-                '<span style="background:var(--gl);color:var(--gd);font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px">validée · ' + r.cmdsLv.length + ' livr.</span>' +
-              '</div>' +
-              '<div style="font-size:14px">' +
-                '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--brd)"><span style="color:var(--t2)">Espèces encaissées</span><span style="color:var(--green);font-weight:700">+ ' + eur(r.especes) + '</span></div>' +
-                '<div style="display:flex;justify-content:space-between;padding:8px 0"><span style="color:var(--t2)">Dépenses du livreur (payées en espèces)</span><span style="color:' + (r.depEspLv>0?'var(--red)':'var(--t3)') + ';font-weight:700">' + (r.depEspLv>0?('− '+eur(r.depEspLv)):'0 €') + '</span></div>' +
-                depV +
-                '<div style="border-top:1px solid var(--brd);margin-top:4px;padding-top:10px;display:flex;align-items:center;justify-content:space-between">' +
-                  '<span style="font-weight:800">REMIS (validé)<br><span style="font-size:11px;font-weight:600;color:var(--t3)">montant enregistré au point de caisse</span></span>' +
-                  '<span style="font-size:24px;font-weight:900;color:var(--gd)">' + eur(remisV) + '</span>' +
-                '</div>' +
-                '<div style="margin-bottom:12px"></div>' +
-                rtLignesPoint(r.point, eur) +
-              '</div>' +
-            '</div>' +
-          '</details>';
-        }).join('');
+        html += traitees.map(rtRetourValideHtml).join('');
       }
       if (!html) html = '<div style="padding:16px;text-align:center;color:var(--t3)">Aucune tournée depuis le ' + caisseDepartTexte() + ' sur cette période</div>';
       html += caisseArchiveHtmlDe(retRep.archives); // v7.5.217 : avant le départ de la caisse, consultable, sans bouton
@@ -19063,6 +19032,41 @@ function rtLignesPoint(p, eur) {
   h += ligne('⏳ Reste à encaisser', eur(p.resteAEncaisser.montant) + (p.resteAEncaisser.nb ? ' (' + p.resteAEncaisser.nb + ')' : ''), p.resteAEncaisser.montant > 0 ? 'var(--red)' : 'var(--t3)',
     p.resteAEncaisser.nb ? noms(p.resteAEncaisser.liste, function(x){ return rtEchapper(x.client) + ' ' + eur(x.reste); }) : '');
   return h + '</div>';
+}
+// v7.5.223 : carte d'un retour VALIDÉ (ligne verte dépliable). Fonction à part pour être testée avec un vrai retour validé.
+function rtRetourValideHtml(r) {
+  var dFr = function(d){ return d ? new Date(d).toLocaleDateString('fr-FR') : '—'; };
+  var eur = function(n){ return paiEur(n); };
+  var rDate = (r.remiseInfo && r.remiseInfo.date) ? new Date(r.remiseInfo.date).toLocaleDateString('fr-FR') : '';
+  // v7.5.223 (demande Borhen 16/12) : un clic sur la ligne verte déplie la carte d'origine de la tournée (lecture seule :
+  // espèces, dépenses, montant remis, point de caisse) ; « Annuler » reste sur la ligne et ne déplie pas.
+  var remisV = (r.remiseInfo && r.remiseInfo.remis != null) ? r.remiseInfo.remis : r.aRemettre;
+  var depV = (r.depEspDetail || []).map(function(d){
+    return '<div style="display:flex;justify-content:space-between;padding:3px 0 3px 10px;font-size:12px;color:var(--t2)"><span>' + rtEchapper((d.cat||'Dépense') + (d.comment ? ' (' + String(d.comment).substring(0,40) + ')' : '')) + '</span><span>− ' + eur(d.montant) + '</span></div>';
+  }).join('');
+  return '<details class="rt-valide" style="background:var(--gl);border-radius:10px;margin-bottom:8px">' +
+    '<summary style="cursor:pointer;list-style:none;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+      '<span style="font-size:13px;color:var(--gd)">▸ ✓ Tournée du ' + dFr(r.t.date) + ' — ' + paiRemiseTexte(r) + (rDate?(' · validée le '+rDate):'') + '<br><span style="font-size:11px;color:var(--t2)">' + rtResumeCourt(r.point) + '</span></span>' +
+      '<button onclick="event.stopPropagation();event.preventDefault();annulerRemiseCaisse(\'' + r.caisseKey + '\')" style="padding:4px 10px;border-radius:8px;border:1px solid var(--brd2);background:var(--card);color:var(--t2);font-size:11px;cursor:pointer;font-family:var(--font)">↩ Annuler</button>' +
+    '</summary>' +
+    '<div class="rt-carte" style="background:var(--card);border:1.5px solid var(--green);border-radius:16px;padding:16px;margin:0 8px 8px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">' +
+        '<div style="font-size:15px;font-weight:800">Tournée du ' + dFr(r.t.date) + ' · ' + rtEchapper(r.lv) + '</div>' +
+        '<span style="background:var(--gl);color:var(--gd);font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px">validée · ' + r.cmdsLv.length + ' livr.</span>' +
+      '</div>' +
+      '<div style="font-size:14px">' +
+        '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--brd)"><span style="color:var(--t2)">Espèces encaissées</span><span style="color:var(--green);font-weight:700">+ ' + eur(r.especes) + '</span></div>' +
+        '<div style="display:flex;justify-content:space-between;padding:8px 0"><span style="color:var(--t2)">Dépenses du livreur (payées en espèces)</span><span style="color:' + (r.depEspLv>0?'var(--red)':'var(--t3)') + ';font-weight:700">' + (r.depEspLv>0?('− '+eur(r.depEspLv)):'0 €') + '</span></div>' +
+        depV +
+        '<div style="border-top:1px solid var(--brd);margin-top:4px;padding-top:10px;display:flex;align-items:center;justify-content:space-between">' +
+          '<span style="font-weight:800">REMIS (validé)<br><span style="font-size:11px;font-weight:600;color:var(--t3)">montant enregistré au point de caisse</span></span>' +
+          '<span style="font-size:24px;font-weight:900;color:var(--gd)">' + eur(remisV) + '</span>' +
+        '</div>' +
+        '<div style="margin-bottom:12px"></div>' +
+        rtLignesPoint(r.point, eur) +
+      '</div>' +
+    '</div>' +
+  '</details>';
 }
 function rtResumeCourt(p) {
   if (!p) return '';
