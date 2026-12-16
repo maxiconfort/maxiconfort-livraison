@@ -16,7 +16,7 @@
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { appelInterne, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
-import { jourParis, minutesParis, resultatNominatimPrecis } from '../_shared/ordre-tournee.mjs';
+import { jourParis, minutesParis, resultatNominatimPrecis, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
 import { traiterTournee } from '../_shared/ordre-tournee-service.mjs';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
@@ -71,6 +71,9 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({ ok: true, actif: false, info: 'interrupteur ordre_auto_actif éteint : rien fait' }), { headers: JSON_H });
     }
     const now = new Date(), jour = jourParis(now), minutes = minutesParis(now);
+    if (!dryRun && !fenetreOuverte(now)) {
+      return new Response(JSON.stringify({ ok: true, actif: true, info: 'hors de la fenêtre locale 06:00–07:45 (heure de Paris) : rien fait', heureParis: minutes }), { headers: JSON_H });
+    }
     const lt = await sb('tournees?select=id,livreur,date_tournee,statut,stops,updated_at&date_tournee=eq.' + jour);
     if (!lt.ok) return new Response(JSON.stringify({ ok: false, error: 'lecture des tournées HTTP ' + lt.status }), { status: 500, headers: JSON_H });
     const resultats = [];

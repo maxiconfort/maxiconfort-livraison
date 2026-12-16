@@ -65,6 +65,16 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('adresse SANS code postal : un résultat sans code postal reste accepté (rien à comparer)', L.resultatNominatimPrecis({ lat: '48.8', lon: '2.5', place_rank: 30, address: { road: 'Rue X' } }, '1 rue X Lagny'));
   test('résultat vide, sans coordonnées ou sans rang : refusé', !L.resultatNominatimPrecis(null, 'x') && !L.resultatNominatimPrecis({ lat: 'a', lon: 'b', place_rank: 30 }, 'x') && !L.resultatNominatimPrecis({ lat: '48', lon: '2' }, 'x'));
 
+  console.log('\n3 quater. FENÊTRE HORAIRE LOCALE (été / hiver) ET SIGNATURE COMPLÈTE');
+  const ouv = (iso) => L.fenetreOuverte(new Date(iso));
+  test('HIVER (UTC+1) : 05:30Z = 06:30 Paris ouvert, 06:30Z = 07:30 Paris ouvert', ouv('2026-12-16T05:30:00Z') && ouv('2026-12-16T06:30:00Z'));
+  test('ÉTÉ (UTC+2) : 05:30Z = 07:30 Paris ouvert, 06:30Z = 08:30 Paris REFUSÉ (après le départ)', ouv('2026-07-16T05:30:00Z') && !ouv('2026-07-16T06:30:00Z'));
+  test('bornes : 05:59 refusé, 06:00 ouvert, 07:45 ouvert, 07:46 refusé (heure de Paris)', !ouv('2026-12-16T04:59:00Z') && ouv('2026-12-16T05:00:00Z') && ouv('2026-12-16T06:45:00Z') && !ouv('2026-12-16T06:46:00Z'));
+  test('changement d\'heure d\'automne (25/10/2026) et de printemps (29/03/2026) : cohérent', ouv('2026-10-26T05:30:00Z') && !ouv('2026-10-25T10:00:00Z') && ouv('2026-03-30T05:30:00Z') && !ouv('2026-03-30T06:30:00Z'));
+  const sg = (o) => L.signatureArret(Object.assign({ adresse: 'a', instr: '' }, o));
+  test('AVIS CODEX : créneau structuré (imperatif, creneauDebut, creneauFin) dans la signature', sg({}) !== sg({ imperatif: true, creneauFin: '09:30' }) && sg({ creneauDebut: '13:00' }) !== sg({ creneauDebut: '14:00' }) && sg({ creneauFin: '12:00' }) !== sg({ creneauFin: '13:00' }));
+  test('AVIS CODEX : modifier ce créneau après la passe : on réordonne', (() => { const l = [rang('#1', 1), rang('#2', 2), rang('#3', 3)]; l[2].imperatif = true; l[2].creneauFin = '09:30'; return L.pourquoiIgnorer(tour(l), aj) === null; })());
+
   console.log('\n3 ter. ATTENTE COMPTÉE QUELLE QUE SOIT L\'UNITÉ DU SCORE (modes de l\'appli : minutes, distance, trafic)');
   const A = await import(url('ordre-tournee-algo.mjs'));
   const dur = [[0, 10, 10], [10, 0, 10], [10, 10, 0]];
@@ -163,6 +173,7 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   w = monde(); r = await lancer(w, T({}, { '#1': 'IMPERATIF AVANT 10H30' }));
   test('créneau tenable : #1 (Poissy) passe en premier et la tournée est écrite', r.action === 'ordonnée' && r.nouvelOrdre[0] === '#1', r);
   const idx = fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8');
+  test('le handler applique la fenêtre locale (sauf essai à blanc)', /!dryRun && !fenetreOuverte\(now\)/.test(idx));
   test('appel réservé aux tâches internes, interrupteur ordre_auto_actif, jamais de repli sur le code postal, précision Nominatim contrôlée', /appelInterne\(req\)\)\s*return refus\(\)/.test(idx) && /=== '1'/.test(idx) && !/approx/.test(idx) && /resultatNominatimPrecis\(d\[0\], adresse\)/.test(idx) && /'impossible'/.test(idx));
   const mig = fs.readFileSync(path.join(racine, 'supabase', 'migrations', '051_ordre_tournee_auto.sql'), 'utf8');
   test('migration : interrupteur créé ÉTEINT (0) et non appliquée par la fusion', /'ordre_auto_actif', '0'/.test(mig) && /NON APPLIQUÉE/.test(mig));

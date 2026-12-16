@@ -15,7 +15,10 @@ export const STATUTS_ACTIFS = ['en-attente'];
 const norm = (s) => String(s == null ? '' : s).trim();
 
 // Signature des entrées du calcul pour UN arrêt (ce qui peut changer l'ordre) : adresse et consigne.
-export function signatureArret(s) { return norm(s.adresse) + '|' + norm(s.instr); }
+export function signatureArret(s) {
+  // tout ce qui entre dans le calcul de l'ordre : adresse, consigne, ET le créneau structuré (imperatif / creneauDebut / creneauFin) que l'appli peut poser
+  return [norm(s.adresse), norm(s.instr), s.imperatif ? '1' : '0', norm(s.creneauDebut), norm(s.creneauFin)].join('|');
+}
 
 // Raison de ne PAS ordonner (null = on peut ordonner).
 // Mémoire de la dernière passe automatique = le champ ordreAutoRang (1, 2, 3…) posé sur chaque arrêt DANS LA MÊME ÉCRITURE que le nouvel
@@ -104,3 +107,12 @@ export function jourParis(date) {
   return new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 }
 export function marqueurPour(stops) { return { at: null, ordre: stops.map((s) => norm(s.cmdId)) }; }
+
+// Fenêtre locale d'exécution (heure de Paris) : 06:00 – 07:45. Les deux passages du cron sont en UTC (05:30 et 06:30) pour couvrir l'heure d'été et
+// l'heure d'hiver ; en dehors de cette fenêtre la fonction ne fait RIEN (jamais d'ordre changé après le départ prévu de 8 h). Un essai à blanc (dryRun) passe toujours.
+export const FENETRE_DEBUT_MIN = 6 * 60;
+export const FENETRE_FIN_MIN = 7 * 60 + 45;
+export function fenetreOuverte(date) {
+  const m = minutesParis(date);
+  return m >= FENETRE_DEBUT_MIN && m <= FENETRE_FIN_MIN;
+}
