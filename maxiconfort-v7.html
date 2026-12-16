@@ -4233,6 +4233,24 @@ async function offlineQueueFlush() {
   }
 }
 
+// v7.5.224 (16/12/2026, « Livré » du livreur qui ne remontait pas à l'administrateur) : la file d'attente n'était rejouée qu'au retour
+// du réseau (événement « online ») et au démarrage. Un « Livré » mis en file par une coupure brève, un délai dépassé ou une erreur
+// du serveur alors que le téléphone se croyait en ligne restait donc bloqué jusqu'à la fermeture de l'appli. Reprise à chaque passage
+// de la relève (10 s) : au plus une tentative par minute, délai doublé (jusqu'à 10 min) tant que la file ne diminue pas, rien pendant
+// la pause de charge de la base. Les demandes de stock ont déjà leur propre reprise (stkRepriseEcritures).
+var _oqDerniereReprise = 0, _oqDelaiReprise = 60000;
+function oqRepriseFile() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!offlineQueue.length || _oqFlushEnCours) return;
+  if (typeof chargeEnPause === 'function' && chargeEnPause()) return;
+  var maintenant = Date.now();
+  if (maintenant - _oqDerniereReprise < _oqDelaiReprise) return;
+  _oqDerniereReprise = maintenant;
+  var avant = offlineQueue.length;
+  var fini = function() { _oqDelaiReprise = (offlineQueue.length && offlineQueue.length >= avant) ? Math.min(_oqDelaiReprise * 2, 600000) : 60000; };
+  try { Promise.resolve(offlineQueueFlush()).then(fini, fini); } catch (e) { fini(); }
+}
+
 // Détecter retour en ligne → vider la queue
 window.addEventListener('online', function() {
   toast('🌐 Connexion rétablie — synchronisation...', 'ok');
@@ -9107,6 +9125,7 @@ function startPolling() {
     // mouvements) reprennent à CHAQUE passage, AVANT les gardes de lecture : ni la pause de charge, ni l'onglet caché, ni une relève
     // encore en cours ne les bloquent. Elles ont leur PROPRE attente (par demande, croissante après une erreur 5xx : stkDeductionEnvoyer).
     stkRepriseEcritures();
+    oqRepriseFile(); // v7.5.224 : les « livré » et autres écritures en file sont rejoués sans attendre un retour du réseau
     // v7.5.211 (incident du 27/11, base saturée) : une seule relève à la fois (avant : une relève lente ou bloquée n'empêchait pas
     // la suivante, 10 s plus tard — les requêtes s'empilaient), aucune relève onglet caché, aucune pendant la pause croissante après erreur
     if (_pollingEnCours) return;
