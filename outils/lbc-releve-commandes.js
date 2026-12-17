@@ -4,8 +4,11 @@
 // Entrée : le TEXTE de la page (copié depuis le navigateur, lecture seule). Sortie : un JSON SANS nom d'acheteur NI titre d'annonce
 // (la table parametres est lisible par l'appli : on n'y met que n° de transaction, dates, montant et état), à ranger dans
 // parametres.lbc_commandes_en_cours. Ce script n'écrit rien nulle part : il lit un fichier et affiche le résultat.
-//   node outils/lbc-releve-commandes.js page.txt --onglet-en-cours          → JSON du relevé
-//   node outils/lbc-releve-commandes.js page.txt --onglet-en-cours --sql    → la requête SQL à passer (upsert dans parametres)
+//   node outils/lbc-releve-commandes.js page.txt --onglet-en-cours --lu-le 2026-12-17T21:05+01:00          → JSON du relevé
+//   node outils/lbc-releve-commandes.js page.txt --onglet-en-cours --lu-le 2026-12-17T21:05+01:00 --sql    → la requête SQL (upsert dans parametres)
+// --lu-le (OBLIGATOIRE, avis chatgpt-review sur d5682b1, point 1) : date et heure où la page a été copiée, avec son fuseau
+// (+01:00 l'hiver à Paris) ou Z. Le relevé est daté de ce moment, jamais du lancement du script : une vieille copie traitée plus
+// tard reste vieille, et l'appli la marque « périmée ». Absente, mal formée ou dans le futur : le script refuse, sans rien produire.
 // --onglet-en-cours : la personne qui a copié la page atteste qu'elle était sur l'onglet « En cours » (le texte de la page ne dit
 // pas quel onglet est actif). Sans cette attestation, le relevé est INCOMPLET. (avis chatgpt-review sur 562d03f, point 2)
 // Aucun texte libre de la page n'est recopié : l'état n'est gardé que s'il est connu (sinon « inconnu »), une date de versement
@@ -17,6 +20,13 @@ const fs = require('fs');
 
 const MOIS = { janvier: 1, 'février': 2, fevrier: 2, mars: 3, avril: 4, mai: 5, juin: 6, juillet: 7, 'août': 8, aout: 8, septembre: 9, octobre: 10, novembre: 11, 'décembre': 12, decembre: 12 };
 const pad = (n) => String(n).padStart(2, '0');
+/** « 2026-12-17T21:05+01:00 » (ou …Z, secondes facultatives) → Date ; null si absente, mal formée, impossible ou à plus de 10 min dans le futur. */
+function dateLecture(s, maintenant = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})$/.exec(String(s || '').trim());
+  if (!m || !dateExiste(+m[1], +m[2], +m[3]) || +m[4] > 23 || +m[5] > 59 || (m[6] && +m[6] > 59)) return null;
+  const d = new Date(String(s).trim());
+  return isNaN(d.getTime()) || d.getTime() - maintenant.getTime() > 10 * 60 * 1000 ? null : d;
+}
 // États de l'onglet « En cours » (relevés sur la page réelle du 17/12/2026). Un autre état = « inconnu » et relevé incomplet :
 // c'est aussi le signe d'un autre onglet (« Terminées ») ou d'un changement de la page.
 const ETATS = ['Paiement en attente', 'Paiement déclenché', 'Colis envoyé', 'Colis à envoyer', 'Disponibilité à confirmer', 'Colis non reçu', 'Retour demandé'];
@@ -41,8 +51,9 @@ function montant(s) {
   return isFinite(v) ? v : null;
 }
 
-/** Texte de la page → relevé { releve_at, source, attendu, complet, commandes:[{transaction, date_commande, total, etat, versement}] }. */
-function analyserPage(texte, maintenant = new Date(), { ongletEnCours = false } = {}) {
+/** Texte de la page → relevé { releve_at, source, attendu, complet, commandes:[{transaction, date_commande, total, etat, versement}] }.
+ *  luLe = le moment où la page a été copiée (voir --lu-le) : c'est la date du relevé. */
+function analyserPage(texte, luLe = new Date(), { ongletEnCours = false } = {}) {
   const L = String(texte || '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
   const e = /^En cours \((\d+)\)$/.exec(L.find((l) => /^En cours \(\d+\)$/.test(l)) || '');
   const attendu = e ? +e[1] : null;
@@ -60,7 +71,9 @@ function analyserPage(texte, maintenant = new Date(), { ongletEnCours = false } 
     }
     const c = { transaction: t[1], date_commande: '', total: null, etat: '', versement: '' };
     // en arrière : la date courte de la commande, jusqu'à « par … » (ni le nom de l'acheteur ni le titre ne sont gardés)
+    // (avis chatgpt-review sur d5682b1, point 2) jamais au-delà de la transaction précédente : une date absente reste absente
     for (let k = i - 1; k >= 0 && k >= i - 12; k--) {
+      if (estTransaction(L[k])) break;
       if (!c.date_commande && dateCourte(L[k])) c.date_commande = dateCourte(L[k]);
       if (/^par\s/.test(L[k])) break;
     }
@@ -78,7 +91,7 @@ function analyserPage(texte, maintenant = new Date(), { ongletEnCours = false } 
     commandes.push(c);
   });
   return {
-    releve_at: maintenant.toISOString(),
+    releve_at: luLe.toISOString(),
     source: 'leboncoin.fr/compte/pro/commandes — onglet En cours',
     attendu,
     onglet: ongletEnCours ? 'En cours (attesté)' : 'non attesté',
@@ -98,12 +111,16 @@ function requeteSql(releve) {
   return "insert into public.parametres (cle, valeur, updated_at) values ('lbc_commandes_en_cours', $" + tag + '$' + j + '$' + tag +
     "$, now()) on conflict (cle) do update set valeur = excluded.valeur, updated_at = excluded.updated_at;";
 }
-module.exports = { analyserPage, requeteSql, dateLongue, dateCourte, montant, ETATS };
+module.exports = { analyserPage, requeteSql, dateLongue, dateCourte, dateLecture, montant, ETATS };
 
 if (require.main === module) {
   const f = process.argv[2];
-  if (!f) { console.error('usage : node outils/lbc-releve-commandes.js page.txt --onglet-en-cours [--sql]'); process.exit(2); }
-  const r = analyserPage(fs.readFileSync(f, 'utf8'), new Date(), { ongletEnCours: process.argv.includes('--onglet-en-cours') });
+  const USAGE = 'usage : node outils/lbc-releve-commandes.js page.txt --onglet-en-cours --lu-le AAAA-MM-JJTHH:MM+01:00 [--sql]';
+  if (!f || f.startsWith('--')) { console.error(USAGE); process.exit(2); }
+  const iLu = process.argv.indexOf('--lu-le');
+  const luLe = iLu > 0 ? dateLecture(process.argv[iLu + 1]) : null;
+  if (!luLe) { console.error('REFUS : --lu-le absente, mal formée ou dans le futur. Indiquer la date et l\'heure où la page a été copiée, avec le fuseau (ex. 2026-12-17T21:05+01:00). Rien n\'est produit.\n' + USAGE); process.exit(2); }
+  const r = analyserPage(fs.readFileSync(f, 'utf8'), luLe, { ongletEnCours: process.argv.includes('--onglet-en-cours') });
   if (!r.complet) console.error('ATTENTION : relevé INCOMPLET (' + r.commandes.length + ' lues, ' + (r.attendu === null ? 'nombre « En cours » introuvable' : r.attendu + ' annoncées') + (r.onglet === 'non attesté' ? ', onglet « En cours » non attesté' : '') + ', état, montant ou date illisible possible) : l\'appli affichera « ? ».');
   console.log(process.argv.includes('--sql') ? requeteSql(r) : JSON.stringify(r, null, 2));
 }

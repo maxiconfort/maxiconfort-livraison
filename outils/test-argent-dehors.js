@@ -1,7 +1,8 @@
 // Argent dehors (v7.5.231, 17/12/2026) : « Leboncoin nous doit » d'après le relevé de la page Leboncoin « Commandes » (onglet En cours).
 // Deux parties : (A) le relevé du texte de la page (outils/lbc-releve-commandes.js), (B) le calcul et l'affichage dans l'appli.
 const fs = require('fs'), path = require('path'), vm = require('vm');
-const { analyserPage, requeteSql, dateLongue, dateCourte, montant } = require('./lbc-releve-commandes.js');
+const { analyserPage, requeteSql, dateLongue, dateCourte, dateLecture, montant } = require('./lbc-releve-commandes.js');
+const { spawnSync } = require('child_process'), os = require('os');
 const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
 let ok = 0, ko = 0;
 const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' — ' + JSON.stringify(d) : '')); } };
@@ -25,7 +26,7 @@ test('ni nom d\'acheteur ni titre d\'annonce dans le relevé', !/Acheteur|Ville-
 test('n° de transaction, date, total, état lus', (() => { const c = R.commandes[1]; return c.transaction === '222' && c.date_commande === '2026-12-12' && c.total === 199 && c.etat === 'Paiement en attente' && c.versement === '2026-12-28'; })(), R.commandes[1]);
 test('montant avec espace des milliers et virgule : 1 279,50 € = 1279.5', R.commandes[2].total === 1279.5);
 test('« Colis envoyé » sans versement : versement vide (la ligne suivante n\'est pas prise)', R.commandes[0].versement === '' && R.commandes[0].etat === 'Colis envoyé');
-test('relevé daté de maintenant', R.releve_at === '2026-12-17T19:30:00.000Z');
+test('relevé daté du moment de la lecture fourni (pas du lancement)', R.releve_at === '2026-12-17T19:30:00.000Z');
 test('page lue à moitié (3 sur 4) : INCOMPLET', AP(PAGE.split('Lit coffre')[0]).complet === false);
 test('autre onglet (« En cours » introuvable) : INCOMPLET', AP(PAGE.replace('En cours (4)', '')).complet === false);
 test('page vide : incomplet, aucune commande, pas de plantage', (() => { const r = AP(''); return r.complet === false && r.commandes.length === 0; })());
@@ -49,6 +50,19 @@ test('dates : 1er janvier, mois accentués, refus du 31/02', dateLongue('1 janvi
 test('montant illisible : null', montant('Total : abc €') === null && montant('Total : 199 €') === 199);
 test('SQL : upsert dans parametres, JSON en littéral dollar, apostrophe sans danger', (() => { const r = Object.assign(AP(PAGE), { source: "l'onglet" }); const s = requeteSql(r); return /^insert into public\.parametres/.test(s) && s.includes("l'onglet") && s.includes('$releve$') && /on conflict \(cle\) do update/.test(s); })());
 test('SQL : un texte contenant « $releve$ » change le délimiteur', requeteSql({ commandes: [{ etat: '$releve$' }] }).includes('$relevex$'));
+
+console.log('A ter. DATE DE LECTURE ET LIMITE ARRIÈRE (avis chatgpt-review sur d5682b1)');
+test('--lu-le : heure avec fuseau lue, Z accepté, secondes facultatives', dateLecture('2026-12-17T20:05+01:00', MAINTENANT).toISOString() === '2026-12-17T19:05:00.000Z' && dateLecture('2026-12-15T08:00:30Z', MAINTENANT).toISOString() === '2026-12-15T08:00:30.000Z');
+test('--lu-le : absente, sans fuseau, date impossible, heure impossible, texte → refusée', [undefined, '', '2026-12-17T21:05', '2026-02-31T10:00Z', '2026-12-17T25:00Z', '17/12/2026 21h', 'hier'].every((v) => dateLecture(v, MAINTENANT) === null));
+test('--lu-le : plus de 10 min dans le futur → refusée ; 5 min → acceptée (petit décalage d\'horloge)', dateLecture('2026-12-17T19:41Z', MAINTENANT) === null && dateLecture('2026-12-17T19:35Z', MAINTENANT) !== null);
+const ESSAI = path.join(os.tmpdir(), 'essai-releve-lbc-' + process.pid + '.txt'); fs.writeFileSync(ESSAI, PAGE);
+const cli = (...a) => spawnSync(process.execPath, [path.join(__dirname, 'lbc-releve-commandes.js'), ESSAI, ...a], { encoding: 'utf8' });
+test('script sans --lu-le : REFUS (code 2), aucun JSON ni SQL produit', (() => { const s = cli('--onglet-en-cours', '--sql'); return s.status === 2 && s.stdout === '' && /REFUS/.test(s.stderr); })());
+test('script avec --lu-le mal formée : REFUS, rien produit', (() => { const s = cli('--onglet-en-cours', '--lu-le', '2026-12-17 21:05', '--sql'); return s.status === 2 && s.stdout === ''; })());
+test('vieille copie traitée aujourd\'hui : le relevé garde la date de la copie (l\'appli la verra périmée)', (() => { const s = cli('--onglet-en-cours', '--lu-le', '2026-12-10T09:00+01:00'); const j = JSON.parse(s.stdout); return s.status === 0 && j.releve_at === '2026-12-10T08:00:00.000Z' && j.complet === true; })());
+try { fs.unlinkSync(ESSAI); } catch (e) {}
+test('date de commande absente et ligne « par … » absente : la recherche s\'arrête à la transaction précédente, rien n\'est emprunté', (() => { const p = PAGE.replace('par Acheteur Deux\n', '').replace('12/12/2026', ''); const r = AP(p); return r.commandes[1].date_commande === '' && r.commandes[0].date_commande === '2026-12-17' && r.complet === false; })());
+test('même cas avec la date de la commande précédente juste au-dessus : toujours rien emprunté', (() => { const p = PAGE.replace('par Acheteur Deux\nCouleur : Blanc\n\nCommande passée le\n12 décembre 2026\n12/12/2026\n', ''); const r = AP(p); return r.commandes[1].date_commande === '' && r.complet === false; })());
 
 console.log('\nB. CALCUL DANS L\'APPLI');
 const i = html.indexOf('// ARGENT-DEHORS —'), j = html.indexOf('// ARGENT-DEHORS-FIN');
