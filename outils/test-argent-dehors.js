@@ -51,6 +51,14 @@ test('date impossible seule : raison = date, ni montant ni litige', (() => { con
 test('litige ouvert seul : raison = litige', (() => { const s = txt([lbc('#1', '2026-12-17', 100, { litigeStatut: 'ouvert' })]); return /litige ouvert/.test(s) && !/montant encaissé/.test(s) && !/date d.envoi/.test(s); })());
 test('plusieurs raisons dans une même commande : toutes listées ; raisons distinctes sans doublon', (() => { const s = txt([lbc('#1', '2026-02-31', 100, { montantEnc: -1, litigeStatut: 'ouvert' }), lbc('#2', '2026-02-30', 50)]); return /montant encaissé absent ou invalide/.test(s) && /date d.envoi absente ou impossible/.test(s) && /litige ouvert/.test(s) && (s.match(/date d.envoi absente ou impossible/g) || []).length === 1; })());
 test('la raison est conservée dans le résultat du calcul', (() => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: 'abc' })], A); return r.aVerifier[0].raisons.join() === 'montant encaissé absent ou invalide'; })());
+console.log('\n3 quater. LECTURE STRICTE DES MONTANTS (avis chatgpt-review sur 98fe669)');
+const aver = (enc) => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: enc })], A); return r.total === 0 && r.aVerifier.length === 1; };
+test('montantEnc false, true, [], {}, [0], « 0x0 », « 1e2 », « 0abc », Infinity, NaN : tous à vérifier', [false, true, [], {}, [0], '0x0', '1e2', '0abc', Infinity, NaN].every(aver));
+test('« 0 », « 0,00 », « 0.0 », « 00 », ` 0 ` (espaces) et le nombre 0 : vrais zéros, comptés', ['0', '0,00', '0.0', '00', ' 0 ', 0].every((v) => calc([lbc('#1', '2026-12-17', 100, { montantEnc: v })], A).total === 100));
+test('montant encaissé > 0 (nombre ou chaîne « 12,5 ») : jamais compté, jamais « à vérifier »', [12.5, '12,5', '12.5'].every((v) => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: v })], A); return r.total === 0 && r.aVerifier.length === 0; }));
+test('prix « 199 », « 199,5 » ou nombre : lus ; prix absent, vide ou 0 : ignoré sans bruit', calc([lbc('#1', '2026-12-17', '199')], A).total === 199 && calc([lbc('#1', '2026-12-17', '199,5')], A).total === 199.5 && [null, undefined, '', 0, '0'].every((v) => { const r = calc([lbc('#1', '2026-12-17', v)], A); return r.total === 0 && r.aVerifier.length === 0; }));
+test('prix illisible (« abc », « 12abc », true, []) : à vérifier, raison « prix illisible », rien compté', ['abc', '12abc', true, [], {}].every((v) => { const r = calc([lbc('#1', '2026-12-17', v)], A); return r.total === 0 && r.aVerifier.length === 1 && r.aVerifier[0].raisons[0] === 'prix illisible'; }));
+test('le message à l\'écran nomme « prix illisible »', /prix illisible/.test(txt([lbc('#1', '2026-12-17', 'abc')])));
 console.log('\n4. AFFICHAGE');
 const h = page([lbc('#2346', '2026-12-08', 199, { statut: 'livré' }), lbc('#2365', '2026-12-17', 289)], A);
 test('titre, total et mention estimation', /Leboncoin nous doit/.test(h) && /estimation/.test(h) && /488/.test(h), h.slice(0, 200));

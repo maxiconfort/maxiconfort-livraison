@@ -18609,6 +18609,14 @@ function caisseGeneraleHtmlDe(tot, orph) {
 // de versement sont sur le tableau de bord Leboncoin. N'entre jamais dans la caisse du livreur.
 var ARGENT_DELAI_JOURS = 15, ARGENT_TOLERANCE_JOURS = 7;
 function _argentAuj() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+// (avis chatgpt-review sur 98fe669) lecture STRICTE d'un montant : un nombre fini, ou une chaîne décimale (point ou virgule) ; booléen, tableau,
+// objet, « 0x0 », « 1e2 », chaîne vide ou texte quelconque = NaN (jamais un zéro supposé)
+function argentNombre(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : NaN;
+  if (typeof v !== 'string') return NaN;
+  var s = v.trim();
+  return /^-?\d+([.,]\d+)?$/.test(s) ? parseFloat(s.replace(',', '.')) : NaN;
+}
 function argentAjouteJours(iso, n) {
   var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
   if (!m) return '';
@@ -18623,10 +18631,14 @@ function argentDehorsCalcul(commandes, auj) {
     if (!c || String(c.origine || '').trim() !== 'LeBonCoin') return;
     if (['en-route', 'arrivé', 'livré'].indexOf(c.statut) < 0) return;
     if (c.stpaie !== 'Payé') return;
-    var prix = parseFloat(c.prix) || 0;
+    var prixBrut = c.prix, prix = argentNombre(prixBrut);
+    if (isNaN(prix)) {
+      if (prixBrut === null || prixBrut === undefined || (typeof prixBrut === 'string' && prixBrut.trim() === '')) return;   // pas de prix : rien à compter
+      ev.aVerifier.push({ id: c.id, montant: 0, raisons: ['prix illisible'] }); return;
+    }
     if (!(prix > 0)) return;
     // (avis chatgpt-review sur 7d155b2) seul un VRAI 0 € encaissé par le livreur = payée sur Leboncoin ; absent, invalide ou négatif : à vérifier
-    var encRaw = c.montantEnc, enc = (encRaw === null || encRaw === undefined || String(encRaw).trim() === '') ? NaN : Number(encRaw);
+    var enc = argentNombre(c.montantEnc);
     if (isFinite(enc) && enc > 0) return;   // encaissée par le livreur : jamais due par Leboncoin
     var envoi = String(c.date || '').slice(0, 10);
     // (avis chatgpt-review sur 7d155b2) la date doit EXISTER (2026-02-31 deviendrait une autre date en JavaScript)
