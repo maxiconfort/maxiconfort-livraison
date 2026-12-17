@@ -65,8 +65,15 @@ test('prix absent, null, vide ou 0 : à vérifier « prix absent ou nul », rien
 test('LE CAS DE L\'AVIS : prix absent + litige ouvert + date manquante : signalé avec les trois raisons', (() => { const r = raisonDe([lbc('#1', '', undefined, { litigeStatut: 'ouvert' })]); return r.n === 1 && r.total === 0 && /prix absent ou nul/.test(r.raisons) && /litige ouvert/.test(r.raisons) && /date d.envoi/.test(r.raisons); })());
 test('prix négatif : à vérifier', raisonDe([lbc('#1', '2026-12-17', -5)]).n === 1);
 test('prix absent mais montant encaissé par le livreur > 0 : hors sujet, pas de bruit', raisonDe([lbc('#1', '2026-12-17', undefined, { montantEnc: 50 })]).n === 0);
-test('commande ANCIENNE (versement échu depuis plus de 7 jours) : plus rien à attendre, même sans prix ou en litige (pas de bruit éternel)', raisonDe([lbc('#1', '2026-11-01', 0, { statut: 'livré' }), lbc('#2', '2026-11-01', undefined, { statut: 'livré' }), lbc('#3', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'ouvert' })]).n === 0);
+test('commande ANCIENNE (versement échu depuis plus de 7 jours) EN RÈGLE : plus rien à attendre, ignorée', raisonDe([lbc('#1', '2026-11-01', 100, { statut: 'livré' })]).n === 0 && calc([lbc('#1', '2026-11-01', 100, { statut: 'livré' })], A).total === 0);
 test('prix absent : le message à l\'écran le dit', /prix absent ou nul/.test(txt([lbc('#1', '2026-12-17', undefined)])));
+console.log('\n3 sexies. L\'ANCIENNETÉ NE FAIT PAS TAIRE UNE RAISON (avis chatgpt-review sur 3f28dc0)');
+test('LE CAS DE L\'AVIS : litige ouvert sur une commande dont le versement date de plus de 7 jours : toujours signalé, jamais compté', (() => { const r = calc([lbc('#1', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'ouvert' })], A); return r.total === 0 && r.aVerifier.length === 1 && r.aVerifier[0].raisons.join() === 'litige ouvert' && r.versements.length === 0; })());
+test('litige ouvert très ancien (plus de 90 jours) : signalé tant qu\'il est ouvert', calc([lbc('#1', '2026-06-01', 100, { statut: 'livré', litigeStatut: 'ouvert' })], A).aVerifier.length === 1);
+test('litige clos sur une commande ancienne : ignorée', raisonDe([lbc('#1', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'clos' })]).n === 0);
+test('autre raison (prix absent, montant invalide) sur une commande ancienne de moins de 90 jours : signalée', raisonDe([lbc('#1', '2026-11-01', 0, { statut: 'livré' })]).n === 1 && raisonDe([lbc('#1', '2026-11-01', 100, { statut: 'livré', montantEnc: 'abc' })]).n === 1);
+test('autre raison sur une commande de plus de 90 jours : le bruit s\'arrête', raisonDe([lbc('#1', '2026-06-01', 0, { statut: 'livré' }), lbc('#2', '2026-06-01', 100, { statut: 'livré', montantEnc: 'abc' })]).n === 0);
+test('commande ancienne signalée : jamais dans les versements ni dans le total', (() => { const r = calc([lbc('#1', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'ouvert' }), lbc('#2', '2026-12-17', 50)], A); return r.total === 50 && r.versements.length === 1; })());
 console.log('\n4. AFFICHAGE');
 const h = page([lbc('#2346', '2026-12-08', 199, { statut: 'livré' }), lbc('#2365', '2026-12-17', 289)], A);
 test('titre, total et mention estimation', /Leboncoin nous doit/.test(h) && /estimation/.test(h) && /488/.test(h), h.slice(0, 200));

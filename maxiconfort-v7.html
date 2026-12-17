@@ -18607,7 +18607,7 @@ function caisseGeneraleHtmlDe(tot, orph) {
 // l'envoi déclaré (sauf opposition du client), un virement par jour d'envoi, aucune commission. Calcul PUR (testé par
 // outils/test-argent-dehors.js), ESTIMATION : la date d'envoi retenue est la date de livraison de la commande ; les vraies dates
 // de versement sont sur le tableau de bord Leboncoin. N'entre jamais dans la caisse du livreur.
-var ARGENT_DELAI_JOURS = 15, ARGENT_TOLERANCE_JOURS = 7;
+var ARGENT_DELAI_JOURS = 15, ARGENT_TOLERANCE_JOURS = 7, ARGENT_MEMOIRE_JOURS = 90;
 function _argentAuj() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
 // (avis chatgpt-review sur 98fe669) lecture STRICTE d'un montant : un nombre fini, ou une chaîne décimale (point ou virgule) ; booléen, tableau,
 // objet, « 0x0 », « 1e2 », chaîne vide ou texte quelconque = NaN (jamais un zéro supposé)
@@ -18640,7 +18640,6 @@ function argentDehorsCalcul(commandes, auj) {
     // la date doit EXISTER (2026-02-31 deviendrait une autre date en JavaScript)
     var dateOk = /^\d{4}-\d{2}-\d{2}$/.test(envoi) && argentAjouteJours(envoi, 0) === envoi;
     var verse = dateOk ? argentAjouteJours(envoi, ARGENT_DELAI_JOURS) : '';
-    if (dateOk && verse < limite) return;   // versé depuis longtemps : plus rien à attendre, quelle que soit la raison
     // (avis chatgpt-review sur 3d71fb5) un prix absent, vide, nul ou illisible n'est JAMAIS ignoré sans signalement
     var raisons = [];
     if (isNaN(prix)) raisons.push((c.prix === null || c.prix === undefined || (typeof c.prix === 'string' && c.prix.trim() === '')) ? 'prix absent ou nul' : 'prix illisible');
@@ -18648,7 +18647,14 @@ function argentDehorsCalcul(commandes, auj) {
     else if (prix === 0) raisons.push('prix absent ou nul');
     if (!isFinite(enc) || enc < 0) raisons.push('montant encaissé absent ou invalide');
     if (!dateOk) raisons.push('date d\'envoi absente ou impossible');
-    if (c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos') raisons.push('litige ouvert');
+    var litige = !!(c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos');
+    if (litige) raisons.push('litige ouvert');
+    // (avis chatgpt-review sur 3f28dc0) versement échu depuis plus de 7 jours : plus rien à attendre SI tout est en règle ; une raison reste signalée
+    // (un litige ouvert tant qu'il est ouvert ; les autres raisons pendant 90 jours après l'envoi, puis le bruit s'arrête)
+    if (dateOk && verse < limite) {
+      if (!raisons.length) return;
+      if (!litige && envoi < argentAjouteJours(auj, -ARGENT_MEMOIRE_JOURS)) return;
+    }
     if (raisons.length) { ev.aVerifier.push({ id: c.id, montant: prix > 0 ? prix : 0, raisons: raisons }); return; }   // la VRAIE raison est affichée
     par[verse] = par[verse] || { date: verse, montant: 0, cmds: [], echu: verse < auj };
     par[verse].montant = caisseR2(par[verse].montant + prix); par[verse].cmds.push(c.id);
