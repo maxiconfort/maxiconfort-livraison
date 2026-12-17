@@ -17,20 +17,30 @@ const PAGE = ['Mes commandes', 'En cours (4)', 'Terminées (290)', 'Retour deman
 const MAINTENANT = new Date('2026-12-17T19:30:00Z');
 
 console.log('A. RELEVÉ DU TEXTE DE LA PAGE');
-const R = analyserPage(PAGE, MAINTENANT);
+const OK = { ongletEnCours: true };
+const AP = (t) => analyserPage(t, MAINTENANT, OK);
+const R = AP(PAGE);
 test('4 commandes lues, 4 annoncées : complet', R.commandes.length === 4 && R.attendu === 4 && R.complet === true, R);
 test('ni nom d\'acheteur ni titre d\'annonce dans le relevé', !/Acheteur|Ville-|Ensemble|Couleur/.test(JSON.stringify(R)));
 test('n° de transaction, date, total, état lus', (() => { const c = R.commandes[1]; return c.transaction === '222' && c.date_commande === '2026-12-12' && c.total === 199 && c.etat === 'Paiement en attente' && c.versement === '2026-12-28'; })(), R.commandes[1]);
 test('montant avec espace des milliers et virgule : 1 279,50 € = 1279.5', R.commandes[2].total === 1279.5);
 test('« Colis envoyé » sans versement : versement vide (la ligne suivante n\'est pas prise)', R.commandes[0].versement === '' && R.commandes[0].etat === 'Colis envoyé');
 test('relevé daté de maintenant', R.releve_at === '2026-12-17T19:30:00.000Z');
-test('page lue à moitié (3 sur 4) : INCOMPLET', analyserPage(PAGE.split('Lit coffre')[0], MAINTENANT).complet === false);
-test('autre onglet (« En cours » introuvable) : INCOMPLET', analyserPage(PAGE.replace('En cours (4)', ''), MAINTENANT).complet === false);
-test('page vide : incomplet, aucune commande, pas de plantage', (() => { const r = analyserPage('', MAINTENANT); return r.complet === false && r.commandes.length === 0; })());
-test('date de versement impossible : marquée illisible (jamais une autre date)', analyserPage(PAGE.replace('28 décembre 2026', '31 février 2027'), MAINTENANT).commandes[1].versement.startsWith('illisible:'));
+test('page lue à moitié (3 sur 4) : INCOMPLET', AP(PAGE.split('Lit coffre')[0]).complet === false);
+test('autre onglet (« En cours » introuvable) : INCOMPLET', AP(PAGE.replace('En cours (4)', '')).complet === false);
+test('page vide : incomplet, aucune commande, pas de plantage', (() => { const r = AP(''); return r.complet === false && r.commandes.length === 0; })());
+test('date de versement impossible : « illisible » (jamais une autre date, jamais le texte), relevé incomplet', (() => { const r = AP(PAGE.replace('28 décembre 2026', '31 février 2027')); return r.commandes[1].versement === 'illisible' && r.complet === false; })());
+console.log('A bis. RIEN DE PERSONNEL NI D\'ONGLET DOUTEUX (avis chatgpt-review sur 562d03f, points 1 et 2)');
+test('onglet « En cours » non attesté : INCOMPLET, même si le nombre concorde', (() => { const r = analyserPage(PAGE, MAINTENANT); return r.complet === false && r.onglet === 'non attesté'; })());
+test('onglet attesté : noté dans le relevé', R.onglet === 'En cours (attesté)');
+test('un nom à la place de l\'état : « inconnu », jamais recopié, relevé incomplet', (() => { const r = AP(PAGE.replace('Colis non reçu', 'Jean Dupont 06 12 34 56 78')); return r.commandes[3].etat === 'inconnu' && !/Dupont|06 12/.test(JSON.stringify(r)) && r.complet === false; })());
+test('un nom à la place de la date de versement : « illisible », jamais recopié', (() => { const r = AP(PAGE.replace('Versement : 28 décembre 2026', 'Versement : Marie Martin, 12 rue X')); return r.commandes[1].versement === 'illisible' && !/Martin|rue X/.test(JSON.stringify(r)); })());
+test('onglet « Terminées » avec le même nombre : états inconnus → INCOMPLET', (() => { const r = AP(PAGE.replace(/Colis envoyé|Paiement en attente|Colis non reçu/g, 'Commande terminée')); return r.complet === false; })());
+test('montant illisible dans la page : relevé incomplet', AP(PAGE.replace('189 €', 'cent quatre-vingt €')).complet === false);
+test('tous les états de l\'onglet « En cours » de la page réelle sont reconnus', ['Paiement en attente', 'Paiement déclenché', 'Colis envoyé', 'Colis à envoyer', 'Disponibilité à confirmer', 'Colis non reçu', 'Retour demandé'].every((e) => AP(PAGE.replace('Colis non reçu', e)).commandes[3].etat === e));
 test('dates : 1er janvier, mois accentués, refus du 31/02', dateLongue('1 janvier 2027') === '2027-01-01' && dateLongue('15 août 2027') === '2027-08-15' && dateCourte('31/02/2026') === '' && dateCourte('05/12/2026') === '2026-12-05');
 test('montant illisible : null', montant('Total : abc €') === null && montant('Total : 199 €') === 199);
-test('SQL : upsert dans parametres, JSON en littéral dollar, apostrophe sans danger', (() => { const r = analyserPage(PAGE.replace('Colis envoyé', "Colis l'envoyé"), MAINTENANT); const s = requeteSql(r); return /^insert into public\.parametres/.test(s) && s.includes("Colis l'envoyé") && s.includes('$releve$') && /on conflict \(cle\) do update/.test(s); })());
+test('SQL : upsert dans parametres, JSON en littéral dollar, apostrophe sans danger', (() => { const r = Object.assign(AP(PAGE), { source: "l'onglet" }); const s = requeteSql(r); return /^insert into public\.parametres/.test(s) && s.includes("l'onglet") && s.includes('$releve$') && /on conflict \(cle\) do update/.test(s); })());
 test('SQL : un texte contenant « $releve$ » change le délimiteur', requeteSql({ commandes: [{ etat: '$releve$' }] }).includes('$relevex$'));
 
 console.log('\nB. CALCUL DANS L\'APPLI');
@@ -53,33 +63,61 @@ test('non chargé (undefined) : pas de chiffre', (() => { const r = calc(undefin
 test('absent (null / vide) : pas de chiffre', !calc(null).ok && !calc('').ok && !calc('   ').ok);
 test('JSON illisible, tableau, sans liste : pas de chiffre', !calc('{oups').ok && !calc('[]').ok && !calc('{"releve_at":"2026-12-17T10:00:00Z","complet":true}').ok);
 test('relevé incomplet : pas de chiffre', (() => { const r = calc(Object.assign({}, R, { complet: false })); return !r.ok && /incomplet/.test(r.raison); })());
+test('marqué complet mais liste tronquée (attendu 4, 3 lignes) : pas de chiffre', (() => { const r = calc(Object.assign({}, R, { commandes: R.commandes.slice(0, 3) })); return !r.ok && /incomplet/.test(r.raison); })());
+test('marqué complet, liste vide, attendu 4 : pas de « 0 € » certain', !calc(Object.assign({}, R, { commandes: [] })).ok);
+test('marqué complet sans nombre annoncé : pas de chiffre', !calc(Object.assign({}, R, { attendu: undefined })).ok && !calc(Object.assign({}, R, { attendu: '4' })).ok);
 test('sans date ou date illisible : pas de chiffre', !calc(Object.assign({}, R, { releve_at: undefined })).ok && !calc(Object.assign({}, R, { releve_at: 'hier' })).ok);
-test('daté dans le futur (> 10 min) : pas de chiffre', !calc(Object.assign({}, R, { releve_at: '2026-12-18T19:30:00Z' })).ok);
+test('daté dans le futur : refusé au-delà de 10 min d\'avance (tolérance d\'horloge annoncée), accepté en deçà', !calc(Object.assign({}, R, { releve_at: '2026-12-18T19:30:00Z' })).ok && !calc(Object.assign({}, R, { releve_at: '2026-12-17T19:40:01Z' })).ok && calc(Object.assign({}, R, { releve_at: '2026-12-17T19:40:00Z' })).ok && calc(Object.assign({}, R, { releve_at: '2026-12-17T19:35:00Z' })).ok);
 test('relevé de plus de 36 h : affiché mais « ancien »', (() => { const r = calc(Object.assign({}, R, { releve_at: '2026-12-15T19:00:00Z' })); return r.ok && r.perime === true; })());
 test('versement dont la date est passée : marqué « échu »', calc(J, T, '2026-12-29').echus.length === 1);
-test('doublon de n° de transaction : compté une fois, signalé', (() => { const r = mod((c) => c.push(Object.assign({}, c[1]))); return r.total === 1478.5 && r.aVerifier.length === 1 && /double/.test(r.aVerifier[0].raisons[0]); })());
+test('doublon de n° de transaction : compté une fois, signalé', (() => { const o = JSON.parse(J); o.commandes.push(Object.assign({}, o.commandes[1])); o.attendu = 5; const r = calc(o); return r.total === 1478.5 && r.aVerifier.length === 1 && /double/.test(r.aVerifier[0].raisons[0]); })());
 test('« Paiement en attente » sans date de versement : non compté, signalé', (() => { const r = mod((c) => { c[1].versement = ''; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
 test('date de versement « illisible:… » : non comptée, signalée', (() => { const r = mod((c) => { c[1].versement = 'illisible:31 février'; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
 test('montant absent, nul, négatif ou texte : non compté, signalé', (() => { const r = mod((c) => { c[1].total = null; c[2].total = 'beaucoup'; c[0].total = -5; c[3].total = 0; }); return r.total === 0 && r.aVerifier.length === 4; })());
 test('montant en texte décimal « 199,00 » : accepté', mod((c) => { c[1].total = '199,00'; }).total === 1478.5);
 test('n° de transaction absent : signalé', mod((c) => { delete c[1].transaction; }).aVerifier.length === 1);
 test('état inconnu : signalé, jamais compté comme dû', (() => { const r = mod((c) => { c[0].etat = 'Remboursée'; }); return r.total === 1478.5 && r.enRoute.nb === 0 && /état inconnu/.test(r.aVerifier[0].raisons[0]); })());
-test('ligne nulle ou non-objet : signalée, pas de plantage', mod((c) => { c.push(null, 'x'); }).aVerifier.length === 2);
-test('liste vide : 0 €, « aucun versement programmé »', (() => { const r = calc(Object.assign({}, R, { commandes: [] })); return r.ok && r.total === 0 && /Aucun versement programmé/.test(page(Object.assign({}, R, { commandes: [] }))); })());
+test('ligne nulle ou non-objet : signalée, pas de plantage', (() => { const o = JSON.parse(J); o.commandes.push(null, 'x'); o.attendu = 6; return calc(o).aVerifier.length === 2; })());
+test('« Colis à envoyer » et « Disponibilité à confirmer » : « pas encore envoyés », jamais « envoyés »', (() => { const r = mod((c) => { c[0].etat = 'Colis à envoyer'; c[3].etat = 'Disponibilité à confirmer'; }); return r.enRoute.nb === 0 && r.aEnvoyer.nb === 2 && r.aEnvoyer.montant === 538; })());
+test('liste vide annoncée vide (« En cours (0) ») : 0 €, « aucun versement programmé »', (() => { const v = Object.assign({}, R, { commandes: [], attendu: 0 }); const r = calc(v); return r.ok && r.total === 0 && /Aucun versement programmé/.test(page(v)); })());
 
 console.log('\nC. AFFICHAGE');
 const h = page(J);
 test('total, date de versement, colis envoyés, non reçu, date du relevé', /1[\s ]?478,5 €/.test(h) && h.includes('le 28/12') && h.includes('Colis envoyés') && h.includes('Colis non reçu ou retour demandé') && /Relevé de la page Commandes de Leboncoin du 17\/12/.test(h), h);
 test('sans relevé : « ? » et la raison, aucun montant', (() => { const x = page(null); return x.includes('>?<') && x.includes('Chiffre inconnu') && !/\d €/.test(x); })());
-test('« (au moins) » quand une ligne est à vérifier', page(JSON.stringify(Object.assign({}, R, { commandes: R.commandes.concat([{ transaction: '999', total: null, etat: 'Paiement en attente', versement: '2026-12-28' }]) }))).includes('(au moins)'));
-test('état venant de la page échappé dans l\'affichage (pas de HTML injecté)', !page(JSON.stringify(Object.assign({}, R, { commandes: [{ transaction: '1', total: 5, etat: '<img src=x onerror=alert(1)>' }] }))).includes('<img'));
+test('« (au moins) » quand une ligne est à vérifier', page(JSON.stringify(Object.assign({}, R, { attendu: 5, commandes: R.commandes.concat([{ transaction: '999', total: null, etat: 'Paiement en attente', versement: '2026-12-28' }]) }))).includes('(au moins)'));
+test('état venant de la page échappé dans l\'affichage (pas de HTML injecté)', !page(JSON.stringify(Object.assign({}, R, { attendu: 1, commandes: [{ transaction: '1', total: 5, etat: '<img src=x onerror=alert(1)>' }] }))).includes('<img'));
 test('autres marketplaces : « à brancher »', ['TikTok Shop', 'Cdiscount', 'Amazon', 'ManoMano'].every((m) => h.includes(m)) && h.includes('à brancher'));
 test('plus aucune estimation tirée du champ « encaissé »', !/argentDehorsCalcul|montantEncBrut/.test(html.slice(i, j)));
 
+test('affichage : « Pas encore envoyés » distinct de « Colis envoyés »', (() => { const o = JSON.parse(J); o.commandes[3].etat = 'Colis à envoyer'; const x = page(o); return x.includes('Pas encore envoyés') && x.includes('Colis envoyés'); })());
+
 console.log('\nD. BRANCHEMENT DANS L\'APPLI');
+test('le bloc porte un identifiant pour être redessiné seul', h.includes('id="argentDehorsBloc"'));
+test('finRender relit le relevé à chaque affichage des finances (revue native Codex sur 562d03f)', html.includes('try { argentRelireReleve(); } catch(e) {}'));
 test('le bloc reçoit le relevé chargé, pas les commandes', html.includes('argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj())') && !html.includes('argentDehorsHtml(commandes'));
 test('sbLoadParametres range parametres.lbc_commandes_en_cours', /if \(r\.cle === 'lbc_commandes_en_cours'\) _lbcReleveCommandes = r\.valeur;/.test(html));
 test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includes("parametres?select=cle,valeur&cle=not.like.pin_*&cle=not.like.tiktok_*"));
 
-console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
-process.exit(ko ? 1 : 0);
+// relecture du relevé : une clé, au plus une fois par minute, bloc redessiné s'il a changé, ancien gardé si la lecture échoue
+(async () => {
+  const ctx2 = vm.createContext({ SUPABASE_URL: 'https://x', SUPABASE_KEY: 'k' });
+  let appels = 0, rep = [{ cle: 'lbc_commandes_en_cours', valeur: J }], echec = false;
+  const el = { outerHTML: '' };
+  ctx2.fetch = async (url) => { appels++; if (echec) throw new Error('réseau'); if (!/cle=eq\.lbc_commandes_en_cours/.test(url) || /pin_|select=\*/.test(url)) throw new Error('mauvaise requête ' + url); return { ok: true, json: async () => rep }; };
+  ctx2.document = { getElementById: (id) => (id === 'argentDehorsBloc' ? el : null) };
+  vm.runInContext("function caisseR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }\n" + html.slice(i, j), ctx2);
+  const relire = (t) => { ctx2.__t = t; return vm.runInContext('argentRelireReleve(__t)', ctx2); };
+  await relire(1000);
+  test('relecture : une seule clé lue, nouveau relevé affiché dans le bloc', appels === 1 && /1[\s\u202f]?478,5 €/.test(el.outerHTML));
+  el.outerHTML = 'inchangé'; await relire(30000);
+  test('relecture : pas plus d\'une lecture par minute', appels === 1 && el.outerHTML === 'inchangé');
+  await relire(70000);
+  test('relecture : relevé identique → bloc non redessiné', appels === 2 && el.outerHTML === 'inchangé');
+  echec = true; await relire(140000);
+  test('relecture en échec : l\'ancien relevé reste', appels === 3 && vm.runInContext('_lbcReleveCommandes', ctx2) === J);
+  echec = false; rep = []; await relire(210000);
+  test('relevé retiré de la base : bloc « ? »', /Chiffre inconnu/.test(el.outerHTML));
+  console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})();
