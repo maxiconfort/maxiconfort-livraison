@@ -36,6 +36,14 @@ test('litige clos : compté', calc([lbc('#1', '2026-12-17', 100, { litigeStatut:
 test('date d\'envoi absente ou invalide : à vérifier, pas comptée', (() => { const r = calc([lbc('#1', '', 100), lbc('#2', 'n/a', 50)], A); return r.total === 0 && r.aVerifier.length === 2; })());
 test('aucune commande / valeurs nulles : pas de plantage', calc([], A).total === 0 && calc(null, A).total === 0 && calc([null, undefined], A).total === 0);
 
+console.log('\n3 bis. VALEURS INCERTAINES (avis chatgpt-review sur 7d155b2)');
+test('date inexistante (2026-02-31) : à vérifier, pas transformée en autre date', (() => { const r = calc([lbc('#1', '2026-02-31', 100)], A); return r.total === 0 && r.aVerifier.length === 1; })());
+test('autres dates impossibles (2026-13-01, 2026-04-31, 2026-00-10) : à vérifier', (() => { const r = calc([lbc('#1', '2026-13-01', 1), lbc('#2', '2026-04-31', 1), lbc('#3', '2026-00-10', 1)], A); return r.total === 0 && r.aVerifier.length === 3; })());
+test('29/02 d\'une année bissextile existe ; pas celui d\'une année normale', calc([lbc('#1', '2028-02-29', 5)], '2028-02-29').total === 5 && calc([lbc('#1', '2027-02-29', 5)], '2027-02-29').aVerifier.length === 1);
+test('montantEnc absent, null, vide ou illisible : à vérifier (jamais un 0 supposé)', (() => { const r = calc([lbc('#1', '2026-12-17', 10, { montantEnc: undefined }), lbc('#2', '2026-12-17', 10, { montantEnc: null }), lbc('#3', '2026-12-17', 10, { montantEnc: '' }), lbc('#4', '2026-12-17', 10, { montantEnc: 'abc' })], A); return r.total === 0 && r.aVerifier.length === 4; })());
+test('montantEnc négatif : à vérifier', (() => { const r = calc([lbc('#1', '2026-12-17', 10, { montantEnc: -5 })], A); return r.total === 0 && r.aVerifier.length === 1; })());
+test('vrai zéro (0 ou \'0\') : compté ; montant encaissé > 0 : jamais compté', calc([lbc('#1', '2026-12-17', 10, { montantEnc: 0 }), lbc('#2', '2026-12-17', 20, { montantEnc: '0' })], A).total === 30 && calc([lbc('#1', '2026-12-17', 10, { montantEnc: '10' })], A).total === 0);
+test('le message « à vérifier » apparaît à l\'écran pour une valeur incertaine', /à vérifier|non comptée/.test(page([lbc('#1', '2026-02-31', 100)], A)) && /non comptée/.test(page([lbc('#1', '2026-02-31', 100)], A)));
 console.log('\n4. AFFICHAGE');
 const h = page([lbc('#2346', '2026-12-08', 199, { statut: 'livré' }), lbc('#2365', '2026-12-17', 289)], A);
 test('titre, total et mention estimation', /Leboncoin nous doit/.test(h) && /estimation/.test(h) && /488/.test(h), h.slice(0, 200));

@@ -18622,11 +18622,16 @@ function argentDehorsCalcul(commandes, auj) {
   (commandes || []).forEach(function(c) {
     if (!c || String(c.origine || '').trim() !== 'LeBonCoin') return;
     if (['en-route', 'arrivé', 'livré'].indexOf(c.statut) < 0) return;
-    if (c.stpaie !== 'Payé' || (parseFloat(c.montantEnc) || 0) > 0) return;
+    if (c.stpaie !== 'Payé') return;
     var prix = parseFloat(c.prix) || 0;
     if (!(prix > 0)) return;
+    // (avis chatgpt-review sur 7d155b2) seul un VRAI 0 € encaissé par le livreur = payée sur Leboncoin ; absent, invalide ou négatif : à vérifier
+    var encRaw = c.montantEnc, enc = (encRaw === null || encRaw === undefined || String(encRaw).trim() === '') ? NaN : Number(encRaw);
+    if (isFinite(enc) && enc > 0) return;   // encaissée par le livreur : jamais due par Leboncoin
     var envoi = String(c.date || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(envoi) || (c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos')) { ev.aVerifier.push({ id: c.id, montant: prix }); return; }
+    // (avis chatgpt-review sur 7d155b2) la date doit EXISTER (2026-02-31 deviendrait une autre date en JavaScript)
+    var dateOk = /^\d{4}-\d{2}-\d{2}$/.test(envoi) && argentAjouteJours(envoi, 0) === envoi;
+    if (!isFinite(enc) || enc < 0 || !dateOk || (c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos')) { ev.aVerifier.push({ id: c.id, montant: prix }); return; }
     var verse = argentAjouteJours(envoi, ARGENT_DELAI_JOURS);
     if (verse < argentAjouteJours(auj, -ARGENT_TOLERANCE_JOURS)) return; // versé depuis longtemps : plus rien à attendre
     par[verse] = par[verse] || { date: verse, montant: 0, cmds: [], echu: verse < auj };
