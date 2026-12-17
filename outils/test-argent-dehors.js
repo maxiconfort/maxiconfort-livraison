@@ -56,9 +56,17 @@ const aver = (enc) => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEn
 test('montantEnc false, true, [], {}, [0], « 0x0 », « 1e2 », « 0abc », Infinity, NaN : tous à vérifier', [false, true, [], {}, [0], '0x0', '1e2', '0abc', Infinity, NaN].every(aver));
 test('« 0 », « 0,00 », « 0.0 », « 00 », ` 0 ` (espaces) et le nombre 0 : vrais zéros, comptés', ['0', '0,00', '0.0', '00', ' 0 ', 0].every((v) => calc([lbc('#1', '2026-12-17', 100, { montantEnc: v })], A).total === 100));
 test('montant encaissé > 0 (nombre ou chaîne « 12,5 ») : jamais compté, jamais « à vérifier »', [12.5, '12,5', '12.5'].every((v) => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: v })], A); return r.total === 0 && r.aVerifier.length === 0; }));
-test('prix « 199 », « 199,5 » ou nombre : lus ; prix absent, vide ou 0 : ignoré sans bruit', calc([lbc('#1', '2026-12-17', '199')], A).total === 199 && calc([lbc('#1', '2026-12-17', '199,5')], A).total === 199.5 && [null, undefined, '', 0, '0'].every((v) => { const r = calc([lbc('#1', '2026-12-17', v)], A); return r.total === 0 && r.aVerifier.length === 0; }));
+test('prix « 199 », « 199,5 » ou nombre : lus', calc([lbc('#1', '2026-12-17', '199')], A).total === 199 && calc([lbc('#1', '2026-12-17', '199,5')], A).total === 199.5 && calc([lbc('#1', '2026-12-17', 199)], A).total === 199);
 test('prix illisible (« abc », « 12abc », true, []) : à vérifier, raison « prix illisible », rien compté', ['abc', '12abc', true, [], {}].every((v) => { const r = calc([lbc('#1', '2026-12-17', v)], A); return r.total === 0 && r.aVerifier.length === 1 && r.aVerifier[0].raisons[0] === 'prix illisible'; }));
 test('le message à l\'écran nomme « prix illisible »', /prix illisible/.test(txt([lbc('#1', '2026-12-17', 'abc')])));
+console.log('\n3 quinquies. PRIX ABSENT : JAMAIS IGNORÉ SANS SIGNALEMENT (avis chatgpt-review sur 3d71fb5)');
+const raisonDe = (cmds) => { const r = calc(cmds, A); return { total: r.total, n: r.aVerifier.length, raisons: r.aVerifier.length ? r.aVerifier[0].raisons.join('|') : '' }; };
+test('prix absent, null, vide ou 0 : à vérifier « prix absent ou nul », rien compté', [undefined, null, '', '  ', 0, '0'].every((v) => { const r = raisonDe([lbc('#1', '2026-12-17', v)]); return r.total === 0 && r.n === 1 && r.raisons === 'prix absent ou nul'; }));
+test('LE CAS DE L\'AVIS : prix absent + litige ouvert + date manquante : signalé avec les trois raisons', (() => { const r = raisonDe([lbc('#1', '', undefined, { litigeStatut: 'ouvert' })]); return r.n === 1 && r.total === 0 && /prix absent ou nul/.test(r.raisons) && /litige ouvert/.test(r.raisons) && /date d.envoi/.test(r.raisons); })());
+test('prix négatif : à vérifier', raisonDe([lbc('#1', '2026-12-17', -5)]).n === 1);
+test('prix absent mais montant encaissé par le livreur > 0 : hors sujet, pas de bruit', raisonDe([lbc('#1', '2026-12-17', undefined, { montantEnc: 50 })]).n === 0);
+test('commande ANCIENNE (versement échu depuis plus de 7 jours) : plus rien à attendre, même sans prix ou en litige (pas de bruit éternel)', raisonDe([lbc('#1', '2026-11-01', 0, { statut: 'livré' }), lbc('#2', '2026-11-01', undefined, { statut: 'livré' }), lbc('#3', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'ouvert' })]).n === 0);
+test('prix absent : le message à l\'écran le dit', /prix absent ou nul/.test(txt([lbc('#1', '2026-12-17', undefined)])));
 console.log('\n4. AFFICHAGE');
 const h = page([lbc('#2346', '2026-12-08', 199, { statut: 'livré' }), lbc('#2365', '2026-12-17', 289)], A);
 test('titre, total et mention estimation', /Leboncoin nous doit/.test(h) && /estimation/.test(h) && /488/.test(h), h.slice(0, 200));

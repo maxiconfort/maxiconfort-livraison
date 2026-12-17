@@ -18627,29 +18627,29 @@ function argentAjouteJours(iso, n) {
 // livreur n'a rien encaissé (le client a payé sur Leboncoin). Litige ouvert, annulée ou sans date : à part.
 function argentDehorsCalcul(commandes, auj) {
   var ev = { total: 0, nb: 0, versements: [], echus: [], aVerifier: [] }, par = {};
+  var limite = argentAjouteJours(auj, -ARGENT_TOLERANCE_JOURS);
   (commandes || []).forEach(function(c) {
     if (!c || String(c.origine || '').trim() !== 'LeBonCoin') return;
     if (['en-route', 'arrivé', 'livré'].indexOf(c.statut) < 0) return;
     if (c.stpaie !== 'Payé') return;
-    var prixBrut = c.prix, prix = argentNombre(prixBrut);
-    if (isNaN(prix)) {
-      if (prixBrut === null || prixBrut === undefined || (typeof prixBrut === 'string' && prixBrut.trim() === '')) return;   // pas de prix : rien à compter
-      ev.aVerifier.push({ id: c.id, montant: 0, raisons: ['prix illisible'] }); return;
-    }
-    if (!(prix > 0)) return;
-    // (avis chatgpt-review sur 7d155b2) seul un VRAI 0 € encaissé par le livreur = payée sur Leboncoin ; absent, invalide ou négatif : à vérifier
+    // seul un VRAI 0 € encaissé par le livreur = payée sur Leboncoin ; absent, invalide ou négatif : à vérifier (avis sur 7d155b2, 98fe669)
     var enc = argentNombre(c.montantEnc);
     if (isFinite(enc) && enc > 0) return;   // encaissée par le livreur : jamais due par Leboncoin
+    var prix = argentNombre(c.prix);
     var envoi = String(c.date || '').slice(0, 10);
-    // (avis chatgpt-review sur 7d155b2) la date doit EXISTER (2026-02-31 deviendrait une autre date en JavaScript)
+    // la date doit EXISTER (2026-02-31 deviendrait une autre date en JavaScript)
     var dateOk = /^\d{4}-\d{2}-\d{2}$/.test(envoi) && argentAjouteJours(envoi, 0) === envoi;
+    var verse = dateOk ? argentAjouteJours(envoi, ARGENT_DELAI_JOURS) : '';
+    if (dateOk && verse < limite) return;   // versé depuis longtemps : plus rien à attendre, quelle que soit la raison
+    // (avis chatgpt-review sur 3d71fb5) un prix absent, vide, nul ou illisible n'est JAMAIS ignoré sans signalement
     var raisons = [];
+    if (isNaN(prix)) raisons.push((c.prix === null || c.prix === undefined || (typeof c.prix === 'string' && c.prix.trim() === '')) ? 'prix absent ou nul' : 'prix illisible');
+    else if (prix < 0) raisons.push('prix illisible');
+    else if (prix === 0) raisons.push('prix absent ou nul');
     if (!isFinite(enc) || enc < 0) raisons.push('montant encaissé absent ou invalide');
     if (!dateOk) raisons.push('date d\'envoi absente ou impossible');
     if (c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos') raisons.push('litige ouvert');
-    if (raisons.length) { ev.aVerifier.push({ id: c.id, montant: prix, raisons: raisons }); return; }   // (avis chatgpt-review sur 1f896fd) la VRAIE raison est affichée
-    var verse = argentAjouteJours(envoi, ARGENT_DELAI_JOURS);
-    if (verse < argentAjouteJours(auj, -ARGENT_TOLERANCE_JOURS)) return; // versé depuis longtemps : plus rien à attendre
+    if (raisons.length) { ev.aVerifier.push({ id: c.id, montant: prix > 0 ? prix : 0, raisons: raisons }); return; }   // la VRAIE raison est affichée
     par[verse] = par[verse] || { date: verse, montant: 0, cmds: [], echu: verse < auj };
     par[verse].montant = caisseR2(par[verse].montant + prix); par[verse].cmds.push(c.id);
     ev.total = caisseR2(ev.total + prix); ev.nb++;
