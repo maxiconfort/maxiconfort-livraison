@@ -18650,6 +18650,11 @@ function argentLbcAnalyser(valeur, maintenantMs, auj) {
   if (t > maintenantMs + ARGENT_AVANCE_MAX_MIN * 60000) { ev.raison = 'relevé daté dans le futur'; return ev; }
   // (avis chatgpt-review sur 562d03f, point 3) « complet » ne suffit pas : le nombre annoncé par Leboncoin doit être celui des lignes
   if (r.complet !== true || typeof r.attendu !== 'number' || r.attendu !== r.commandes.length) { ev.raison = 'relevé incomplet (toute la liste « En cours » n\'a pas été lue)'; return ev; }
+  // (avis chatgpt-review sur 695d783, point 1) une commande présente deux fois peut cacher une commande manquante tout en gardant
+  // le bon nombre de lignes : un relevé avec un n° de transaction en double est INCOMPLET (« ? »), jamais un total « au moins »
+  var dejaVu = {}, double = false;
+  r.commandes.forEach(function(c) { var ref = (c && (typeof c.transaction === 'string' || typeof c.transaction === 'number')) ? String(c.transaction).trim() : ''; if (ref) { if (dejaVu[ref]) double = true; dejaVu[ref] = true; } });
+  if (double) { ev.raison = 'relevé incomplet (une commande apparaît plusieurs fois : une autre peut manquer)'; return ev; }
   ev.ok = true; ev.releveAt = r.releve_at;
   ev.ageH = Math.max(0, (maintenantMs - t) / 3600000);
   ev.perime = ev.ageH > ARGENT_RELEVE_PERIME_H;
@@ -18741,14 +18746,14 @@ function argentRelireReleve(maintenantMs) {
     .then(function(r) { return r.ok ? r.json() : null; })
     .then(function(d) {
       _argentRelu.enCours = false;
+      _argentRelu.at = t;              // (avis chatgpt-review sur 695d783, point 2) la limite d'une lecture par minute vaut aussi après un échec
       if (!Array.isArray(d)) return;   // lecture en échec : on garde ce qu'on a
-      _argentRelu.at = t;
       var v = d.length && d[0] ? d[0].valeur : null;
       if (v === _lbcReleveCommandes) return;
       _lbcReleveCommandes = v;
       var el = typeof document !== 'undefined' && document.getElementById('argentDehorsBloc');
       if (el) el.outerHTML = argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj());
-    }, function() { _argentRelu.enCours = false; });
+    }, function() { _argentRelu.enCours = false; _argentRelu.at = t; });
 }
 // ARGENT-DEHORS-FIN
 

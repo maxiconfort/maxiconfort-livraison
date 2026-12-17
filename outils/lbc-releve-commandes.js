@@ -95,7 +95,9 @@ function analyserPage(texte, luLe = new Date(), { ongletEnCours = false } = {}) 
     source: 'leboncoin.fr/compte/pro/commandes — onglet En cours',
     attendu,
     onglet: ongletEnCours ? 'En cours (attesté)' : 'non attesté',
+    // (avis chatgpt-review sur 695d783, point 1) un n° de transaction en double peut cacher une commande manquante : incomplet
     complet: ongletEnCours === true && attendu !== null && attendu === commandes.length &&
+      new Set(commandes.map((c) => c.transaction)).size === commandes.length &&
       // (avis chatgpt-review sur 34d62d8) chaque ligne doit avoir sa date de commande, et une date de versement valide si
       // Leboncoin a programmé le paiement : une date vide ou impossible rend le relevé incomplet (« ? » dans l'appli)
       commandes.every((c) => ETATS.includes(c.etat) && c.total !== null && /^\d{4}-\d{2}-\d{2}$/.test(c.date_commande) &&

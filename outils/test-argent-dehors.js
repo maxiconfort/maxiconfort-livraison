@@ -91,19 +91,18 @@ test('sans date ou date illisible : pas de chiffre', !calc(Object.assign({}, R, 
 test('daté dans le futur : refusé au-delà de 10 min d\'avance (tolérance d\'horloge annoncée), accepté en deçà', !calc(Object.assign({}, R, { releve_at: '2026-12-18T19:30:00Z' })).ok && !calc(Object.assign({}, R, { releve_at: '2026-12-17T19:40:01Z' })).ok && calc(Object.assign({}, R, { releve_at: '2026-12-17T19:40:00Z' })).ok && calc(Object.assign({}, R, { releve_at: '2026-12-17T19:35:00Z' })).ok);
 test('relevé de plus de 36 h : affiché mais « ancien »', (() => { const r = calc(Object.assign({}, R, { releve_at: '2026-12-15T19:00:00Z' })); return r.ok && r.perime === true; })());
 test('versement dont la date est passée : marqué « échu »', calc(J, T, '2026-12-29').echus.length === 1);
-test('doublon de n° de transaction : compté une fois, signalé', (() => { const o = JSON.parse(J); o.commandes.push(Object.assign({}, o.commandes[1])); o.attendu = 5; const r = calc(o); return r.total === 1478.5 && r.aVerifier.length === 1 && /double/.test(r.aVerifier[0].raisons[0]); })());
-test('doublon contradictoire (montants différents) : exclu du total, quel que soit l\'ordre (avis sur 42e96b7)', (() => {
+// (avis chatgpt-review sur 695d783, point 1) un doublon peut cacher une commande manquante : relevé incomplet, aucun chiffre
+const DOUBLE = /plusieurs fois/;
+test('doublon identique à la place d\'une commande manquante (nombre annoncé respecté) : INCOMPLET, aucun chiffre', (() => { const o = JSON.parse(J); o.commandes[3] = Object.assign({}, o.commandes[1]); const r = calc(o); return !r.ok && DOUBLE.test(r.raison) && /Chiffre inconnu/.test(page(o)); })());
+test('doublon en plus (nombre annoncé ajusté) : INCOMPLET aussi', (() => { const o = JSON.parse(J); o.commandes.push(Object.assign({}, o.commandes[1])); o.attendu = 5; const r = calc(o); return !r.ok && DOUBLE.test(r.raison); })());
+test('doublon contradictoire (montants ou états différents) : INCOMPLET dans les deux ordres', (() => {
   const a = JSON.parse(J); a.commandes.push(Object.assign({}, a.commandes[1], { total: 999 })); a.attendu = 5;
   const b = JSON.parse(J); b.commandes.splice(1, 0, Object.assign({}, b.commandes[1], { total: 999 })); b.attendu = 5;
-  const ra = calc(a), rb = calc(b);
-  return ra.total === 1279.5 && rb.total === 1279.5 && ra.aVerifier.length === 1 && rb.aVerifier.length === 1 && /contradictoires/.test(ra.aVerifier[0].raisons[0]);
+  const c = JSON.parse(J); c.commandes.unshift(Object.assign({}, c.commandes[1], { etat: 'Colis envoyé', versement: '' })); c.attendu = 5;
+  return [a, b, c].every((o) => { const r = calc(o); return !r.ok && DOUBLE.test(r.raison); });
 })());
-test('doublon contradictoire (états différents) : exclu dans les deux ordres', (() => {
-  const a = JSON.parse(J); a.commandes.push(Object.assign({}, a.commandes[1], { etat: 'Colis envoyé', versement: '' })); a.attendu = 5;
-  const b = JSON.parse(J); b.commandes.unshift(Object.assign({}, b.commandes[1], { etat: 'Colis envoyé', versement: '' })); b.attendu = 5;
-  const ra = calc(a), rb = calc(b);
-  return ra.total === 1279.5 && rb.total === 1279.5 && ra.enRoute.montant === 189 && rb.enRoute.montant === 189;
-})());
+test('n° de transaction en nombre ou en texte : même commande, doublon reconnu', (() => { const o = JSON.parse(J); o.commandes[3] = Object.assign({}, o.commandes[1], { transaction: Number(o.commandes[1].transaction) }); return !calc(o).ok; })());
+test('script : même n° de transaction deux fois dans la page (nombre annoncé respecté) → relevé incomplet', (() => { const p = PAGE.replace('N° de transaction : 444', 'N° de transaction : 222'); const r = AP(p); return r.commandes.length === 4 && r.complet === false; })());
 test('« Paiement en attente » sans date de versement : non compté, signalé', (() => { const r = mod((c) => { c[1].versement = ''; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
 test('date de versement « illisible:… » : non comptée, signalée', (() => { const r = mod((c) => { c[1].versement = 'illisible:31 février'; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
 test('montant absent, nul, négatif ou texte : non compté, signalé', (() => { const r = mod((c) => { c[1].total = null; c[2].total = 'beaucoup'; c[0].total = -5; c[3].total = 0; }); return r.total === 0 && r.aVerifier.length === 4; })());
@@ -149,7 +148,13 @@ test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includ
   test('relecture : relevé identique → bloc non redessiné', appels === 2 && el.outerHTML === 'inchangé');
   echec = true; await relire(140000);
   test('relecture en échec : l\'ancien relevé reste', appels === 3 && vm.runInContext('_lbcReleveCommandes', ctx2) === J);
-  echec = false; rep = []; await relire(210000);
+  await relire(150000); await relire(160000); await relire(199000);
+  test('après un échec : toujours pas plus d\'une lecture par minute, même avec des affichages rapprochés (avis sur 695d783)', appels === 3);
+  ctx2.fetch = ((f) => async (u) => { appels++; return { ok: false, json: async () => null }; })(ctx2.fetch); const avant = appels;
+  await relire(210000); await relire(220000); await relire(230000);
+  test('réponse en erreur (HTTP) : une seule lecture dans la minute aussi', appels === avant + 1);
+  ctx2.fetch = async (url) => { appels++; return { ok: true, json: async () => rep }; };
+  echec = false; rep = []; await relire(280000);
   test('relevé retiré de la base : bloc « ? »', /Chiffre inconnu/.test(el.outerHTML));
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
