@@ -4233,6 +4233,7 @@ async function offlineQueueFlush() {
   }
 }
 
+// v7.5.230 (17/12/2026, argent dehors) : nouveau bloc « Argent dehors » sous la Caisse générale : ce que Leboncoin doit encore verser (15 jours après l'envoi, sans commission, un virement par jour d'envoi), estimation ; TikTok Shop, Cdiscount, Amazon, ManoMano prévus à brancher. Aucun calcul de caisse modifié.
 // v7.5.229 (16/12/2026, ordre automatique de la tournée) : le coût d'un ordre compte maintenant l'attente devant un client « à partir de 13h » (voir optimCoutCreneaux) ; la fonction serveur tournee-ordre-auto (désactivée par défaut) range la tournée du jour à partir du même algorithme.
 // v7.5.226 (16/12/2026, arrêt suivant masqué) : le livreur ne voit que le nom et la ville des arrêts à venir tant que l'arrêt précédent n'a pas de résultat ; bandeau « arrêt en cours » ; l'administrateur peut débloquer (🔓).
 // v7.5.224 (16/12/2026, « Livré » du livreur qui ne remontait pas à l'administrateur) : la file d'attente n'était rejouée qu'au retour
@@ -18602,6 +18603,58 @@ function caisseGeneraleHtmlDe(tot, orph) {
   '</div>';
 }
 // CAISSE-DEPART-FIN
+// ARGENT-DEHORS — v7.5.230 (17/12/2026) : « Leboncoin nous doit ». Règle de Borhen : Leboncoin verse l'argent 15 jours après
+// l'envoi déclaré (sauf opposition du client), un virement par jour d'envoi, aucune commission. Calcul PUR (testé par
+// outils/test-argent-dehors.js), ESTIMATION : la date d'envoi retenue est la date de livraison de la commande ; les vraies dates
+// de versement sont sur le tableau de bord Leboncoin. N'entre jamais dans la caisse du livreur.
+var ARGENT_DELAI_JOURS = 15, ARGENT_TOLERANCE_JOURS = 7;
+function _argentAuj() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function argentAjouteJours(iso, n) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  if (!m) return '';
+  var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + n));
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+// Une commande est « due par Leboncoin » si elle vient de Leboncoin, est partie (en route, arrivée, livrée), est payée et que le
+// livreur n'a rien encaissé (le client a payé sur Leboncoin). Litige ouvert, annulée ou sans date : à part.
+function argentDehorsCalcul(commandes, auj) {
+  var ev = { total: 0, nb: 0, versements: [], echus: [], aVerifier: [] }, par = {};
+  (commandes || []).forEach(function(c) {
+    if (!c || String(c.origine || '').trim() !== 'LeBonCoin') return;
+    if (['en-route', 'arrivé', 'livré'].indexOf(c.statut) < 0) return;
+    if (c.stpaie !== 'Payé' || (parseFloat(c.montantEnc) || 0) > 0) return;
+    var prix = parseFloat(c.prix) || 0;
+    if (!(prix > 0)) return;
+    var envoi = String(c.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(envoi) || (c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos')) { ev.aVerifier.push({ id: c.id, montant: prix }); return; }
+    var verse = argentAjouteJours(envoi, ARGENT_DELAI_JOURS);
+    if (verse < argentAjouteJours(auj, -ARGENT_TOLERANCE_JOURS)) return; // versé depuis longtemps : plus rien à attendre
+    par[verse] = par[verse] || { date: verse, montant: 0, cmds: [], echu: verse < auj };
+    par[verse].montant = caisseR2(par[verse].montant + prix); par[verse].cmds.push(c.id);
+    ev.total = caisseR2(ev.total + prix); ev.nb++;
+  });
+  ev.versements = Object.keys(par).sort().map(function(k) { return par[k]; });
+  ev.echus = ev.versements.filter(function(v) { return v.echu; });
+  return ev;
+}
+function argentDehorsHtml(commandes, auj) {
+  var ev = argentDehorsCalcul(commandes, auj);
+  var fr = function(n) { return caisseR2(n).toLocaleString('fr-FR') + ' €'; };
+  var jj = function(iso) { return iso.slice(8, 10) + '/' + iso.slice(5, 7); };
+  var vide = function(nom) { return '<div style="display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--brd);font-size:12px;color:var(--t3)"><span>' + nom + '</span><span>à brancher</span></div>'; };
+  return '<div style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
+    '<div style="font-size:16px;font-weight:800;margin-bottom:2px">Argent dehors <span style="font-size:11px;font-weight:700;color:var(--t3)">estimation</span></div>' +
+    '<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Ce que les marketplaces doivent encore verser (paiement 15 jours après l\'envoi, sans commission). Dates exactes : tableau de bord de chaque marketplace.</div>' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:14px;font-weight:800"><span>Leboncoin nous doit</span><span>' + fr(ev.total) + '</span></div>' +
+    (ev.versements.length ? ev.versements.map(function(v) {
+      return '<div style="display:flex;justify-content:space-between;padding:5px 0;border-top:1px solid var(--brd);font-size:12px;color:' + (v.echu ? 'var(--orange)' : 'var(--t2)') + '"><span>' + (v.echu ? '⏳ prévu le ' : '📅 le ') + jj(v.date) + ' · ' + v.cmds.length + ' commande' + (v.cmds.length > 1 ? 's' : '') + (v.echu ? ' — à vérifier sur Leboncoin' : '') + '</span><span>' + fr(v.montant) + '</span></div>';
+    }).join('') : '<div style="font-size:12px;color:var(--t3);padding:4px 0">Rien à recevoir pour le moment.</div>') +
+    (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' commande' + (ev.aVerifier.length > 1 ? 's' : '') + ' (' + fr(ev.aVerifier.reduce(function(s, x) { return s + x.montant; }, 0)) + ') non comptée' + (ev.aVerifier.length > 1 ? 's' : '') + ' : litige ouvert ou date d\'envoi absente.</div>' : '') +
+    vide('TikTok Shop') + vide('Cdiscount') + vide('Amazon') + vide('ManoMano') +
+  '</div>';
+}
+// ARGENT-DEHORS-FIN
+
 
 function finRender() {
   // Guard allégé : continuer même si page finance pas visible
@@ -18894,7 +18947,7 @@ function finRender() {
 
     // Bloc Caisse générale (v7.1 - 3 cases distinctes) — v7.5.217 : toujours affiché, solde depuis le départ de la caisse
     // (« 0 € » affiché clairement quand il n'y a rien) ; calcul et présentation dans le bloc CAISSE-DEPART.
-    var blocCaisseGen = caisseGeneraleHtmlDe(caisseTot, especesOrphelines);
+    var blocCaisseGen = caisseGeneraleHtmlDe(caisseTot, especesOrphelines) + argentDehorsHtml(commandes, _argentAuj());
     if (!tourneesLv.length && !livreursList.length) {
       caisseEl.innerHTML = blocCaisseGen || '<div style="padding:16px;text-align:center;color:var(--t3)">Aucune donnée sur cette période</div>';
     } else {
