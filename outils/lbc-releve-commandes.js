@@ -73,7 +73,10 @@ function analyserPage(texte, maintenant = new Date(), { ongletEnCours = false } 
     attendu,
     onglet: ongletEnCours ? 'En cours (attesté)' : 'non attesté',
     complet: ongletEnCours === true && attendu !== null && attendu === commandes.length &&
-      commandes.every((c) => ETATS.includes(c.etat) && c.total !== null && c.versement !== 'illisible'),
+      // (avis chatgpt-review sur 34d62d8) chaque ligne doit avoir sa date de commande, et une date de versement valide si
+      // Leboncoin a programmé le paiement : une date vide ou impossible rend le relevé incomplet (« ? » dans l'appli)
+      commandes.every((c) => ETATS.includes(c.etat) && c.total !== null && /^\d{4}-\d{2}-\d{2}$/.test(c.date_commande) &&
+        (c.etat === 'Paiement en attente' ? /^\d{4}-\d{2}-\d{2}$/.test(c.versement) : c.versement !== 'illisible')),
     commandes,
   };
 }
