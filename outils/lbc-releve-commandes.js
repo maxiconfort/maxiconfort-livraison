@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// Relevé de la page Leboncoin « Commandes », onglet « En cours » (https://www.leboncoin.fr/compte/pro/commandes), pour le bloc
+// « Argent dehors » de l'appli (v7.5.231, décision de Borhen du 17/12/2026).
+// Entrée : le TEXTE de la page (copié depuis le navigateur, lecture seule). Sortie : un JSON SANS nom d'acheteur NI titre d'annonce
+// (la table parametres est lisible par l'appli : on n'y met que n° de transaction, dates, montant et état), à ranger dans
+// parametres.lbc_commandes_en_cours. Ce script n'écrit rien nulle part : il lit un fichier et affiche le résultat.
+//   node outils/lbc-releve-commandes.js page.txt          → JSON du relevé
+//   node outils/lbc-releve-commandes.js page.txt --sql    → la requête SQL à passer (upsert dans parametres)
+// « complet » n'est vrai que si le nombre de commandes lues = le nombre « En cours (N) » affiché par Leboncoin : une page lue
+// à moitié, ou un autre onglet, donne un relevé incomplet que l'appli refuse d'afficher comme un chiffre.
+'use strict';
+const fs = require('fs');
+
+const MOIS = { janvier: 1, 'février': 2, fevrier: 2, mars: 3, avril: 4, mai: 5, juin: 6, juillet: 7, 'août': 8, aout: 8, septembre: 9, octobre: 10, novembre: 11, 'décembre': 12, decembre: 12 };
+const pad = (n) => String(n).padStart(2, '0');
+function dateExiste(a, m, j) { const d = new Date(Date.UTC(a, m - 1, j)); return d.getUTCFullYear() === a && d.getUTCMonth() === m - 1 && d.getUTCDate() === j; }
+/** « 28 décembre 2026 » → « 2026-12-28 » ; sinon ''. */
+function dateLongue(s) {
+  const m = /^(\d{1,2})\s+([a-zéû]+)\s+(\d{4})$/i.exec(String(s || '').trim());
+  if (!m) return '';
+  const mo = MOIS[m[2].toLowerCase()], j = +m[1], a = +m[3];
+  return mo && dateExiste(a, mo, j) ? a + '-' + pad(mo) + '-' + pad(j) : '';
+}
+/** « 17/12/2026 » → « 2026-12-17 » ; sinon ''. */
+function dateCourte(s) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(s || '').trim());
+  return m && dateExiste(+m[3], +m[2], +m[1]) ? m[3] + '-' + m[2] + '-' + m[1] : '';
+}
+/** « Total : 1 189,50 € » → 1189.5 ; sinon null. */
+function montant(s) {
+  const m = /^Total\s*:\s*([\d\s  ]+(?:[.,]\d{1,2})?)\s*€$/.exec(String(s || '').trim());
+  if (!m) return null;
+  const v = parseFloat(m[1].replace(/[\s  ]/g, '').replace(',', '.'));
+  return isFinite(v) ? v : null;
+}
+
+/** Texte de la page → relevé { releve_at, source, attendu, complet, commandes:[{transaction, date_commande, total, etat, versement}] }. */
+function analyserPage(texte, maintenant = new Date()) {
+  const L = String(texte || '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
+  const e = /^En cours \((\d+)\)$/.exec(L.find((l) => /^En cours \(\d+\)$/.test(l)) || '');
+  const attendu = e ? +e[1] : null;
+  const commandes = [];
+  L.forEach((l, i) => {
+    const t = /^N° de transaction\s*:\s*(\d+)$/.exec(l);
+    if (!t) return;
+    const c = { transaction: t[1], date_commande: '', total: null, etat: '', versement: '' };
+    // en arrière : la date courte de la commande, jusqu'à « par … » (ni le nom de l'acheteur ni le titre ne sont gardés)
+    for (let k = i - 1; k >= 0 && k >= i - 12; k--) {
+      if (!c.date_commande && dateCourte(L[k])) c.date_commande = dateCourte(L[k]);
+      if (/^par\s/.test(L[k])) break;
+    }
+    // en avant : Total, puis l'état (première ligne non vide après le total), puis un éventuel « Versement : … »
+    let k = i + 1;
+    for (; k < L.length && k <= i + 4; k++) if (/^Total\s*:/.test(L[k])) { c.total = montant(L[k]); break; }
+    for (k++; k < L.length && k <= i + 8; k++) if (L[k]) { c.etat = L[k].slice(0, 60); break; }
+    for (let v = k + 1; v < L.length && v <= k + 3; v++) {
+      const m = /^Versement\s*:\s*(.+)$/.exec(L[v]);
+      if (m) { c.versement = dateLongue(m[1]); if (!c.versement) c.versement = 'illisible:' + m[1].slice(0, 30); break; }
+      if (/^N° de transaction/.test(L[v]) || /^par\s/.test(L[v])) break;
+    }
+    commandes.push(c);
+  });
+  return {
+    releve_at: maintenant.toISOString(),
+    source: 'leboncoin.fr/compte/pro/commandes — onglet En cours',
+    attendu,
+    complet: attendu !== null && attendu === commandes.length,
+    commandes,
+  };
+}
+/** Requête SQL (upsert) : le JSON passe en littéral dollar-quoted, jamais concaténé tel quel dans des guillemets simples. */
+function requeteSql(releve) {
+  const j = JSON.stringify(releve);
+  let tag = 'releve';
+  while (j.includes('$' + tag + '$')) tag += 'x';
+  return "insert into public.parametres (cle, valeur, updated_at) values ('lbc_commandes_en_cours', $" + tag + '$' + j + '$' + tag +
+    "$, now()) on conflict (cle) do update set valeur = excluded.valeur, updated_at = excluded.updated_at;";
+}
+module.exports = { analyserPage, requeteSql, dateLongue, dateCourte, montant };
+
+if (require.main === module) {
+  const f = process.argv[2];
+  if (!f) { console.error('usage : node outils/lbc-releve-commandes.js page.txt [--sql]'); process.exit(2); }
+  const r = analyserPage(fs.readFileSync(f, 'utf8'));
+  if (!r.complet) console.error('ATTENTION : relevé INCOMPLET (' + r.commandes.length + ' lues, ' + (r.attendu === null ? 'nombre « En cours » introuvable' : r.attendu + ' annoncées') + ') : l\'appli affichera « ? ».');
+  console.log(process.argv.includes('--sql') ? requeteSql(r) : JSON.stringify(r, null, 2));
+}

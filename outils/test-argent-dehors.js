@@ -1,107 +1,85 @@
-// Argent dehors (17/12/2026, v7.5.230) : « Leboncoin nous doit » = envoi + 15 jours, sans commission, un versement par jour d'envoi.
+// Argent dehors (v7.5.231, 17/12/2026) : « Leboncoin nous doit » d'après le relevé de la page Leboncoin « Commandes » (onglet En cours).
+// Deux parties : (A) le relevé du texte de la page (outils/lbc-releve-commandes.js), (B) le calcul et l'affichage dans l'appli.
 const fs = require('fs'), path = require('path'), vm = require('vm');
+const { analyserPage, requeteSql, dateLongue, dateCourte, montant } = require('./lbc-releve-commandes.js');
 const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
 let ok = 0, ko = 0;
 const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' — ' + JSON.stringify(d) : '')); } };
+
+// Page factice (noms inventés), au format du texte réel de la page du 17/12/2026
+const bloc = (titre, acheteur, jour, longue, tr, total, etat, versement) => [titre, 'par ' + acheteur, 'Couleur : Blanc', '', 'Commande passée le', longue, jour, '', 'N° de transaction : ' + tr, '', 'Total : ' + total, '', etat].concat(versement ? ['Versement : ' + versement] : []).join('\n');
+const PAGE = ['Mes commandes', 'En cours (4)', 'Terminées (290)', 'Retour demandé (1)', 'Colis à envoyer (0)',
+  bloc('Pack literie 90x200 Ville-A', 'Acheteur Un', '17/12/2026', '17 décembre 2026', '111', '189 €', 'Colis envoyé'),
+  bloc('Ensemble 140x190 Ville-B', 'Acheteur Deux', '12/12/2026', '12 décembre 2026', '222', '199 €', 'Paiement en attente', '28 décembre 2026'),
+  bloc('Ensemble 160x200 Ville-C', 'Acheteur Trois', '07/12/2026', '7 décembre 2026', '333', '1 279,50 €', 'Paiement en attente', '28 décembre 2026'),
+  bloc('Lit coffre 140x190 Ville-D', 'Acheteur Quatre', '04/12/2026', '4 décembre 2026', '444', '349 €', 'Colis non reçu'),
+].join('\n');
+const MAINTENANT = new Date('2026-12-17T19:30:00Z');
+
+console.log('A. RELEVÉ DU TEXTE DE LA PAGE');
+const R = analyserPage(PAGE, MAINTENANT);
+test('4 commandes lues, 4 annoncées : complet', R.commandes.length === 4 && R.attendu === 4 && R.complet === true, R);
+test('ni nom d\'acheteur ni titre d\'annonce dans le relevé', !/Acheteur|Ville-|Ensemble|Couleur/.test(JSON.stringify(R)));
+test('n° de transaction, date, total, état lus', (() => { const c = R.commandes[1]; return c.transaction === '222' && c.date_commande === '2026-12-12' && c.total === 199 && c.etat === 'Paiement en attente' && c.versement === '2026-12-28'; })(), R.commandes[1]);
+test('montant avec espace des milliers et virgule : 1 279,50 € = 1279.5', R.commandes[2].total === 1279.5);
+test('« Colis envoyé » sans versement : versement vide (la ligne suivante n\'est pas prise)', R.commandes[0].versement === '' && R.commandes[0].etat === 'Colis envoyé');
+test('relevé daté de maintenant', R.releve_at === '2026-12-17T19:30:00.000Z');
+test('page lue à moitié (3 sur 4) : INCOMPLET', analyserPage(PAGE.split('Lit coffre')[0], MAINTENANT).complet === false);
+test('autre onglet (« En cours » introuvable) : INCOMPLET', analyserPage(PAGE.replace('En cours (4)', ''), MAINTENANT).complet === false);
+test('page vide : incomplet, aucune commande, pas de plantage', (() => { const r = analyserPage('', MAINTENANT); return r.complet === false && r.commandes.length === 0; })());
+test('date de versement impossible : marquée illisible (jamais une autre date)', analyserPage(PAGE.replace('28 décembre 2026', '31 février 2027'), MAINTENANT).commandes[1].versement.startsWith('illisible:'));
+test('dates : 1er janvier, mois accentués, refus du 31/02', dateLongue('1 janvier 2027') === '2027-01-01' && dateLongue('15 août 2027') === '2027-08-15' && dateCourte('31/02/2026') === '' && dateCourte('05/12/2026') === '2026-12-05');
+test('montant illisible : null', montant('Total : abc €') === null && montant('Total : 199 €') === 199);
+test('SQL : upsert dans parametres, JSON en littéral dollar, apostrophe sans danger', (() => { const r = analyserPage(PAGE.replace('Colis envoyé', "Colis l'envoyé"), MAINTENANT); const s = requeteSql(r); return /^insert into public\.parametres/.test(s) && s.includes("Colis l'envoyé") && s.includes('$releve$') && /on conflict \(cle\) do update/.test(s); })());
+test('SQL : un texte contenant « $releve$ » change le délimiteur', requeteSql({ commandes: [{ etat: '$releve$' }] }).includes('$relevex$'));
+
+console.log('\nB. CALCUL DANS L\'APPLI');
 const i = html.indexOf('// ARGENT-DEHORS —'), j = html.indexOf('// ARGENT-DEHORS-FIN');
 if (i < 0 || j < 0) throw new Error('bloc ARGENT-DEHORS introuvable');
 const ctx = vm.createContext({});
 vm.runInContext("function caisseR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }\n" + html.slice(i, j), ctx);
-const calc = (cmds, auj) => { ctx.__c = cmds; ctx.__a = auj; return vm.runInContext('argentDehorsCalcul(__c, __a)', ctx); };
-const page = (cmds, auj) => { ctx.__c = cmds; ctx.__a = auj; return vm.runInContext('argentDehorsHtml(__c, __a)', ctx); };
-const lbc = (id, date, prix, o) => Object.assign({ id, origine: 'LeBonCoin', statut: 'en-route', stpaie: 'Payé', montantEnc: 0, prix, date, litigeStatut: '' }, o || {});
+const T = Date.parse('2026-12-17T19:30:00Z'), A = '2026-12-17';
+const calc = (v, t, a) => { ctx.__v = v; ctx.__t = t === undefined ? T : t; ctx.__a = a || A; return vm.runInContext('argentLbcAnalyser(__v, __t, __a)', ctx); };
+const page = (v, t, a) => { ctx.__v = v; ctx.__t = t === undefined ? T : t; ctx.__a = a || A; return vm.runInContext('argentDehorsHtml(__v, __t, __a)', ctx); };
+const J = JSON.stringify(R);
+const C = calc(J);
+const mod = (f) => { const r = JSON.parse(J); f(r.commandes); return calc(r); };
+test('dû = « Paiement en attente » seulement : 199 + 1279,50 = 1478,50', C.ok && C.total === 1478.5 && C.nb === 2, C);
+test('un versement groupé par date (28/12 : 2 commandes)', C.versements.length === 1 && C.versements[0].date === '2026-12-28' && C.versements[0].nb === 2);
+test('colis envoyé à part (189), colis non reçu à part (349)', C.enRoute.montant === 189 && C.enRoute.nb === 1 && C.aRisque.montant === 349 && C.aRisque.nb === 1);
+test('« Retour demandé » avec le non reçu ; « Paiement déclenché » à part ; aucun des deux dans le dû', (() => { const r = mod((c) => { c[0].etat = 'Retour demandé'; c[3].etat = 'Paiement déclenché'; }); return r.total === 1478.5 && r.aRisque.montant === 189 && r.declenche.montant === 349 && r.aVerifier.length === 0; })());
+test('le relevé brut (objet) est accepté aussi', calc(R).total === 1478.5);
+test('non chargé (undefined) : pas de chiffre', (() => { const r = calc(undefined); return !r.ok && /non chargé/.test(r.raison); })());
+test('absent (null / vide) : pas de chiffre', !calc(null).ok && !calc('').ok && !calc('   ').ok);
+test('JSON illisible, tableau, sans liste : pas de chiffre', !calc('{oups').ok && !calc('[]').ok && !calc('{"releve_at":"2026-12-17T10:00:00Z","complet":true}').ok);
+test('relevé incomplet : pas de chiffre', (() => { const r = calc(Object.assign({}, R, { complet: false })); return !r.ok && /incomplet/.test(r.raison); })());
+test('sans date ou date illisible : pas de chiffre', !calc(Object.assign({}, R, { releve_at: undefined })).ok && !calc(Object.assign({}, R, { releve_at: 'hier' })).ok);
+test('daté dans le futur (> 10 min) : pas de chiffre', !calc(Object.assign({}, R, { releve_at: '2026-12-18T19:30:00Z' })).ok);
+test('relevé de plus de 36 h : affiché mais « ancien »', (() => { const r = calc(Object.assign({}, R, { releve_at: '2026-12-15T19:00:00Z' })); return r.ok && r.perime === true; })());
+test('versement dont la date est passée : marqué « échu »', calc(J, T, '2026-12-29').echus.length === 1);
+test('doublon de n° de transaction : compté une fois, signalé', (() => { const r = mod((c) => c.push(Object.assign({}, c[1]))); return r.total === 1478.5 && r.aVerifier.length === 1 && /double/.test(r.aVerifier[0].raisons[0]); })());
+test('« Paiement en attente » sans date de versement : non compté, signalé', (() => { const r = mod((c) => { c[1].versement = ''; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
+test('date de versement « illisible:… » : non comptée, signalée', (() => { const r = mod((c) => { c[1].versement = 'illisible:31 février'; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
+test('montant absent, nul, négatif ou texte : non compté, signalé', (() => { const r = mod((c) => { c[1].total = null; c[2].total = 'beaucoup'; c[0].total = -5; c[3].total = 0; }); return r.total === 0 && r.aVerifier.length === 4; })());
+test('montant en texte décimal « 199,00 » : accepté', mod((c) => { c[1].total = '199,00'; }).total === 1478.5);
+test('n° de transaction absent : signalé', mod((c) => { delete c[1].transaction; }).aVerifier.length === 1);
+test('état inconnu : signalé, jamais compté comme dû', (() => { const r = mod((c) => { c[0].etat = 'Remboursée'; }); return r.total === 1478.5 && r.enRoute.nb === 0 && /état inconnu/.test(r.aVerifier[0].raisons[0]); })());
+test('ligne nulle ou non-objet : signalée, pas de plantage', mod((c) => { c.push(null, 'x'); }).aVerifier.length === 2);
+test('liste vide : 0 €, « aucun versement programmé »', (() => { const r = calc(Object.assign({}, R, { commandes: [] })); return r.ok && r.total === 0 && /Aucun versement programmé/.test(page(Object.assign({}, R, { commandes: [] }))); })());
 
-console.log('1. QUI EST DÛ PAR LEBONCOIN');
-const A = '2026-12-17';
-test('payée via Leboncoin, 0 € encaissé, en route : comptée', calc([lbc('#1', '2026-12-17', 289)], A).total === 289);
-test('encaissée par le livreur : jamais due par Leboncoin', calc([lbc('#1', '2026-12-17', 289, { montantEnc: 289 })], A).total === 0);
-test('autre origine : ignorée', calc([lbc('#1', '2026-12-17', 289, { origine: 'Site Maxiconfort' })], A).total === 0);
-test('annulée ou en attente : ignorée', calc([lbc('#1', '2026-12-17', 100, { statut: 'annulé' }), lbc('#2', '2026-12-17', 100, { statut: 'en-attente' })], A).total === 0);
-test('non payée : ignorée', calc([lbc('#1', '2026-12-17', 100, { stpaie: 'Non payé' })], A).total === 0);
-test('livrée et arrivée comptent aussi', calc([lbc('#1', '2026-12-16', 100, { statut: 'livré' }), lbc('#2', '2026-12-16', 50, { statut: 'arrivé' })], A).total === 150);
-test('prix nul ou absent : ignoré', calc([lbc('#1', '2026-12-17', 0), lbc('#2', '2026-12-17', undefined)], A).total === 0);
+console.log('\nC. AFFICHAGE');
+const h = page(J);
+test('total, date de versement, colis envoyés, non reçu, date du relevé', /1[\s ]?478,5 €/.test(h) && h.includes('le 28/12') && h.includes('Colis envoyés') && h.includes('Colis non reçu ou retour demandé') && /Relevé de la page Commandes de Leboncoin du 17\/12/.test(h), h);
+test('sans relevé : « ? » et la raison, aucun montant', (() => { const x = page(null); return x.includes('>?<') && x.includes('Chiffre inconnu') && !/\d €/.test(x); })());
+test('« (au moins) » quand une ligne est à vérifier', page(JSON.stringify(Object.assign({}, R, { commandes: R.commandes.concat([{ transaction: '999', total: null, etat: 'Paiement en attente', versement: '2026-12-28' }]) }))).includes('(au moins)'));
+test('état venant de la page échappé dans l\'affichage (pas de HTML injecté)', !page(JSON.stringify(Object.assign({}, R, { commandes: [{ transaction: '1', total: 5, etat: '<img src=x onerror=alert(1)>' }] }))).includes('<img'));
+test('autres marketplaces : « à brancher »', ['TikTok Shop', 'Cdiscount', 'Amazon', 'ManoMano'].every((m) => h.includes(m)) && h.includes('à brancher'));
+test('plus aucune estimation tirée du champ « encaissé »', !/argentDehorsCalcul|montantEncBrut/.test(html.slice(i, j)));
 
-console.log('\n2. DATE DE VERSEMENT = ENVOI + 15 JOURS, UN VIREMENT PAR JOUR');
-const r2 = calc([lbc('#2346', '2026-12-08', 199, { statut: 'livré' }), lbc('#2365', '2026-12-17', 289)], A);
-test('08/12 → 23/12 ; 17/12 → 01/01/2027 (changement d\'année)', r2.versements.map((v) => v.date).join() === '2026-12-23,2027-01-01', r2.versements.map((v) => v.date));
-test('deux commandes le même jour : un seul versement groupé', (() => { const r = calc([lbc('#1', '2026-12-16', 100), lbc('#2', '2026-12-16', 149)], A); return r.versements.length === 1 && r.versements[0].montant === 249 && r.versements[0].cmds.length === 2; })());
-test('versements triés par date', (() => { const r = calc([lbc('#1', '2026-12-17', 1), lbc('#2', '2026-12-10', 2), lbc('#3', '2026-12-14', 3)], A); return r.versements.map((v) => v.date).join() === '2026-12-25,2026-12-29,2027-01-01'; })());
-test('fin de mois : 20/12 → 04/01', calc([lbc('#1', '2026-12-20', 10)], '2026-12-20').versements[0].date === '2027-01-04');
-
-console.log('\n3. DÉPASSÉ, ANCIEN, LITIGE');
-test('versement prévu depuis 1 à 7 jours : gardé, marqué « échu »', (() => { const r = calc([lbc('#1', '2026-12-01', 100, { statut: 'livré' })], A); return r.versements.length === 1 && r.versements[0].echu === true && r.echus.length === 1; })());
-test('versement prévu il y a plus de 7 jours : plus rien à attendre', calc([lbc('#1', '2026-11-20', 100, { statut: 'livré' })], A).total === 0);
-test('litige ouvert : sorti du dû, signalé à vérifier', (() => { const r = calc([lbc('#1', '2026-12-17', 100, { litigeStatut: 'ouvert' })], A); return r.total === 0 && r.aVerifier.length === 1; })());
-test('litige clos : compté', calc([lbc('#1', '2026-12-17', 100, { litigeStatut: 'clos' })], A).total === 100);
-test('date d\'envoi absente ou invalide : à vérifier, pas comptée', (() => { const r = calc([lbc('#1', '', 100), lbc('#2', 'n/a', 50)], A); return r.total === 0 && r.aVerifier.length === 2; })());
-test('aucune commande / valeurs nulles : pas de plantage', calc([], A).total === 0 && calc(null, A).total === 0 && calc([null, undefined], A).total === 0);
-
-console.log('\n3 bis. VALEURS INCERTAINES (avis chatgpt-review sur 7d155b2)');
-test('date inexistante (2026-02-31) : à vérifier, pas transformée en autre date', (() => { const r = calc([lbc('#1', '2026-02-31', 100)], A); return r.total === 0 && r.aVerifier.length === 1; })());
-test('autres dates impossibles (2026-13-01, 2026-04-31, 2026-00-10) : à vérifier', (() => { const r = calc([lbc('#1', '2026-13-01', 1), lbc('#2', '2026-04-31', 1), lbc('#3', '2026-00-10', 1)], A); return r.total === 0 && r.aVerifier.length === 3; })());
-test('29/02 d\'une année bissextile existe ; pas celui d\'une année normale', calc([lbc('#1', '2028-02-29', 5)], '2028-02-29').total === 5 && calc([lbc('#1', '2027-02-29', 5)], '2027-02-29').aVerifier.length === 1);
-test('montantEnc absent, null, vide ou illisible : à vérifier (jamais un 0 supposé)', (() => { const r = calc([lbc('#1', '2026-12-17', 10, { montantEnc: undefined }), lbc('#2', '2026-12-17', 10, { montantEnc: null }), lbc('#3', '2026-12-17', 10, { montantEnc: '' }), lbc('#4', '2026-12-17', 10, { montantEnc: 'abc' })], A); return r.total === 0 && r.aVerifier.length === 4; })());
-test('montantEnc négatif : à vérifier', (() => { const r = calc([lbc('#1', '2026-12-17', 10, { montantEnc: -5 })], A); return r.total === 0 && r.aVerifier.length === 1; })());
-test('vrai zéro (0 ou \'0\') : compté ; montant encaissé > 0 : jamais compté', calc([lbc('#1', '2026-12-17', 10, { montantEnc: 0 }), lbc('#2', '2026-12-17', 20, { montantEnc: '0' })], A).total === 30 && calc([lbc('#1', '2026-12-17', 10, { montantEnc: '10' })], A).total === 0);
-test('le message « à vérifier » apparaît à l\'écran pour une valeur incertaine', /à vérifier|non comptée/.test(page([lbc('#1', '2026-02-31', 100)], A)) && /non comptée/.test(page([lbc('#1', '2026-02-31', 100)], A)));
-console.log('\n3 ter. LA BONNE RAISON EST AFFICHÉE (avis chatgpt-review sur 1f896fd)');
-const txt = (cmds) => page(cmds, A).replace(/<[^>]+>/g, ' ');
-test('montant encaissé incertain + date valide + pas de litige : raison = montant, JAMAIS litige ni date', (() => { const s = txt([lbc('#1', '2026-12-17', 100, { montantEnc: null })]); return /montant encaissé absent ou invalide/.test(s) && !/litige/.test(s) && !/date d.envoi/.test(s); })());
-test('date impossible seule : raison = date, ni montant ni litige', (() => { const s = txt([lbc('#1', '2026-02-31', 100)]); return /date d.envoi absente ou impossible/.test(s) && !/litige/.test(s) && !/montant encaissé/.test(s); })());
-test('litige ouvert seul : raison = litige', (() => { const s = txt([lbc('#1', '2026-12-17', 100, { litigeStatut: 'ouvert' })]); return /litige ouvert/.test(s) && !/montant encaissé/.test(s) && !/date d.envoi/.test(s); })());
-test('plusieurs raisons dans une même commande : toutes listées ; raisons distinctes sans doublon', (() => { const s = txt([lbc('#1', '2026-02-31', 100, { montantEnc: -1, litigeStatut: 'ouvert' }), lbc('#2', '2026-02-30', 50)]); return /montant encaissé absent ou invalide/.test(s) && /date d.envoi absente ou impossible/.test(s) && /litige ouvert/.test(s) && (s.match(/date d.envoi absente ou impossible/g) || []).length === 1; })());
-test('la raison est conservée dans le résultat du calcul', (() => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: 'abc' })], A); return r.aVerifier[0].raisons.join() === 'montant encaissé absent ou invalide'; })());
-console.log('\n3 quater. LECTURE STRICTE DES MONTANTS (avis chatgpt-review sur 98fe669)');
-const aver = (enc) => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: enc })], A); return r.total === 0 && r.aVerifier.length === 1; };
-test('montantEnc false, true, [], {}, [0], « 0x0 », « 1e2 », « 0abc », Infinity, NaN : tous à vérifier', [false, true, [], {}, [0], '0x0', '1e2', '0abc', Infinity, NaN].every(aver));
-test('« 0 », « 0,00 », « 0.0 », « 00 », ` 0 ` (espaces) et le nombre 0 : vrais zéros, comptés', ['0', '0,00', '0.0', '00', ' 0 ', 0].every((v) => calc([lbc('#1', '2026-12-17', 100, { montantEnc: v })], A).total === 100));
-test('montant encaissé > 0 (nombre ou chaîne « 12,5 ») : jamais compté, jamais « à vérifier »', [12.5, '12,5', '12.5'].every((v) => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: v })], A); return r.total === 0 && r.aVerifier.length === 0; }));
-test('prix « 199 », « 199,5 » ou nombre : lus', calc([lbc('#1', '2026-12-17', '199')], A).total === 199 && calc([lbc('#1', '2026-12-17', '199,5')], A).total === 199.5 && calc([lbc('#1', '2026-12-17', 199)], A).total === 199);
-test('prix illisible (« abc », « 12abc », true, []) : à vérifier, raison « prix illisible », rien compté', ['abc', '12abc', true, [], {}].every((v) => { const r = calc([lbc('#1', '2026-12-17', v)], A); return r.total === 0 && r.aVerifier.length === 1 && r.aVerifier[0].raisons[0] === 'prix illisible'; }));
-test('le message à l\'écran nomme « prix illisible »', /prix illisible/.test(txt([lbc('#1', '2026-12-17', 'abc')])));
-console.log('\n3 quinquies. PRIX ABSENT : JAMAIS IGNORÉ SANS SIGNALEMENT (avis chatgpt-review sur 3d71fb5)');
-const raisonDe = (cmds) => { const r = calc(cmds, A); return { total: r.total, n: r.aVerifier.length, raisons: r.aVerifier.length ? r.aVerifier[0].raisons.join('|') : '' }; };
-test('prix absent, null, vide ou 0 : à vérifier « prix absent ou nul », rien compté', [undefined, null, '', '  ', 0, '0'].every((v) => { const r = raisonDe([lbc('#1', '2026-12-17', v)]); return r.total === 0 && r.n === 1 && r.raisons === 'prix absent ou nul'; }));
-test('LE CAS DE L\'AVIS : prix absent + litige ouvert + date manquante : signalé avec les trois raisons', (() => { const r = raisonDe([lbc('#1', '', undefined, { litigeStatut: 'ouvert' })]); return r.n === 1 && r.total === 0 && /prix absent ou nul/.test(r.raisons) && /litige ouvert/.test(r.raisons) && /date d.envoi/.test(r.raisons); })());
-test('prix négatif : à vérifier', raisonDe([lbc('#1', '2026-12-17', -5)]).n === 1);
-test('prix absent mais montant encaissé par le livreur > 0 : hors sujet, pas de bruit', raisonDe([lbc('#1', '2026-12-17', undefined, { montantEnc: 50 })]).n === 0);
-test('commande ANCIENNE (versement échu depuis plus de 7 jours) EN RÈGLE : plus rien à attendre, ignorée', raisonDe([lbc('#1', '2026-11-01', 100, { statut: 'livré' })]).n === 0 && calc([lbc('#1', '2026-11-01', 100, { statut: 'livré' })], A).total === 0);
-test('prix absent : le message à l\'écran le dit', /prix absent ou nul/.test(txt([lbc('#1', '2026-12-17', undefined)])));
-console.log('\n3 sexies. L\'ANCIENNETÉ NE FAIT PAS TAIRE UNE RAISON (avis chatgpt-review sur 3f28dc0)');
-test('LE CAS DE L\'AVIS : litige ouvert sur une commande dont le versement date de plus de 7 jours : toujours signalé, jamais compté', (() => { const r = calc([lbc('#1', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'ouvert' })], A); return r.total === 0 && r.aVerifier.length === 1 && r.aVerifier[0].raisons.join() === 'litige ouvert' && r.versements.length === 0; })());
-test('litige ouvert très ancien (plus de 90 jours) : signalé tant qu\'il est ouvert', calc([lbc('#1', '2026-06-01', 100, { statut: 'livré', litigeStatut: 'ouvert' })], A).aVerifier.length === 1);
-test('litige clos sur une commande ancienne : ignorée', raisonDe([lbc('#1', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'clos' })]).n === 0);
-test('autre raison (prix absent, montant invalide) sur une commande ancienne de moins de 90 jours : signalée', raisonDe([lbc('#1', '2026-11-01', 0, { statut: 'livré' })]).n === 1 && raisonDe([lbc('#1', '2026-11-01', 100, { statut: 'livré', montantEnc: 'abc' })]).n === 1);
-test('autre raison sur une commande de plus de 90 jours : le bruit s\'arrête', raisonDe([lbc('#1', '2026-06-01', 0, { statut: 'livré' }), lbc('#2', '2026-06-01', 100, { statut: 'livré', montantEnc: 'abc' })]).n === 0);
-test('commande ancienne signalée : jamais dans les versements ni dans le total', (() => { const r = calc([lbc('#1', '2026-11-01', 100, { statut: 'livré', litigeStatut: 'ouvert' }), lbc('#2', '2026-12-17', 50)], A); return r.total === 50 && r.versements.length === 1; })());
-console.log('\n3 septies. LE VRAI PARCOURS DE CHARGEMENT (revue native Codex sur 7f99b5c)');
-test('les 4 chargements depuis la base gardent la valeur brute à côté du montant normalisé', (html.match(/montantEnc:(?:parseFloat\(r2?\.montant_enc\)\|\|0|r\.montant_enc),/g) || []).length === 4 && (html.match(/montantEncBrut:r2?\.montant_enc/g) || []).length === 4, [(html.match(/montantEnc:(?:parseFloat\(r2?\.montant_enc\)\|\|0|r\.montant_enc),/g) || []).length, (html.match(/montantEncBrut:r2?\.montant_enc/g) || []).length]);
-const depuisBase = (montant_enc) => { const expr = html.match(/montantEnc:parseFloat\(r\.montant_enc\)\|\|0, montantEncBrut:r\.montant_enc,/)[0].replace(/,$/, ''); return vm.runInNewContext('({' + expr + '})', { r: { montant_enc } }); };
-test('LE CAS DE LA REVUE : montant_enc NULL en base, commande de 199 € du 17/12 : à vérifier, jamais comptée', (() => { const c = Object.assign(lbc('#1', '2026-12-17', 199), depuisBase(null)); const r = calc([c], A); return c.montantEnc === 0 && c.montantEncBrut === null && r.total === 0 && r.aVerifier.length === 1 && r.aVerifier[0].raisons.join() === 'montant encaissé absent ou invalide'; })());
-test('montant_enc = 0 en base : vrai zéro, compté ; > 0 : encaissé par le livreur, jamais compté', (() => { const z = Object.assign(lbc('#1', '2026-12-17', 100), depuisBase(0)); const p = Object.assign(lbc('#2', '2026-12-17', 100), depuisBase(100)); return calc([z], A).total === 100 && calc([p], A).total === 0 && calc([p], A).aVerifier.length === 0; })());
-test('commande sans valeur brute (objet local, ancien format) : on retombe sur montantEnc', calc([lbc('#1', '2026-12-17', 100, { montantEnc: 0 })], A).total === 100 && calc([lbc('#1', '2026-12-17', 100, { montantEnc: 40 })], A).total === 0);
-test('la caisse garde son montant normalisé (montantEnc reste un nombre, 0 si vide)', depuisBase(null).montantEnc === 0 && depuisBase('12.5').montantEnc === 12.5);
-console.log('\n3 octies. PRIX ET DATE DEPUIS LE VRAI CHARGEMENT + TEXTES (avis chatgpt-review sur 4fde054)');
-const lignesCharge = [...html.matchAll(/prix:parseFloat\((r2?)\.prix\)\|\|0,/g)];
-const bases = (html.match(/id:r2?\.id,\s*[^\n]*?prix:parseFloat\(r2?\.prix\)\|\|0/g) || []).length;
-const chargeCommande = (r) => { const champs = { id: /\bid:r\.id,/, prix: /prix:parseFloat\(r\.prix\)\|\|0,/, stpaie: /stpaie:r\.stpaie\|\|'Non payé',/, statut: /statut:r\.statut\|\|'en-attente',/, date: /date:r\.date_livraison\|\|'',/, litige: /litigeStatut:r\.litige_statut\|\|'',/, origine: /origine:r\.origine\|\|'',/ }; const parts = Object.keys(champs).map((k) => { const m = html.match(champs[k]); if (!m) throw new Error('champ de chargement introuvable : ' + k); return m[0].replace(/,$/, ''); }); return vm.runInNewContext('({' + parts.join(',') + ',montantEncBrut:r.montant_enc})', { r }); };
-const ligneBase = (o) => chargeCommande(Object.assign({ id: 'X1', prix: '199', stpaie: 'Payé', statut: 'en-route', date_livraison: '2026-12-17', litige_statut: null, origine: 'LeBonCoin', montant_enc: 0 }, o));
-test('VRAI CHARGEMENT : prix et date lus depuis la base donnent un versement de 199 € le 01/01', (() => { const r = calc([ligneBase({})], A); return r.total === 199 && r.versements.length === 1 && r.versements[0].date === '2027-01-01'; })());
-test('VRAI CHARGEMENT : prix absent (null) → à vérifier, jamais compté', (() => { const r = calc([ligneBase({ prix: null })], A); return r.total === 0 && r.aVerifier.length === 1; })());
-test('VRAI CHARGEMENT : date absente → à vérifier ; origine et litige lus depuis la base', (() => { const a = calc([ligneBase({ date_livraison: null })], A); const b = calc([ligneBase({ origine: 'TikTok' })], A); const c = calc([ligneBase({ litige_statut: 'ouvert' })], A); return a.total === 0 && a.aVerifier.length === 1 && b.total === 0 && b.nb === 0 && c.total === 0; })());
-test('les 3 chargements de commandes (r, r2, r) lisent prix et date de la même façon', lignesCharge.length >= 3 && (html.match(/date:r2?\.date_livraison\|\|''/g) || []).length >= 3);
-const hv = page([lbc('#9', '2026-12-17', 100, { prix: 0 })], A);
-test('bandeau : le délai de 15 jours et l\'absence de commission sont attribués à Leboncoin seulement', /Leboncoin : paiement 15 jours après l.envoi déclaré, sans commission/.test(hv) && /autres marketplaces auront leur propre règle/.test(hv) && !/marketplaces doivent encore verser \(paiement 15 jours/.test(hv));
-test('« Rien à recevoir » ne s\'affiche pas quand des commandes restent à vérifier : total incertain', !/Rien à recevoir/.test(hv) && /Total incertain/.test(hv) && /\(au moins\)/.test(hv));
-test('« Rien à recevoir » reste affiché quand il n\'y a vraiment rien', /Rien à recevoir/.test(page([], A)) && !/Total incertain/.test(page([], A)) && !/\(au moins\)/.test(page([], A)));
-console.log('\n4. AFFICHAGE');
-const h = page([lbc('#2346', '2026-12-08', 199, { statut: 'livré' }), lbc('#2365', '2026-12-17', 289)], A);
-test('titre, total et mention estimation', /Leboncoin nous doit/.test(h) && /estimation/.test(h) && /488/.test(h), h.slice(0, 200));
-test('détail par date de versement (23/12 et 01/01)', /le 23\/12/.test(h) && /le 01\/01/.test(h));
-test('autres marketplaces prévues « à brancher »', ['TikTok Shop', 'Cdiscount', 'Amazon', 'ManoMano'].every((m) => h.indexOf(m) >= 0) && (h.match(/à brancher/g) || []).length === 4);
-test('rien à recevoir : message clair', /Rien à recevoir/.test(page([], A)));
-test('le bloc est branché sous la Caisse générale', /caisseGeneraleHtmlDe\(caisseTot, especesOrphelines\) \+ argentDehorsHtml\(commandes, _argentAuj\(\)\)/.test(html));
-test('le bloc ne change aucun calcul de caisse (aucune fonction caisse* modifiée)', !/function caisse\w+\([^)]*\)[^{]*\{[^}]*argentDehors/.test(html));
+console.log('\nD. BRANCHEMENT DANS L\'APPLI');
+test('le bloc reçoit le relevé chargé, pas les commandes', html.includes('argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj())') && !html.includes('argentDehorsHtml(commandes'));
+test('sbLoadParametres range parametres.lbc_commandes_en_cours', /if \(r\.cle === 'lbc_commandes_en_cours'\) _lbcReleveCommandes = r\.valeur;/.test(html));
+test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includes("parametres?select=cle,valeur&cle=not.like.pin_*&cle=not.like.tiktok_*"));
 
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
 process.exit(ko ? 1 : 0);
