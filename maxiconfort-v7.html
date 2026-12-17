@@ -18620,7 +18620,7 @@ var ARGENT_ETATS_A_ENVOYER = ['Colis à envoyer', 'Disponibilité à confirmer']
 var ARGENT_ETATS_A_RISQUE = ['Colis non reçu', 'Retour demandé'];   // l'acheteur conteste : argent incertain
 var ARGENT_ETAT_DECLENCHE = 'Paiement déclenché';                   // virement parti de Leboncoin, pas encore arrivé (sans date)
 var _lbcReleveCommandes;                  // valeur brute de parametres.lbc_commandes_en_cours : undefined = pas encore chargée, null = absente (sbLoadParametres)
-function _argentAuj() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function _argentAuj(ms) { var d = ms ? new Date(ms) : new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
 // lecture STRICTE d'un montant : un nombre fini, ou une chaîne décimale (point ou virgule) ; tout le reste = NaN (jamais un zéro supposé)
 function argentNombre(v) {
   if (typeof v === 'number') return isFinite(v) ? v : NaN;
@@ -18704,6 +18704,7 @@ function argentRaisonsTexte(l) {
   return vu.join(', ');
 }
 function _argentEchappe(s) { return String(s).replace(/[&<>"']/g, function(ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]; }); }
+var _argentDernierHtml = '';                // dernier bloc dessiné (comparé avant de redessiner)
 function argentDehorsHtml(valeur, maintenantMs, auj) {
   var ev = argentLbcAnalyser(valeur, maintenantMs, auj);
   var fr = function(n) { return caisseR2(n).toLocaleString('fr-FR') + ' €'; };
@@ -18716,7 +18717,8 @@ function argentDehorsHtml(valeur, maintenantMs, auj) {
       '<div style="font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ Chiffre inconnu : ' + _argentEchappe(ev.raison) + '. Voir la page Commandes de Leboncoin.</div>';
   } else {
     var d = new Date(Date.parse(ev.releveAt));
-    var quand = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + ' à ' + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
+    // (avis chatgpt-review sur 681ff85, point 2) l'année est affichée : un relevé de décembre 2025 ne passe pas pour un de 2026
+    var quand = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear() + ' à ' + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
     corps = '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:14px;font-weight:800"><span>Leboncoin nous doit' + (ev.aVerifier.length ? ' (au moins)' : '') + '</span><span>' + fr(ev.total) + '</span></div>' +
       (ev.versements.length ? ev.versements.map(function(v) {
         return ligne((v.echu ? '⏳ prévu le ' : '📅 le ') + jj(v.date) + ' · ' + v.nb + ' commande' + (v.nb > 1 ? 's' : '') + (v.echu ? ' — date passée, à vérifier sur Leboncoin' : ''), fr(v.montant), v.echu ? 'var(--orange)' : '');
@@ -18728,7 +18730,7 @@ function argentDehorsHtml(valeur, maintenantMs, auj) {
       '<div style="font-size:11px;color:' + (ev.perime ? '#A65A00' : 'var(--t3)') + ';padding-top:6px">' + (ev.perime ? '⚠️ Relevé ancien' : 'Relevé') + ' de la page Commandes de Leboncoin du ' + quand + '.</div>' +
       (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' ligne' + (ev.aVerifier.length > 1 ? 's' : '') + ' du relevé non comptée' + (ev.aVerifier.length > 1 ? 's' : '') + ' : ' + _argentEchappe(argentRaisonsTexte(ev.aVerifier)) + '.</div>' : '');
   }
-  return '<div id="argentDehorsBloc" style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
+  return _argentDernierHtml = '<div id="argentDehorsBloc" style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
     '<div style="font-size:16px;font-weight:800;margin-bottom:2px">Argent dehors</div>' +
     '<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Ce que les marketplaces doivent encore verser. Leboncoin : chiffres lus sur sa page Commandes (« Paiement en attente » et date de versement), sans commission.</div>' +
     corps + vide('TikTok Shop') + vide('Cdiscount') + vide('Amazon') + vide('ManoMano') +
@@ -18750,12 +18752,26 @@ function argentRelireReleve(maintenantMs) {
       _argentRelu.enCours = false;
       _argentRelu.at = t;              // (avis chatgpt-review sur 695d783, point 2) la limite d'une lecture par minute vaut aussi après un échec
       if (!Array.isArray(d)) return;   // lecture en échec : on garde ce qu'on a
-      var v = d.length && d[0] ? d[0].valeur : null;
-      if (v === _lbcReleveCommandes) return;
-      _lbcReleveCommandes = v;
-      var el = typeof document !== 'undefined' && document.getElementById('argentDehorsBloc');
-      if (el) el.outerHTML = argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj());
+      _lbcReleveCommandes = d.length && d[0] ? d[0].valeur : null;
+      argentRedessiner();
     }, function() { _argentRelu.enCours = false; _argentRelu.at = t; });
+}
+// (avis chatgpt-review sur 681ff85, point 1) le bloc dépend aussi de l'HEURE (« ancien » après 36 h, date de versement passée) :
+// il est recalculé à l'heure actuelle et redessiné dès que son contenu change, même si le relevé, lui, n'a pas changé
+function argentRedessiner() {
+  var el = typeof document !== 'undefined' && document.getElementById('argentDehorsBloc');
+  if (!el) return false;
+  var avant = _argentDernierHtml, n = Date.now(), nouveau = argentDehorsHtml(_lbcReleveCommandes, n, _argentAuj(n));
+  if (nouveau === avant) return false;
+  el.outerHTML = nouveau; return true;
+}
+// écran des finances laissé ouvert : chaque minute, le bloc est recalculé (et le relevé relu, au plus une fois par minute) ;
+// un seul minuteur, qui ne fait rien quand le bloc n'est pas à l'écran
+function argentMinuteur() {
+  if (_argentRelu.minuteur || typeof setInterval !== 'function') return;
+  _argentRelu.minuteur = setInterval(function() {
+    try { if (typeof document !== 'undefined' && document.getElementById('argentDehorsBloc')) { argentRedessiner(); argentRelireReleve(); } } catch (e) {}
+  }, 60000);
 }
 // ARGENT-DEHORS-FIN
 
@@ -19052,7 +19068,7 @@ function finRender() {
     // Bloc Caisse générale (v7.1 - 3 cases distinctes) — v7.5.217 : toujours affiché, solde depuis le départ de la caisse
     // (« 0 € » affiché clairement quand il n'y a rien) ; calcul et présentation dans le bloc CAISSE-DEPART.
     var blocCaisseGen = caisseGeneraleHtmlDe(caisseTot, especesOrphelines) + argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj());
-    try { argentRelireReleve(); } catch(e) {} // v7.5.231 (revue native Codex sur 562d03f) : relevé Leboncoin relu, bloc redessiné s'il a changé
+    try { argentRelireReleve(); argentMinuteur(); } catch(e) {} // v7.5.231 (revue native Codex sur 562d03f) : relevé Leboncoin relu, bloc redessiné s'il a changé
     if (!tourneesLv.length && !livreursList.length) {
       caisseEl.innerHTML = blocCaisseGen || '<div style="padding:16px;text-align:center;color:var(--t3)">Aucune donnée sur cette période</div>';
     } else {

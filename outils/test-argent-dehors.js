@@ -117,6 +117,7 @@ console.log('\nC. AFFICHAGE');
 const h = page(J);
 test('total, date de versement, colis envoyés, non reçu, date du relevé', /1[\s ]?478,5 €/.test(h) && h.includes('le 28/12') && h.includes('Colis envoyés') && h.includes('Colis non reçu ou retour demandé') && /Relevé de la page Commandes de Leboncoin du 17\/12/.test(h), h);
 test('sans relevé : « ? » et la raison, aucun montant', (() => { const x = page(null); return x.includes('>?<') && x.includes('Chiffre inconnu') && !/\d €/.test(x); })());
+test('date du relevé avec l\'année (avis sur 681ff85, point 2)', /du 17\/12\/2026 à /.test(h) && /du 15\/12\/2025 à /.test(page(Object.assign({}, R, { releve_at: '2025-12-15T12:00:00Z' }), Date.parse('2025-12-15T13:00:00Z'), '2025-12-15')));
 test('« (au moins) » quand une ligne est à vérifier', page(JSON.stringify(Object.assign({}, R, { attendu: 5, commandes: R.commandes.concat([{ transaction: '999', total: null, etat: 'Paiement en attente', versement: '2026-12-28' }]) }))).includes('(au moins)'));
 test('état venant de la page échappé dans l\'affichage (pas de HTML injecté)', !page(JSON.stringify(Object.assign({}, R, { attendu: 1, commandes: [{ transaction: '1', total: 5, etat: '<img src=x onerror=alert(1)>' }] }))).includes('<img'));
 test('autres marketplaces : « à brancher »', ['TikTok Shop', 'Cdiscount', 'Amazon', 'ManoMano'].every((m) => h.includes(m)) && h.includes('à brancher'));
@@ -126,7 +127,7 @@ test('affichage : « Pas encore envoyés » distinct de « Colis envoyés »', (
 
 console.log('\nD. BRANCHEMENT DANS L\'APPLI');
 test('le bloc porte un identifiant pour être redessiné seul', h.includes('id="argentDehorsBloc"'));
-test('finRender relit le relevé à chaque affichage des finances (revue native Codex sur 562d03f)', html.includes('try { argentRelireReleve(); } catch(e) {}'));
+test('finRender relit le relevé à chaque affichage des finances (revue native Codex sur 562d03f)', html.includes('try { argentRelireReleve(); argentMinuteur(); } catch(e) {}'));
 test('le bloc reçoit le relevé chargé, pas les commandes', html.includes('argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj())') && !html.includes('argentDehorsHtml(commandes'));
 test('sbLoadParametres range parametres.lbc_commandes_en_cours', /if \(r\.cle === 'lbc_commandes_en_cours'\) _lbcReleveCommandes = r\.valeur;/.test(html));
 test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includes("parametres?select=cle,valeur&cle=not.like.pin_*&cle=not.like.tiktok_*"));
@@ -156,6 +157,27 @@ test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includ
   ctx2.fetch = async (url) => { appels++; return { ok: true, json: async () => rep }; };
   echec = false; rep = []; await relire(280000);
   test('relevé retiré de la base : bloc « ? »', /Chiffre inconnu/.test(el.outerHTML));
+  // (avis chatgpt-review sur 681ff85, point 1) le bloc suit l'heure même quand le relevé ne change pas
+  vm.runInContext('var __n = 0; Date.now = function() { return __n; };', ctx2);
+  const aHeure = (iso) => { ctx2.__n = Date.parse(iso); return vm.runInContext('argentRedessiner()', ctx2); };
+  rep = [{ cle: 'lbc_commandes_en_cours', valeur: J }]; ctx2.__n = Date.parse('2026-12-18T06:00:00Z'); await relire(400000);
+  test('relevé remis en base : bloc redessiné avec le chiffre', /1[\s\u202f]?478,5 €/.test(el.outerHTML) && !/Relevé ancien/.test(el.outerHTML));
+  const r1 = aHeure('2026-12-18T06:01:00Z');
+  test('même relevé, même indications : bloc NON redessiné', r1 === false);
+  aHeure('2026-12-19T09:00:00Z');
+  test('même relevé, mais plus de 36 h écoulées : bloc redessiné et marqué « ancien » sans nouvelle lecture', /Relevé ancien/.test(el.outerHTML));
+  aHeure('2026-12-29T09:00:00Z');
+  test('même relevé, date de versement passée : bloc redessiné avec « date passée »', /date passée/.test(el.outerHTML));
+  ctx2.__n = Date.parse('2026-12-18T06:00:00Z'); const nAv = appels; await relire(470000);
+  test('relecture qui rend le même relevé : bloc recalculé à l\'heure actuelle', appels === nAv + 1 && !/Relevé ancien/.test(el.outerHTML));
+  const mins = []; ctx2.setInterval = (f, ms) => { mins.push([f, ms]); return mins.length; };
+  vm.runInContext('argentMinuteur(); argentMinuteur();', ctx2);
+  test('minuteur : un seul, toutes les minutes', mins.length === 1 && mins[0][1] === 60000);
+  ctx2.__n = Date.parse('2026-12-19T10:00:00Z'); mins[0][0]();
+  test('minuteur : redessine le bloc à l\'écran quand l\'heure change ses indications', /Relevé ancien/.test(el.outerHTML));
+  ctx2.document = { getElementById: () => null }; const nM = appels; mins[0][0]();
+  test('minuteur : bloc absent de l\'écran → rien (aucune lecture)', appels === nM);
+
   // (avis Codex sur 47249a1) échec dès la PREMIÈRE lecture, relevé jamais chargé (_lbcReleveCommandes encore undefined)
   const ctx3 = vm.createContext({ SUPABASE_URL: 'https://x', SUPABASE_KEY: 'k' }); let n3 = 0;
   ctx3.fetch = async () => { n3++; throw new Error('réseau'); }; ctx3.document = { getElementById: () => null };
