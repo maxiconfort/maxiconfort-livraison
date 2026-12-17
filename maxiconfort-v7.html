@@ -18631,7 +18631,11 @@ function argentDehorsCalcul(commandes, auj) {
     var envoi = String(c.date || '').slice(0, 10);
     // (avis chatgpt-review sur 7d155b2) la date doit EXISTER (2026-02-31 deviendrait une autre date en JavaScript)
     var dateOk = /^\d{4}-\d{2}-\d{2}$/.test(envoi) && argentAjouteJours(envoi, 0) === envoi;
-    if (!isFinite(enc) || enc < 0 || !dateOk || (c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos')) { ev.aVerifier.push({ id: c.id, montant: prix }); return; }
+    var raisons = [];
+    if (!isFinite(enc) || enc < 0) raisons.push('montant encaissé absent ou invalide');
+    if (!dateOk) raisons.push('date d\'envoi absente ou impossible');
+    if (c.litigeStatut && c.litigeStatut !== 'clos' && c.litigeStatut !== 'Clos') raisons.push('litige ouvert');
+    if (raisons.length) { ev.aVerifier.push({ id: c.id, montant: prix, raisons: raisons }); return; }   // (avis chatgpt-review sur 1f896fd) la VRAIE raison est affichée
     var verse = argentAjouteJours(envoi, ARGENT_DELAI_JOURS);
     if (verse < argentAjouteJours(auj, -ARGENT_TOLERANCE_JOURS)) return; // versé depuis longtemps : plus rien à attendre
     par[verse] = par[verse] || { date: verse, montant: 0, cmds: [], echu: verse < auj };
@@ -18641,6 +18645,11 @@ function argentDehorsCalcul(commandes, auj) {
   ev.versements = Object.keys(par).sort().map(function(k) { return par[k]; });
   ev.echus = ev.versements.filter(function(v) { return v.echu; });
   return ev;
+}
+function argentRaisonsTexte(l) {
+  var vu = [];
+  (l || []).forEach(function(x) { (x.raisons || []).forEach(function(r) { if (vu.indexOf(r) < 0) vu.push(r); }); });
+  return vu.join(', ');
 }
 function argentDehorsHtml(commandes, auj) {
   var ev = argentDehorsCalcul(commandes, auj);
@@ -18654,7 +18663,7 @@ function argentDehorsHtml(commandes, auj) {
     (ev.versements.length ? ev.versements.map(function(v) {
       return '<div style="display:flex;justify-content:space-between;padding:5px 0;border-top:1px solid var(--brd);font-size:12px;color:' + (v.echu ? 'var(--orange)' : 'var(--t2)') + '"><span>' + (v.echu ? '⏳ prévu le ' : '📅 le ') + jj(v.date) + ' · ' + v.cmds.length + ' commande' + (v.cmds.length > 1 ? 's' : '') + (v.echu ? ' — à vérifier sur Leboncoin' : '') + '</span><span>' + fr(v.montant) + '</span></div>';
     }).join('') : '<div style="font-size:12px;color:var(--t3);padding:4px 0">Rien à recevoir pour le moment.</div>') +
-    (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' commande' + (ev.aVerifier.length > 1 ? 's' : '') + ' (' + fr(ev.aVerifier.reduce(function(s, x) { return s + x.montant; }, 0)) + ') non comptée' + (ev.aVerifier.length > 1 ? 's' : '') + ' : litige ouvert ou date d\'envoi absente.</div>' : '') +
+    (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' commande' + (ev.aVerifier.length > 1 ? 's' : '') + ' (' + fr(ev.aVerifier.reduce(function(s, x) { return s + x.montant; }, 0)) + ') non comptée' + (ev.aVerifier.length > 1 ? 's' : '') + ' : ' + argentRaisonsTexte(ev.aVerifier) + '.</div>' : '') +
     vide('TikTok Shop') + vide('Cdiscount') + vide('Amazon') + vide('ManoMano') +
   '</div>';
 }

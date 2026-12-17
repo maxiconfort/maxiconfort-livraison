@@ -44,6 +44,13 @@ test('montantEnc absent, null, vide ou illisible : à vérifier (jamais un 0 sup
 test('montantEnc négatif : à vérifier', (() => { const r = calc([lbc('#1', '2026-12-17', 10, { montantEnc: -5 })], A); return r.total === 0 && r.aVerifier.length === 1; })());
 test('vrai zéro (0 ou \'0\') : compté ; montant encaissé > 0 : jamais compté', calc([lbc('#1', '2026-12-17', 10, { montantEnc: 0 }), lbc('#2', '2026-12-17', 20, { montantEnc: '0' })], A).total === 30 && calc([lbc('#1', '2026-12-17', 10, { montantEnc: '10' })], A).total === 0);
 test('le message « à vérifier » apparaît à l\'écran pour une valeur incertaine', /à vérifier|non comptée/.test(page([lbc('#1', '2026-02-31', 100)], A)) && /non comptée/.test(page([lbc('#1', '2026-02-31', 100)], A)));
+console.log('\n3 ter. LA BONNE RAISON EST AFFICHÉE (avis chatgpt-review sur 1f896fd)');
+const txt = (cmds) => page(cmds, A).replace(/<[^>]+>/g, ' ');
+test('montant encaissé incertain + date valide + pas de litige : raison = montant, JAMAIS litige ni date', (() => { const s = txt([lbc('#1', '2026-12-17', 100, { montantEnc: null })]); return /montant encaissé absent ou invalide/.test(s) && !/litige/.test(s) && !/date d.envoi/.test(s); })());
+test('date impossible seule : raison = date, ni montant ni litige', (() => { const s = txt([lbc('#1', '2026-02-31', 100)]); return /date d.envoi absente ou impossible/.test(s) && !/litige/.test(s) && !/montant encaissé/.test(s); })());
+test('litige ouvert seul : raison = litige', (() => { const s = txt([lbc('#1', '2026-12-17', 100, { litigeStatut: 'ouvert' })]); return /litige ouvert/.test(s) && !/montant encaissé/.test(s) && !/date d.envoi/.test(s); })());
+test('plusieurs raisons dans une même commande : toutes listées ; raisons distinctes sans doublon', (() => { const s = txt([lbc('#1', '2026-02-31', 100, { montantEnc: -1, litigeStatut: 'ouvert' }), lbc('#2', '2026-02-30', 50)]); return /montant encaissé absent ou invalide/.test(s) && /date d.envoi absente ou impossible/.test(s) && /litige ouvert/.test(s) && (s.match(/date d.envoi absente ou impossible/g) || []).length === 1; })());
+test('la raison est conservée dans le résultat du calcul', (() => { const r = calc([lbc('#1', '2026-12-17', 100, { montantEnc: 'abc' })], A); return r.aVerifier[0].raisons.join() === 'montant encaissé absent ou invalide'; })());
 console.log('\n4. AFFICHAGE');
 const h = page([lbc('#2346', '2026-12-08', 199, { statut: 'livré' }), lbc('#2365', '2026-12-17', 289)], A);
 test('titre, total et mention estimation', /Leboncoin nous doit/.test(h) && /estimation/.test(h) && /488/.test(h), h.slice(0, 200));
