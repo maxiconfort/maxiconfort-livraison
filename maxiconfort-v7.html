@@ -8653,7 +8653,7 @@ async function sbLoadAll() {
           remiseGlobaleType:r.remise_globale_type||'pct',
           remiseMotif:r.remise_motif||'',
           paie:r.paie||'Espèces', stpaie:r.stpaie||'Non payé',
-          montantEnc:parseFloat(r.montant_enc)||0,
+          montantEnc:parseFloat(r.montant_enc)||0, montantEncBrut:r.montant_enc, /* v7.5.230 : valeur brute (null = inconnu) pour « Argent dehors » ; la caisse garde montantEnc */
           livreur:r.livreur||'', statut:r.statut||'en-attente',
           date:r.date_livraison||'', dateCmd:r.date_commande||'', createdAt:r.created_at||'', instr:r.instr||'', tracking_token:r.tracking_token||'', transporteur:r.transporteur||'RANOU', trackingTransporteur:r.tracking_transporteur||'', glsDateEtiquette:r.gls_date_etiquette||'', glsEtiquetteImprimeeAt:r.gls_etiquette_imprimee_at||'', glsCreationStatut:r.gls_creation_statut||'', glsCreationAt:r.gls_creation_at||'', glsCreationErreur:r.gls_creation_erreur||'',
           litigeType:r.litige_type||'', litigeNumReclamation:r.litige_num_reclamation||'', litigeDateOuverture:r.litige_date_ouverture||'', litigeStatut:r.litige_statut||'', litigeDescription:r.litige_description||'', annMotif:r.annulation_motif||'', annCom:r.annulation_commentaire||'', annPar:r.annulation_par||'', annAt:r.annulation_at||'',
@@ -8786,7 +8786,7 @@ async function sbChargerPlusCommandes() {
           remiseGlobaleType:r2.remise_globale_type||'pct',
           remiseMotif:r2.remise_motif||'',
           paie:r2.paie||'Espèces', stpaie:r2.stpaie||'Non payé',
-          montantEnc:parseFloat(r2.montant_enc)||0,
+          montantEnc:parseFloat(r2.montant_enc)||0, montantEncBrut:r2.montant_enc, /* v7.5.230 : valeur brute (null = inconnu) pour « Argent dehors » ; la caisse garde montantEnc */
           livreur:r2.livreur||'', statut:r2.statut||'en-attente',
           date:r2.date_livraison||'', dateCmd:r2.date_commande||'', createdAt:r2.created_at||'', instr:r2.instr||'', tracking_token:r2.tracking_token||'', transporteur:r2.transporteur||'RANOU', trackingTransporteur:r2.tracking_transporteur||'', glsDateEtiquette:r2.gls_date_etiquette||'', glsEtiquetteImprimeeAt:r2.gls_etiquette_imprimee_at||'', glsCreationStatut:r2.gls_creation_statut||'', glsCreationAt:r2.gls_creation_at||'', glsCreationErreur:r2.gls_creation_erreur||'',
           litigeType:r2.litige_type||'', litigeNumReclamation:r2.litige_num_reclamation||'', litigeDateOuverture:r2.litige_date_ouverture||'', litigeStatut:r2.litige_statut||'', litigeDescription:r2.litige_description||'', annMotif:r2.annulation_motif||'', annCom:r2.annulation_commentaire||'', annPar:r2.annulation_par||'', annAt:r2.annulation_at||'',
@@ -8933,7 +8933,7 @@ function cmdDepuisTempsReel(r) {
     prixBrut:r.prix_brut, fraisPort:parseFloat(r.frais_port)||0, stockDeduit:!!r.stock_deduit, remiseGlobale:r.remise_globale,
     remiseGlobaleVal:r.remise_globale_val, remiseGlobaleType:r.remise_globale_type,
     remiseMotif:r.remise_motif, paie:r.paie, stpaie:r.stpaie,
-    montantEnc:r.montant_enc, livreur:r.livreur, statut:r.statut,
+    montantEnc:r.montant_enc, montantEncBrut:r.montant_enc, livreur:r.livreur, statut:r.statut,
     date:r.date_livraison, dateCmd:r.date_commande||'', createdAt:r.created_at||'', instr:r.instr, origine:r.origine, tracking_token:r.tracking_token||'', transporteur:r.transporteur||'RANOU', trackingTransporteur:r.tracking_transporteur||'', glsDateEtiquette:r.gls_date_etiquette||'', glsEtiquetteImprimeeAt:r.gls_etiquette_imprimee_at||'', glsCreationStatut:r.gls_creation_statut||'', glsCreationAt:r.gls_creation_at||'', glsCreationErreur:r.gls_creation_erreur||'',
     litigeType:r.litige_type||'', litigeNumReclamation:r.litige_num_reclamation||'', litigeDateOuverture:r.litige_date_ouverture||'', litigeStatut:r.litige_statut||'', litigeDescription:r.litige_description||'', annMotif:r.annulation_motif||'', annCom:r.annulation_commentaire||'', annPar:r.annulation_par||'', annAt:r.annulation_at||'',
     glsBloque:!!r.gls_bloque, glsDernierScan:r.gls_dernier_scan||'',
@@ -9175,7 +9175,7 @@ function startPolling() {
               remiseGlobaleType:r.remise_globale_type||'pct',
               remiseMotif:r.remise_motif||'',
               paie:r.paie||'Espèces', stpaie:r.stpaie||'Non payé',
-              montantEnc:parseFloat(r.montant_enc)||0,
+              montantEnc:parseFloat(r.montant_enc)||0, montantEncBrut:r.montant_enc, /* v7.5.230 : valeur brute (null = inconnu) pour « Argent dehors » ; la caisse garde montantEnc */
               livreur:r.livreur||'', statut:r.statut||'en-attente',
               date:r.date_livraison||'', dateCmd:r.date_commande||'', createdAt:r.created_at||'', instr:r.instr||'', tracking_token:r.tracking_token||'', transporteur:r.transporteur||'RANOU', trackingTransporteur:r.tracking_transporteur||'', glsDateEtiquette:r.gls_date_etiquette||'', glsEtiquetteImprimeeAt:r.gls_etiquette_imprimee_at||'', glsCreationStatut:r.gls_creation_statut||'', glsCreationAt:r.gls_creation_at||'', glsCreationErreur:r.gls_creation_erreur||'',
               litigeType:r.litige_type||'', litigeNumReclamation:r.litige_num_reclamation||'', litigeDateOuverture:r.litige_date_ouverture||'', litigeStatut:r.litige_statut||'', litigeDescription:r.litige_description||'', annMotif:r.annulation_motif||'', annCom:r.annulation_commentaire||'', annPar:r.annulation_par||'', annAt:r.annulation_at||'',
@@ -18633,7 +18633,7 @@ function argentDehorsCalcul(commandes, auj) {
     if (['en-route', 'arrivé', 'livré'].indexOf(c.statut) < 0) return;
     if (c.stpaie !== 'Payé') return;
     // seul un VRAI 0 € encaissé par le livreur = payée sur Leboncoin ; absent, invalide ou négatif : à vérifier (avis sur 7d155b2, 98fe669)
-    var enc = argentNombre(c.montantEnc);
+    var enc = argentNombre(Object.prototype.hasOwnProperty.call(c, 'montantEncBrut') ? c.montantEncBrut : c.montantEnc);   // (revue native Codex sur 7f99b5c) le chargement normalise un montant vide en 0 : on lit la valeur BRUTE
     if (isFinite(enc) && enc > 0) return;   // encaissée par le livreur : jamais due par Leboncoin
     var prix = argentNombre(c.prix);
     var envoi = String(c.date || '').slice(0, 10);
