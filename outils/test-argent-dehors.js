@@ -156,6 +156,15 @@ test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includ
   ctx2.fetch = async (url) => { appels++; return { ok: true, json: async () => rep }; };
   echec = false; rep = []; await relire(280000);
   test('relevé retiré de la base : bloc « ? »', /Chiffre inconnu/.test(el.outerHTML));
+  // (avis Codex sur 47249a1) échec dès la PREMIÈRE lecture, relevé jamais chargé (_lbcReleveCommandes encore undefined)
+  const ctx3 = vm.createContext({ SUPABASE_URL: 'https://x', SUPABASE_KEY: 'k' }); let n3 = 0;
+  ctx3.fetch = async () => { n3++; throw new Error('réseau'); }; ctx3.document = { getElementById: () => null };
+  vm.runInContext("function caisseR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }\n" + html.slice(i, j), ctx3);
+  const relire3 = async (t) => { ctx3.__t = t; await vm.runInContext('argentRelireReleve(__t)', ctx3); };
+  await relire3(1000); await relire3(2000); await relire3(3000); await relire3(50000);
+  test('échec dès la première lecture (relevé jamais chargé) : une seule tentative par minute (avis Codex sur 47249a1)', n3 === 1 && vm.runInContext('_lbcReleveCommandes', ctx3) === undefined);
+  await relire3(62000);
+  test('… puis une nouvelle tentative après une minute', n3 === 2);
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })();

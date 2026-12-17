@@ -18739,7 +18739,9 @@ function argentDehorsHtml(valeur, maintenantMs, auj) {
 var _argentRelu = { at: 0, enCours: false };
 function argentRelireReleve(maintenantMs) {
   var t = maintenantMs || Date.now();
-  if (_argentRelu.enCours || (_lbcReleveCommandes !== undefined && t - _argentRelu.at < 60000)) return null;
+  // (avis Codex sur 47249a1, les deux canaux) la limite dépend de la DERNIÈRE TENTATIVE, relevé chargé ou non : une panne dès la
+  // première lecture ne multiplie plus les appels ; seule la toute première tentative (at = 0) part sans attendre
+  if (_argentRelu.enCours || (_argentRelu.at && t - _argentRelu.at < 60000)) return null;
   if (typeof SUPABASE_URL === 'undefined' || typeof fetch !== 'function') return null;
   _argentRelu.enCours = true;
   return fetch(SUPABASE_URL + '/rest/v1/parametres?select=cle,valeur&cle=eq.lbc_commandes_en_cours', { headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } })
