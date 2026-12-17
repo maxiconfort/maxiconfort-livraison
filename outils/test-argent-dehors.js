@@ -40,6 +40,9 @@ test('date de commande absente ou impossible : relevé incomplet (avis sur 34d62
 test('« Paiement en attente » sans ligne « Versement » : relevé incomplet (avis sur 34d62d8)', (() => { const r = AP(PAGE.replace('\nVersement : 28 décembre 2026', '')); return r.commandes.some((c) => c.etat === 'Paiement en attente' && c.versement === '') && r.complet === false; })());
 test('« Paiement en attente » avec versement impossible : relevé incomplet', AP(PAGE.replace('28 décembre 2026', '31 février 2027')).complet === false);
 test('page complète et correcte : toujours complète', R.complet === true);
+test('total absent : la recherche s\'arrête à la commande, rien n\'est pris à la suivante (avis sur 42e96b7)', (() => { const r = AP(PAGE.replace('Total : 189 €', '')); const c = r.commandes[0]; return c.total === null && c.etat === '' && c.versement === '' && r.commandes[1].total === 199 && r.complet === false; })());
+test('total présent mais état absent : rien pris à la suivante', (() => { const r = AP(PAGE.replace('Total : 189 €\n\nColis envoyé', 'Total : 189 €\n')); return r.commandes[0].total === 189 && r.commandes[0].etat === '' && r.complet === false; })());
+test('dernière commande sans total : pas de plantage, incomplet', (() => { const r = AP(PAGE.replace('Total : 349 €', '')); return r.commandes[3].total === null && r.complet === false; })());
 test('montant illisible dans la page : relevé incomplet', AP(PAGE.replace('189 €', 'cent quatre-vingt €')).complet === false);
 test('tous les états de l\'onglet « En cours » de la page réelle sont reconnus', ['Paiement en attente', 'Paiement déclenché', 'Colis envoyé', 'Colis à envoyer', 'Disponibilité à confirmer', 'Colis non reçu', 'Retour demandé'].every((e) => AP(PAGE.replace('Colis non reçu', e)).commandes[3].etat === e));
 test('dates : 1er janvier, mois accentués, refus du 31/02', dateLongue('1 janvier 2027') === '2027-01-01' && dateLongue('15 août 2027') === '2027-08-15' && dateCourte('31/02/2026') === '' && dateCourte('05/12/2026') === '2026-12-05');
@@ -75,6 +78,18 @@ test('daté dans le futur : refusé au-delà de 10 min d\'avance (tolérance d\'
 test('relevé de plus de 36 h : affiché mais « ancien »', (() => { const r = calc(Object.assign({}, R, { releve_at: '2026-12-15T19:00:00Z' })); return r.ok && r.perime === true; })());
 test('versement dont la date est passée : marqué « échu »', calc(J, T, '2026-12-29').echus.length === 1);
 test('doublon de n° de transaction : compté une fois, signalé', (() => { const o = JSON.parse(J); o.commandes.push(Object.assign({}, o.commandes[1])); o.attendu = 5; const r = calc(o); return r.total === 1478.5 && r.aVerifier.length === 1 && /double/.test(r.aVerifier[0].raisons[0]); })());
+test('doublon contradictoire (montants différents) : exclu du total, quel que soit l\'ordre (avis sur 42e96b7)', (() => {
+  const a = JSON.parse(J); a.commandes.push(Object.assign({}, a.commandes[1], { total: 999 })); a.attendu = 5;
+  const b = JSON.parse(J); b.commandes.splice(1, 0, Object.assign({}, b.commandes[1], { total: 999 })); b.attendu = 5;
+  const ra = calc(a), rb = calc(b);
+  return ra.total === 1279.5 && rb.total === 1279.5 && ra.aVerifier.length === 1 && rb.aVerifier.length === 1 && /contradictoires/.test(ra.aVerifier[0].raisons[0]);
+})());
+test('doublon contradictoire (états différents) : exclu dans les deux ordres', (() => {
+  const a = JSON.parse(J); a.commandes.push(Object.assign({}, a.commandes[1], { etat: 'Colis envoyé', versement: '' })); a.attendu = 5;
+  const b = JSON.parse(J); b.commandes.unshift(Object.assign({}, b.commandes[1], { etat: 'Colis envoyé', versement: '' })); b.attendu = 5;
+  const ra = calc(a), rb = calc(b);
+  return ra.total === 1279.5 && rb.total === 1279.5 && ra.enRoute.montant === 189 && rb.enRoute.montant === 189;
+})());
 test('« Paiement en attente » sans date de versement : non compté, signalé', (() => { const r = mod((c) => { c[1].versement = ''; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
 test('date de versement « illisible:… » : non comptée, signalée', (() => { const r = mod((c) => { c[1].versement = 'illisible:31 février'; }); return r.total === 1279.5 && r.aVerifier.length === 1; })());
 test('montant absent, nul, négatif ou texte : non compté, signalé', (() => { const r = mod((c) => { c[1].total = null; c[2].total = 'beaucoup'; c[0].total = -5; c[3].total = 0; }); return r.total === 0 && r.aVerifier.length === 4; })());

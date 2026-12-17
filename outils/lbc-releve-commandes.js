@@ -47,9 +47,17 @@ function analyserPage(texte, maintenant = new Date(), { ongletEnCours = false } 
   const e = /^En cours \((\d+)\)$/.exec(L.find((l) => /^En cours \(\d+\)$/.test(l)) || '');
   const attendu = e ? +e[1] : null;
   const commandes = [];
+  const estTransaction = (l) => /^N° de transaction\s*:/.test(l);
   L.forEach((l, i) => {
     const t = /^N° de transaction\s*:\s*(\d+)$/.exec(l);
     if (!t) return;
+    // (avis chatgpt-review sur 42e96b7) limite de la commande : jamais au-delà de la transaction suivante, ni de la ligne
+    // « par … » de la commande suivante (le titre qui la précède est exclu aussi) : un total ou un état absent reste absent
+    let fin = L.length;
+    for (let k = i + 1; k < L.length; k++) {
+      if (estTransaction(L[k])) { fin = k; break; }
+      if (/^par\s/.test(L[k])) { fin = k - 1; break; }
+    }
     const c = { transaction: t[1], date_commande: '', total: null, etat: '', versement: '' };
     // en arrière : la date courte de la commande, jusqu'à « par … » (ni le nom de l'acheteur ni le titre ne sont gardés)
     for (let k = i - 1; k >= 0 && k >= i - 12; k--) {
@@ -58,12 +66,14 @@ function analyserPage(texte, maintenant = new Date(), { ongletEnCours = false } 
     }
     // en avant : Total, puis l'état (première ligne non vide après le total), puis un éventuel « Versement : … »
     let k = i + 1;
-    for (; k < L.length && k <= i + 4; k++) if (/^Total\s*:/.test(L[k])) { c.total = montant(L[k]); break; }
-    for (k++; k < L.length && k <= i + 8; k++) if (L[k]) { c.etat = ETATS.includes(L[k]) ? L[k] : 'inconnu'; break; }
-    for (let v = k + 1; v < L.length && v <= k + 3; v++) {
-      const m = /^Versement\s*:\s*(.+)$/.exec(L[v]);
-      if (m) { c.versement = dateLongue(m[1]); if (!c.versement) c.versement = 'illisible'; break; }
-      if (/^N° de transaction/.test(L[v]) || /^par\s/.test(L[v])) break;
+    while (k < fin && !/^Total\s*:/.test(L[k])) k++;
+    if (k < fin) {
+      c.total = montant(L[k]);
+      for (k++; k < fin; k++) if (L[k]) { c.etat = ETATS.includes(L[k]) ? L[k] : 'inconnu'; break; }
+      for (let v = k + 1; v < fin; v++) {
+        const m = /^Versement\s*:\s*(.+)$/.exec(L[v]);
+        if (m) { c.versement = dateLongue(m[1]); if (!c.versement) c.versement = 'illisible'; break; }
+      }
     }
     commandes.push(c);
   });

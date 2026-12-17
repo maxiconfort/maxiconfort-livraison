@@ -18653,11 +18653,20 @@ function argentLbcAnalyser(valeur, maintenantMs, auj) {
   ev.ok = true; ev.releveAt = r.releve_at;
   ev.ageH = Math.max(0, (maintenantMs - t) / 3600000);
   ev.perime = ev.ageH > ARGENT_RELEVE_PERIME_H;
-  var vus = {}, par = {};
+  // (avis chatgpt-review sur 42e96b7) doublons : une transaction présente plusieurs fois n'est comptée que si toutes ses lignes
+  // disent la même chose (montant, état, versement) ; des lignes contradictoires l'excluent du total, quel que soit leur ordre
+  var vus = {}, par = {}, signature = {}, contradictoire = {};
+  var sig = function(c) { return [String(argentNombre(c.total)), typeof c.etat === 'string' ? c.etat.trim() : '', typeof c.versement === 'string' ? c.versement.trim() : ''].join('|'); };
+  r.commandes.forEach(function(c) {
+    if (!c || typeof c !== 'object' || (typeof c.transaction !== 'string' && typeof c.transaction !== 'number')) return;
+    var ref = String(c.transaction).trim(); if (!ref) return;
+    if (signature[ref] === undefined) signature[ref] = sig(c); else if (signature[ref] !== sig(c)) contradictoire[ref] = true;
+  });
   r.commandes.forEach(function(c, k) {
     var ref = (c && (typeof c.transaction === 'string' || typeof c.transaction === 'number')) ? String(c.transaction).trim() : '';
     var nom = ref ? 'n° ' + ref : 'ligne ' + (k + 1);
     if (!c || typeof c !== 'object') { ev.aVerifier.push({ ref: nom, montant: 0, raisons: ['ligne illisible'] }); return; }
+    if (ref && contradictoire[ref]) { if (!vus[ref]) ev.aVerifier.push({ ref: nom, montant: 0, raisons: ['lignes contradictoires pour la même commande (non comptée)'] }); vus[ref] = true; return; }
     if (ref) { if (vus[ref]) { ev.aVerifier.push({ ref: nom, montant: 0, raisons: ['commande en double dans le relevé (comptée une fois)'] }); return; } vus[ref] = true; }
     var montant = argentNombre(c.total);
     var etat = typeof c.etat === 'string' ? c.etat.trim() : '';
