@@ -80,6 +80,16 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
       const o = algo.optimOrdonnerCreneaux([1, 2], 0, null, M3, M3, { 1: { ready: null, due: 540 }, 2: { ready: null, due: 660 } }, 480, 15);
       test('départ réel 8 h : les deux limites réelles tenues même si le scénario de 10 h est impossible (client 1 avant 9 h : [1, 2])', JSON.stringify(o) === '[1,2]', o);
     }
+    // avis chatgpt-review sur 47b5d69 : l'ordre LIBRE qui tient toutes les limites avec marge est gardé, même si un autre ordre (un impératif en 1er),
+    // tout aussi respectueux, est un peu moins long. Cas cherché sur des matrices aléatoires : avant, [1,4,3,2] (client 1 en tête) ; maintenant l'ordre libre.
+    {
+      const M5 = [[0,15,20,27,13,23],[19,0,9,22,16,37],[42,20,0,30,39,28],[32,16,36,0,27,34],[28,38,33,25,0,6],[25,29,39,20,35,0]];
+      const inf5 = { 1: { ready: null, due: 700 }, 2: {}, 3: {}, 4: { ready: null, due: 684 } };
+      const reel = (o, dep, marge) => { let c = dep, p = 0, r = 0; for (const k of o) { c += M5[p][k]; const d = inf5[k] && inf5[k].due; if (d != null && c > d - marge) r += c - (d - marge); c += 15; p = k; } return r; };
+      const o5 = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M5, M5, inf5, 480, 15);
+      test('ordre libre qui tient toutes les limites avec marge : gardé (4 en tête, pas le client 1 forcé en 1er)', JSON.stringify(o5) === '[4,1,2,3]' && reel(o5, 480, 0) === 0 && reel(o5, 600, 30) === 0, o5);
+      test('… et l\'ordre « client 1 en 1er » respecterait aussi les limites (le test distingue bien les deux cas)', reel([1, 4, 3, 2], 480, 0) === 0 && reel([1, 4, 3, 2], 600, 30) === 0);
+    }
     // même résultat dans l'appli (copie textuelle) que dans le module serveur
     ctx.__M = M; ctx.__I = infos;
     const oa = Array.from(vm.runInContext('optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, __M, __M, __I, 480, 15)', ctx));

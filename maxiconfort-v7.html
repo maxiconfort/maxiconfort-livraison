@@ -21085,6 +21085,9 @@ function optimOrdonnerCreneaux(allIdx, depotIdx, endpointIdx, ms, md, infos, sta
   });
   // avis de la revue native Codex sur 753ed2b : on juge d'abord au départ RÉEL (aucune heure limite réelle manquée si c'est possible),
   // puis au départ le plus tardif avec marge, puis au trajet le plus court ; à égalité, le premier candidat (l'ordre libre) est gardé
+  // avis chatgpt-review sur 47b5d69 : si l'ordre LIBRE (premier candidat) tient toutes les heures limites réelles ET celles avec marge, il est
+  // gardé tel quel, sans comparer le trajet des autres candidats (règle annoncée : on ne force un impératif en 1er que s'il est menacé)
+  if (retard(candidats[0], infos, startMin) === 0 && retard(candidats[0], infosM, departPire) === 0) return candidats[0];
   var meilleurOrdre = null, cle = null;
   candidats.forEach(function(o){
     var k = [retard(o, infos, startMin), retard(o, infosM, departPire), coutM(o)], mieux = false;
