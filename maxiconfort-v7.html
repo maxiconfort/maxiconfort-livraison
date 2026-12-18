@@ -21048,8 +21048,8 @@ function optimOrdonnerCreneaux(allIdx, depotIdx, endpointIdx, ms, md, infos, sta
   // une note « avant midi » à Joinville faisait passer ce client avant un client de Noisy voisin du dépôt (aller-retour inutile).
   // On compare, au départ le plus tardif possible (dépôt à 10 h au plus tard, ou l'heure donnée si elle est plus tardive) et avec
   // MARGE_ECHEANCE minutes de marge sur chaque heure limite : (a) l'ordre LIBRE, (b) pour chaque impératif matinal, un ordre où il passe
-  // en 1er. On garde celui qui tient le mieux TOUTES les heures limites ensemble (retard avec marge, le plus petit), puis le trajet le
-  // plus court ; à égalité, l'ordre libre (le plus logique) est gardé.
+  // en 1er. On garde celui qui tient le mieux TOUTES les heures limites ensemble (d'abord au départ réel, puis au départ tardif avec marge),
+  // puis le trajet le plus court ; à égalité, l'ordre libre (le plus logique) est gardé.
   var DEPART_LE_PLUS_TARD = 10 * 60, MARGE_ECHEANCE = 30;
   var departPire = Math.max(startMin, DEPART_LE_PLUS_TARD);
   var infosM = {};
@@ -21058,14 +21058,39 @@ function optimOrdonnerCreneaux(allIdx, depotIdx, endpointIdx, ms, md, infos, sta
     infosM[k] = { ready: i.ready != null ? i.ready : null, due: i.due != null ? i.due - MARGE_ECHEANCE : null };
   });
   function coutM(o){ return optimCoutCreneaux(o, ms, md, depotIdx, endpointIdx, infosM, departPire, dureeStop); }
-  var meilleurOrdre = meilleur(allIdx, depotIdx, departPire, infosM), meilleurCout = coutM(meilleurOrdre);
+  // minutes de retard cumulées sur les heures limites de inf, départ à dep (attente de l'ouverture du créneau comprise)
+  function retard(o, inf, dep){
+    var c = dep, p = depotIdx, r = 0;
+    o.forEach(function(mi){
+      c += (md[p][mi] || 0);
+      var i = inf[mi] || {};
+      if (i.ready != null && c < i.ready) c = i.ready;
+      if (i.due != null && c > i.due) r += c - i.due;
+      c += dureeStop; p = mi;
+    });
+    return r;
+  }
+  // candidats : (a) ordre libre au départ le plus tardif, (b) ordre libre au départ réel, (c) chaque impératif matinal en 1er
+  var candidats = [meilleur(allIdx, depotIdx, departPire, infosM), meilleur(allIdx, depotIdx, startMin)];
   matinaux.forEach(function(f){
     var rest = allIdx.filter(function(x){ return x !== f; });
     var apres = departPire + (md[depotIdx][f] || 0);
     if (infosM[f] && infosM[f].ready != null && apres < infosM[f].ready) apres = infosM[f].ready;
     apres += dureeStop;
-    var cand = [f].concat(meilleur(rest, f, apres, infosM)), c = coutM(cand);
-    if (c < meilleurCout - 0.01) { meilleurOrdre = cand; meilleurCout = c; }
+    candidats.push([f].concat(meilleur(rest, f, apres, infosM)));
+    var apresR = startMin + (md[depotIdx][f] || 0);
+    if (infos[f] && infos[f].ready != null && apresR < infos[f].ready) apresR = infos[f].ready;
+    apresR += dureeStop;
+    candidats.push([f].concat(meilleur(rest, f, apresR)));
+  });
+  // avis de la revue native Codex sur 753ed2b : on juge d'abord au départ RÉEL (aucune heure limite réelle manquée si c'est possible),
+  // puis au départ le plus tardif avec marge, puis au trajet le plus court ; à égalité, le premier candidat (l'ordre libre) est gardé
+  var meilleurOrdre = null, cle = null;
+  candidats.forEach(function(o){
+    var k = [retard(o, infos, startMin), retard(o, infosM, departPire), coutM(o)], mieux = false;
+    if (!cle) mieux = true;
+    else for (var q = 0; q < 3; q++) { if (k[q] < cle[q] - 0.01) { mieux = true; break; } if (k[q] > cle[q] + 0.01) break; }
+    if (mieux) { meilleurOrdre = o; cle = k; }
   });
   return meilleurOrdre;
 }

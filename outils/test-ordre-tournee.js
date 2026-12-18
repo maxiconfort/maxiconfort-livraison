@@ -74,6 +74,12 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
     // cas de l'avis : Noisy « avant 10h50 » (tenue seulement en tête) et Bagneux « avant 11h10 » : on met Noisy d'abord, pas le client le plus lointain
     const oA = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, { 1: {}, 2: { ready: null, due: 650 }, 3: {}, 4: { ready: null, due: 670 } }, 540, 15);
     test('deux heures limites (Noisy 10h50, Bagneux 11h10) : Noisy d\'abord', oA[0] === 2, oA);
+    // avis de la revue native Codex sur 753ed2b : scénario de 10 h impossible, mais le départ RÉEL (8 h) permet de tenir les deux limites
+    {
+      const M3 = [[0, 45, 5], [45, 0, 45], [5, 45, 0]];
+      const o = algo.optimOrdonnerCreneaux([1, 2], 0, null, M3, M3, { 1: { ready: null, due: 540 }, 2: { ready: null, due: 660 } }, 480, 15);
+      test('départ réel 8 h : les deux limites réelles tenues même si le scénario de 10 h est impossible (client 1 avant 9 h : [1, 2])', JSON.stringify(o) === '[1,2]', o);
+    }
     // même résultat dans l'appli (copie textuelle) que dans le module serveur
     ctx.__M = M; ctx.__I = infos;
     const oa = Array.from(vm.runInContext('optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, __M, __M, __I, 480, 15)', ctx));
