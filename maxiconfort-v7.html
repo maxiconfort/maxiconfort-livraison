@@ -7671,26 +7671,48 @@ function dropStatutNonLivre(st) { return /^(en[-_ ]attente|en[-_ ]cours|en[-_ ]r
 function dropPiecesAdminHtml(m, prevu, auto) {
   if (!m || !m.ok) return '';
   var _pr = (prevu || []).slice();
+  // v7.5.232 (18/12/2026, demande de Borhen) : LISIBILITÉ SEULE — chaque pièce dans sa carte, provenance en pastille de couleur
+  // (vert = déclarée, bleu = prévue, gris = décidée plus tard, orange = non déclarée), coût vert (figé) ou orange (estimé), marge verte
+  // ou rouge. Aucun calcul, aucun texte de donnée modifié : seules la mise en forme et l'ordre des lignes changent.
+  var _pill = function(txt, coul, fond) { return '<span style="color:var(' + coul + ');background:var(' + fond + ');padding:1px 8px;border-radius:10px;font-weight:700">' + txt + '</span>'; };
   return '<div style="font-size:12px;margin-top:6px">' + (m.pieces || []).map(function(p) {
     var _lib = null;
     if (!p.livraison) {   // une pièce déjà déclarée (non livrée) consomme aussi sa ligne : la liste en contient une pour elle
       var _k = _pr.findIndex(function(l) { return l && l.libelle === p.libelle; });
       if (_k >= 0) { var _l = _pr.splice(_k, 1)[0]; if (!p.provenance) _lib = dropPrevuLib(_l); }
     }
-    return '<div style="padding:4px 0;border-top:1px solid var(--brd)"><strong>' + dropEchap(p.libelle) + '</strong> — ' + (p.provenance ? dropEchap(dropProvLib(p.provenance, p.fournisseur)) : (_lib ? '<span style="color:var(--blue)">' + dropEchap(_lib) + '</span>' : (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || '')) ? '<span style="color:var(--t2)">provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)</span>' : (!p.livraison && dropStatutNonLivre(m.statut) ? '<span style="color:var(--t2)">provenance : sera déclarée à la livraison</span>' : '<span style="color:var(--orange)">provenance non déclarée</span>')))) +
-      (p.source === 'tampon' ? ' · lot du stock tampon' : '') +
-      // v7.5.217 (avis Codex sur d0dd8d2) : « payé » = dépense réellement enregistrée (achat_id, depense_id, depense_montant de la 049) ;
-      // le TTC n'est qu'une information comptable ; sans dépense connue : rien d'inventé
-      (p.montant_paye_ht != null ? ' · payé ' + (function() {
+    var _prov, _bord;
+    if (p.provenance) { _prov = _pill(dropEchap(dropProvLib(p.provenance, p.fournisseur)), '--green', '--gl'); _bord = '--green'; }
+    else if (_lib) { _prov = _pill(dropEchap(_lib), '--blue', '--bl'); _bord = '--blue'; }
+    else if (auto && !p.livraison && !/^(livré|livre|annulé|annule|reporté|reporte|absent)$/i.test(String(m.statut || ''))) { _prov = _pill('provenance décidée au passage « Livré » (dépôt d’abord, sinon achat)', '--t2', '--grl'); _bord = '--gray'; }
+    else if (!p.livraison && dropStatutNonLivre(m.statut)) { _prov = _pill('provenance : sera déclarée à la livraison', '--t2', '--grl'); _bord = '--gray'; }
+    else { _prov = _pill('provenance non déclarée', '--orange', '--ol'); _bord = '--orange'; }
+    var _det = [];
+    if (p.source === 'tampon') _det.push('lot du stock tampon');
+    // v7.5.217 (avis Codex sur d0dd8d2) : « payé » = dépense réellement enregistrée (achat_id, depense_id, depense_montant de la 049) ;
+    // le TTC n'est qu'une information comptable ; sans dépense connue : rien d'inventé
+    if (p.montant_paye_ht != null) {
+      _det.push('payé ' + (function() {
         var mp = dropDepensePayee(p, p.achat_id);
         return mp != null ? '<strong>' + dropEur(mp) + '</strong> (' + (p.mode === 'cb' ? 'CB, hors caisse' : 'caisse, espèces') + ')'
           : '<strong>?</strong> (<span style="color:var(--orange)">' + (p.depense_id === null ? 'sans dépense de caisse' : 'dépense de caisse introuvable') + '</span>)';
-      })() + (p.montant_paye_ttc != null ? ' · TTC comptable ' + dropEur(p.montant_paye_ttc) : '') + ' · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)' : (p.prix_prevu_ht != null ? ' · prévu ' + dropEur(p.prix_prevu_ht) + ' HT' : '')) +
-      (p.paye_at ? ' · ' + new Date(p.paye_at).toLocaleString('fr-FR') : '') +
-      (p.ticket_path ? ' · <a href="#" onclick="dropVoirTicket(\'' + dropEchap(p.ticket_path) + '\');return false">🧾 ticket</a>' : (p.provenance === 'fournisseur' && p.montant_paye_ht != null ? ' · ⚠️ pas de photo' : '')) +
-      (p.livraison ? ' · ' + (p.livraison === 'livree' ? '✅ livrée' : '✖ non livrée') : '') +
-      ' · coût ' + (p.cout_ht != null ? dropEur(p.cout_ht) : '?') + (p.fige ? '' : ' (estimé)') + '</div>';
-  }).join('') + (m.livraison_partielle ? '<div style="padding-top:6px;font-size:12px;color:var(--orange)">Livraison partielle : ' + m.pieces_livrees + '/' + m.pieces_total + ' pièces livrées — vente reconnue ' + dropEur(m.vente_ht) + ' HT sur ' + dropEur(m.vente_ht_commande) + ' HT</div>' : '') + '<div style="padding-top:6px;font-weight:800">Vente ' + dropEur(m.vente_ht) + ' HT − coût ' + dropEur(m.cout_ht) + (m.gls_ht != null ? ' − GLS ' + dropEur(m.gls_ht) : '') + ' = marge ' + dropEur(m.marge_ht) + ' HT' + (m.cout_inconnu ? ' (' + m.cout_inconnu + ' pièce(s) sans coût connu)' : '') + '</div></div>';
+      })() + (p.montant_paye_ttc != null ? ' · TTC comptable ' + dropEur(p.montant_paye_ttc) : '') + ' · coût <strong>' + dropEur(p.montant_paye_ht) + ' HT</strong> (prévu ' + dropEur(p.prix_prevu_ht) + ' HT)');
+    } else if (p.prix_prevu_ht != null) _det.push('prévu ' + dropEur(p.prix_prevu_ht) + ' HT');
+    if (p.paye_at) _det.push(new Date(p.paye_at).toLocaleString('fr-FR'));
+    if (p.ticket_path) _det.push('<a href="#" onclick="dropVoirTicket(\'' + dropEchap(p.ticket_path) + '\');return false">🧾 ticket</a>');
+    else if (p.provenance === 'fournisseur' && p.montant_paye_ht != null) _det.push('⚠️ pas de photo');
+    if (p.livraison) _det.push(p.livraison === 'livree' ? '<span style="color:var(--green);font-weight:700">✅ livrée</span>' : '<span style="color:var(--red);font-weight:700">✖ non livrée</span>');
+    var _cout = 'coût ' + (p.cout_ht != null ? dropEur(p.cout_ht) : '?') + (p.fige ? '' : ' (estimé)');
+    var _coutHtml = p.fige && p.cout_ht != null ? _pill(_cout, '--green', '--gl') : _pill(_cout, '--orange', '--ol');
+    return '<div style="margin-top:6px;padding:7px 10px;border-radius:8px;background:var(--bg2);border-left:4px solid var(' + _bord + ')">' +
+      '<div><strong>' + dropEchap(p.libelle) + '</strong> — ' + _prov + ' ' + _coutHtml + '</div>' +
+      (_det.length ? '<div style="margin-top:4px;color:var(--t2)">' + _det.join(' · ') + '</div>' : '') + '</div>';
+  }).join('') + (m.livraison_partielle ? '<div style="padding-top:6px;font-size:12px;color:var(--orange)">Livraison partielle : ' + m.pieces_livrees + '/' + m.pieces_total + ' pièces livrées — vente reconnue ' + dropEur(m.vente_ht) + ' HT sur ' + dropEur(m.vente_ht_commande) + ' HT</div>' : '') +
+    '<div style="margin-top:8px;padding:8px 10px;border-radius:8px;font-weight:800;background:var(' + ((parseFloat(m.marge_ht) || 0) < 0 ? '--rl' : '--gl') + ')">' +
+    '<span style="color:var(--blue)">Vente ' + dropEur(m.vente_ht) + ' HT</span> − <span style="color:var(--orange)">coût ' + dropEur(m.cout_ht) + '</span>' +
+    (m.gls_ht != null ? ' − <span style="color:var(--t2)">GLS ' + dropEur(m.gls_ht) + '</span>' : '') +
+    ' = <span style="color:var(' + ((parseFloat(m.marge_ht) || 0) < 0 ? '--red' : '--green') + ')">marge ' + dropEur(m.marge_ht) + ' HT</span>' +
+    (m.cout_inconnu ? ' (' + m.cout_inconnu + ' pièce(s) sans coût connu)' : '') + '</div></div>';
 }
 async function dropFicheCommande(cmdId) {
   if (role !== 'admin' || !(await dropVerifier())) return;
@@ -7756,7 +7778,7 @@ async function dropTourneeDetail(t) {
   for (var i = 0; i < (t.stops || []).length; i++) {
     var s = t.stops[i]; if (!s || !s.cmdId) continue;
     var r = await dropRpc('drop_marge_commande', { p_cmd_id: s.cmdId });
-    if (r.httpOk && r.corps && r.corps.ok) html += '<div style="margin-top:8px;color:var(--text)"><strong>' + (i + 1) + '. ' + dropEchap(s.client) + ' (' + dropEchap(s.cmdId) + ')</strong>' + dropPiecesAdminHtml(r.corps, _lm ? _lm.filter(function(l) { return l.cmd_id === s.cmdId; }) : null, _auto) + '</div>';
+    if (r.httpOk && r.corps && r.corps.ok) html += '<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--brd2);border-radius:10px;background:var(--card);color:var(--text)"><div style="display:flex;align-items:center;gap:8px"><span style="min-width:22px;height:22px;border-radius:50%;background:var(--bl);color:var(--blue);border:1px solid var(--blue);display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:12px">' + (i + 1) + '</span><strong style="font-size:14px">' + dropEchap(s.client) + '</strong><span style="color:var(--t3)">(' + dropEchap(s.cmdId) + ')</span></div>' + dropPiecesAdminHtml(r.corps, _lm ? _lm.filter(function(l) { return l.cmd_id === s.cmdId; }) : null, _auto) + '</div>';
   }
   if (typeof currentTourneeId !== 'undefined' && currentTourneeId !== t.id) return;
   var l = document.getElementById('td-drop-liste'); if (l) l.innerHTML = html || 'Aucune pièce.';

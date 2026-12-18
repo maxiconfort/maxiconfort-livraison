@@ -370,11 +370,22 @@ const PIECE = (id, champs) => Object.assign({ id, cmd_id: '#D1', ligne_idx: 0, p
     bac.depenses = [];
     const fM = bac.dropPiecesAdminHtml({ ok: true, pieces: [P49({ depense_montant: 'abc' })] });
     test('fiche, montant de dépense mal formé : jamais affiché comme payé', /dépense de caisse introuvable/.test(fM) && !/payé <strong>(abc|NaN|222)/.test(fM), fM);
+    // v7.5.232 (18/12/2026, demande de Borhen) : lisibilité seule — couleurs et cartes, aucun texte de donnée ni calcul changé
+    {
+      const L = bac.dropPiecesAdminHtml({ ok: true, vente_ht: 157.5, cout_ht: 55.46, marge_ht: 102.04, pieces: [
+        { libelle: 'Matelas déclaré', provenance: 'depot', cout_ht: 55.46, fige: true, livraison: 'livree' },
+        { libelle: 'Matelas prévu', cout_ht: 50 }, { libelle: 'Matelas sans rien', livraison: 'livree' }] }, [{ libelle: 'Matelas prévu', source: 'depot' }], false);
+      test('lisibilité : provenance déclarée en pastille verte, prévue en bleu, non déclarée en orange', /color:var\(--green\)[^"]*background:var\(--gl\)[^"]*">Dépôt — stock BMS/.test(L) && /color:var\(--blue\)[^"]*background:var\(--bl\)[^"]*">prévu : au dépôt/.test(L) && /color:var\(--orange\)[^"]*background:var\(--ol\)[^"]*">provenance non déclarée/.test(L), L);
+      test('lisibilité : coût figé en vert, coût estimé ou inconnu en orange, textes inchangés', /color:var\(--green\)[^"]*background:var\(--gl\)[^"]*">coût 55,46 €<\/span>/.test(L) && /color:var\(--orange\)[^"]*background:var\(--ol\)[^"]*">coût 50 € \(estimé\)<\/span>/.test(L) && /">coût \? \(estimé\)<\/span>/.test(L), L);
+      test('lisibilité : une carte par pièce, bordure de la couleur de l\'état, pièce livrée en vert', (L.match(/border-left:4px solid var\(--(green|blue|orange|gray)\)/g) || []).length === 3 && /<span style="color:var\(--green\);font-weight:700">✅ livrée<\/span>/.test(L));
+      test('lisibilité : ligne de marge — vente bleue, coût orange, marge verte sur fond vert ; marge négative en rouge', /color:var\(--blue\)">Vente 157,50 € HT<\/span> − <span style="color:var\(--orange\)">coût 55,46 €<\/span> = <span style="color:var\(--green\)">marge 102,04 € HT<\/span>/.test(L) && /background:var\(--gl\)"><span style="color:var\(--blue\)">Vente/.test(L)
+        && /background:var\(--rl\)[^>]*><span[^>]*>Vente[^]*color:var\(--red\)">marge -?20 € HT/.test(bac.dropPiecesAdminHtml({ ok: true, vente_ht: 10, cout_ht: 30, marge_ht: -20, pieces: [] })));
+    }
     const pcs = { ok: true, vente_ht: 100, cout_ht: 0, marge_ht: 100, pieces: [{ libelle: 'Matelas A' }, { libelle: 'Sommier B' }, { libelle: 'Matelas A' }, { libelle: 'Article C' }] };
     const pr = [{ libelle: 'Matelas A', source: 'depot' }, { libelle: 'Sommier B', source: 'acheter', fournisseur: 'Fournisseur fictif' }, { libelle: 'Matelas A', source: 'camion' }];
     const hp = bac.dropPiecesAdminHtml(pcs, pr, true);
-    test('prévu : dépôt / à acheter chez X / déjà dans le camion, chaque ligne de la liste servie une seule fois', /Matelas A<\/strong> — <span style="color:var\(--blue\)">prévu : au dépôt/.test(hp) && /prévu : à acheter chez Fournisseur fictif/.test(hp) && /prévu : déjà dans le camion/.test(hp));
-    test('prévu : pièce sans prévision en mode automatique = « décidée au passage Livré », jamais « non déclarée »', /Article C<\/strong> — <span style="color:var\(--t2\)">provenance décidée au passage/.test(hp) && !/non déclarée/.test(hp));
+    test('prévu : dépôt / à acheter chez X / déjà dans le camion, chaque ligne de la liste servie une seule fois', /Matelas A<\/strong> — <span style="color:var\(--blue\)[^"]*">prévu : au dépôt/.test(hp) && /prévu : à acheter chez Fournisseur fictif/.test(hp) && /prévu : déjà dans le camion/.test(hp));
+    test('prévu : pièce sans prévision en mode automatique = « décidée au passage Livré », jamais « non déclarée »', /Article C<\/strong> — <span style="color:var\(--t2\)[^"]*">provenance décidée au passage/.test(hp) && !/non déclarée/.test(hp));
     test('prévu : sans mode automatique et sans prévision, « non déclarée » reste affichée (vrai problème)', /provenance non déclarée/.test(bac.dropPiecesAdminHtml(pcs, null, false)));
     const hd = bac.dropPiecesAdminHtml({ ok: true, pieces: [{ libelle: 'Matelas A', provenance: 'depot' }] }, pr, true);
     test('prévu : une provenance déclarée n’est jamais remplacée par la prévision', /Dépôt — stock BMS/.test(hd) && !/prévu : /.test(hd));
