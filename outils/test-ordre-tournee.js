@@ -35,6 +35,85 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   const notes = ['IMPERATIF AVANT 9H30', 'entre 14h-16h', 'avant midi', ' à partir de 13h', 'appeler avant de livrer', 'code 4521', 'RDV 17h'];
   test('lecture des créneaux dans les notes identique à l\'appli', notes.every((t) => { ctx.__t = t; return JSON.stringify(algo.optimDetecterCreneau(t)) === JSON.stringify(vm.runInContext('optimDetecterCreneau(__t)', ctx)); }));
 
+  console.log('\n2 bis. ÉCHÉANCE MATINALE : FORCÉE EN 1ER SEULEMENT SI ELLE EST MENACÉE (tournée T-199 du 19/12, v7.5.233)');
+  {
+    // 0 dépôt Noisy, 1 Joinville (« AVANT MIDI »), 2 Noisy-le-Grand, 3 Villeneuve-le-Roi, 4 Bagneux, 5 domicile du livreur (Conflans). Minutes OSRM réelles.
+    const M = [[0,12,8,23,30,47],[11,0,15,18,22,47],[8,14,0,25,32,48],[23,19,25,0,23,57],[28,22,31,23,0,51],[48,46,49,58,52,0]];
+    const cJ = algo.optimDetecterCreneau('Livraison samedi AVANT MIDI (demande cliente). Paiement à la réception CB ou espèces.');
+    test('la note « AVANT MIDI » est bien lue comme une échéance à 12:00', cJ && cJ.creneauFin === '12:00', cJ);
+    const infos = { 1: { ready: null, due: 720 }, 2: {}, 3: {}, 4: {} };
+    for (const dep of [480, 540, 570, 600]) {
+      const o = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, infos, dep, 15);
+      test('T-199, départ ' + Math.floor(dep / 60) + 'h' + String(dep % 60).padStart(2, '0') + ' : Noisy (2) AVANT Joinville (1), plus d\'aller-retour', o.indexOf(2) < o.indexOf(1), o);
+    }
+    // échéance réellement menacée : « avant 10h30 » avec départ à 10 h -> reste forcée en 1er (comportement de sécurité conservé)
+    const serre = { 1: { ready: null, due: 630 }, 2: {}, 3: {}, 4: {} };
+    const o2 = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, serre, 600, 15);
+    test('échéance « avant 10h30 » menacée (départ 10 h) : le client reste en 1er', o2[0] === 1, o2);
+    const o3 = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, { 1: { ready: null, due: 570 }, 2: {}, 3: {}, 4: {} }, 480, 15);
+    test('échéance « avant 9h30 » : le client reste en 1er (sécurité)', o3[0] === 1, o3);
+    // avis chatgpt-review sur 7f95f9a : PLUSIEURS heures limites. Garantie testée sur toutes les combinaisons : dès qu'un ordre tient TOUTES
+    // les heures limites matinales avec 30 min de marge (départ au plus tard 10 h), l'ordre rendu les tient aussi.
+    {
+      const perms = (a) => (a.length < 2 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+      const P = perms([1, 2, 3, 4]);
+      const tient = (o, inf, dep) => { let c = dep, p = 0; for (const k of o) { c += M[p][k]; const d = inf[k] && inf[k].due; if (d != null && c > d - 30) return false; c += 15; p = k; } return true; };
+      const dues = [null, 600, 630, 660, 690, 720];
+      let faisables = 0, tenus = 0; const rates = [];
+      for (const dep of [480, 540, 600]) for (const d1 of dues) for (const d2 of dues) for (const d3 of dues) for (const d4 of dues) {
+        if (![d1, d2, d3, d4].some((d) => d != null)) continue;
+        const inf = { 1: { ready: null, due: d1 }, 2: { ready: null, due: d2 }, 3: { ready: null, due: d3 }, 4: { ready: null, due: d4 } };
+        const pire = Math.max(dep, 600);
+        if (!P.some((o) => tient(o, inf, pire))) continue;
+        faisables++;
+        const o = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, inf, dep, 15);
+        if (tient(o, inf, pire)) tenus++; else rates.push([dep, d1, d2, d3, d4, o.join('')].join(','));
+      }
+      test('plusieurs heures limites : toutes tenues avec marge dès que c\'est possible (' + tenus + '/' + faisables + ' combinaisons)', faisables > 200 && tenus === faisables, rates.slice(0, 5));
+    }
+    // cas de l'avis : Noisy « avant 10h50 » (tenue seulement en tête) et Bagneux « avant 11h10 » : on met Noisy d'abord, pas le client le plus lointain
+    const oA = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, { 1: {}, 2: { ready: null, due: 650 }, 3: {}, 4: { ready: null, due: 670 } }, 540, 15);
+    test('deux heures limites (Noisy 10h50, Bagneux 11h10) : Noisy d\'abord', oA[0] === 2, oA);
+    // avis de la revue native Codex sur 753ed2b : scénario de 10 h impossible, mais le départ RÉEL (8 h) permet de tenir les deux limites
+    {
+      const M3 = [[0, 45, 5], [45, 0, 45], [5, 45, 0]];
+      const o = algo.optimOrdonnerCreneaux([1, 2], 0, null, M3, M3, { 1: { ready: null, due: 540 }, 2: { ready: null, due: 660 } }, 480, 15);
+      test('départ réel 8 h : les deux limites réelles tenues même si le scénario de 10 h est impossible (client 1 avant 9 h : [1, 2])', JSON.stringify(o) === '[1,2]', o);
+    }
+    // avis chatgpt-review sur 47b5d69 : l'ordre LIBRE qui tient toutes les limites avec marge est gardé, même si un autre ordre (un impératif en 1er),
+    // tout aussi respectueux, est un peu moins long. Cas cherché sur des matrices aléatoires : avant, [1,4,3,2] (client 1 en tête) ; maintenant l'ordre libre.
+    {
+      const M5 = [[0,15,20,27,13,23],[19,0,9,22,16,37],[42,20,0,30,39,28],[32,16,36,0,27,34],[28,38,33,25,0,6],[25,29,39,20,35,0]];
+      const inf5 = { 1: { ready: null, due: 700 }, 2: {}, 3: {}, 4: { ready: null, due: 684 } };
+      const reel = (o, dep, marge) => { let c = dep, p = 0, r = 0; for (const k of o) { c += M5[p][k]; const d = inf5[k] && inf5[k].due; if (d != null && c > d - marge) r += c - (d - marge); c += 15; p = k; } return r; };
+      const o5 = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M5, M5, inf5, 480, 15);
+      test('ordre libre qui tient toutes les limites avec marge : gardé (4 en tête, pas le client 1 forcé en 1er)', JSON.stringify(o5) === '[4,1,2,3]' && reel(o5, 480, 0) === 0 && reel(o5, 600, 30) === 0, o5);
+      test('… et l\'ordre « client 1 en 1er » respecterait aussi les limites (le test distingue bien les deux cas)', reel([1, 4, 3, 2], 480, 0) === 0 && reel([1, 4, 3, 2], 600, 30) === 0);
+    }
+    // avis chatgpt-review sur 748fa5d, point 1 : départ APRÈS 10 h — l'heure réelle sert au calcul de la marge (cas cherché sur matrices
+    // aléatoires : avec un départ « figé à 10 h », l'ordre rendu était [3,2,1], qui dépasse la marge de la limite 11h48 quand on part à 11 h)
+    {
+      const M6 = [[0,5,13,16,6],[3,0,22,25,11],[23,5,0,21,21],[22,24,15,0,27],[4,11,6,20,0]];
+      const inf6 = { 1: {}, 2: { ready: null, due: 708 }, 3: {} };
+      const marge6 = (o, dep) => { let c = dep, p = 0, r = 0; for (const k of o) { c += M6[p][k]; const d = inf6[k] && inf6[k].due; if (d != null && c > d - 30) r += c - (d - 30); c += 15; p = k; } return r; };
+      const o6 = algo.optimOrdonnerCreneaux([1, 2, 3], 0, 4, M6, M6, inf6, 660, 15);
+      test('départ à 11 h (après 10 h) : la marge de 30 min est calculée avec l\'heure réelle ([2,3,1] ; [3,2,1] la dépasserait)', JSON.stringify(o6) === '[2,3,1]' && marge6(o6, 660) === 0 && marge6([3, 2, 1], 660) > 0, o6);
+    }
+    // avis chatgpt-review sur 748fa5d, point 2 : ATTENTE avant l'ouverture d'un créneau. Client 1 « à partir de 11 h » (ouvre à 11 h), client 2 « avant 11h40 » :
+    // passer par le client 1 d'abord fait attendre jusqu'à 11 h, puis le client 2 arrive trop tard (avec marge) ; le client 2 doit passer en 1er.
+    {
+      const M7 = [[0, 5, 5, 40], [5, 0, 10, 40], [5, 10, 0, 40], [40, 40, 40, 0]];
+      const inf7 = { 1: { ready: 660, due: null }, 2: { ready: null, due: 700 } };
+      const attente = (o, dep) => { let c = dep, p = 0, r = 0; for (const k of o) { c += M7[p][k]; const i = inf7[k]; if (i.ready != null && c < i.ready) c = i.ready; if (i.due != null && c > i.due - 30) r += c - (i.due - 30); c += 15; p = k; } return r; };
+      const o7 = algo.optimOrdonnerCreneaux([1, 2], 0, 3, M7, M7, inf7, 600, 15);
+      test('attente avant l\'ouverture d\'un créneau : le client à limite proche passe d\'abord ([2,1]) ; [1,2] le ferait arriver trop tard avec marge', JSON.stringify(o7) === '[2,1]' && attente(o7, 600) === 0 && attente([1, 2], 600) > 0, o7);
+    }
+    // même résultat dans l'appli (copie textuelle) que dans le module serveur
+    ctx.__M = M; ctx.__I = infos;
+    const oa = Array.from(vm.runInContext('optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, __M, __M, __I, 480, 15)', ctx));
+    test('appli = serveur sur le cas T-199', JSON.stringify(oa) === JSON.stringify(algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, infos, 480, 15)), oa);
+  }
+
   console.log('\n3. QUAND ORDONNER (pourquoiIgnorer)');
   const aj = '2026-12-16';
   const stop = (id, statut = 'en-attente', extra = {}) => Object.assign({ cmdId: id, statut, adresse: '1 rue X 77400 Lagny', client: 'C' + id }, extra);
