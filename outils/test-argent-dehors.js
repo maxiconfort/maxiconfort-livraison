@@ -75,6 +75,24 @@ const page = (v, t, a) => { ctx.__v = v; ctx.__t = t === undefined ? T : t; ctx.
 const J = JSON.stringify(R);
 const C = calc(J);
 const mod = (f) => { const r = JSON.parse(J); f(r.commandes); return calc(r); };
+
+// ── C. BOUTIQUE SHOPIFY (v7.5.234) : ventes payées par les clients, pas encore versées par Shopify Payments ──
+console.log('\nC. BOUTIQUE SHOPIFY NOUS DOIT');
+const sh = (v, tm) => { ctx.__v = v; ctx.__t = tm === undefined ? T : tm; return vm.runInContext('argentShopifyAnalyser(__v, __t)', ctx); };
+const shHtml = (v, tm) => { ctx.__v = v; ctx.__t = tm === undefined ? T : tm; return vm.runInContext('argentShopifyHtml(__v, __t)', ctx); };
+const S0 = { releveAt: '2026-12-17T19:00:00Z', solde: 420.5, versements: [ { id: 'p1', date: '2026-12-18', statut: 'scheduled', montant: 600 }, { id: 'p2', date: '2026-12-17', statut: 'in_transit', montant: '250,25' }, { id: 'p0', date: '2026-12-10', statut: 'paid', montant: 900 } ] };
+const SH = sh(JSON.stringify(S0));
+test('dû Shopify = solde 420,50 + versements en route 600 + 250,25 = 1 270,75 (le versement « paid » est ignoré)', SH.ok && SH.total === 1270.75 && SH.versements.length === 2 && SH.enRoute === 850.25, SH);
+test('clé absente (undefined, null, vide) : ligne « à brancher », rien d\'inventé', [undefined, null, ''].every((x) => { const e = sh(x); return !e.ok && e.absent; }) && /à brancher/.test(shHtml(null)) && !/nous doit/.test(shHtml(undefined)));
+test('le bloc complet affiche la ligne Shopify après Leboncoin et garde les autres « à brancher »', (() => { ctx.__s = JSON.stringify(S0); vm.runInContext('_shopifyARecevoir = __s', ctx); const p = page(J); vm.runInContext('_shopifyARecevoir = undefined', ctx); return /Boutique Shopify nous doit/.test(p) && p.indexOf('Leboncoin nous doit') < p.indexOf('Boutique Shopify nous doit') && /TikTok Shop/.test(p) && /1\s?270,75/.test(p); })());
+test('format inattendu (tableau, nombre, texte non JSON) : « ? » avec la raison, jamais un zéro', ['[1]', '12', 'pas du json', '{"x":1}'].every((x) => { const e = sh(x); const h = shHtml(x); return !e.ok && !e.absent && />\?</.test(h) && /Chiffre inconnu/.test(h); }));
+test('solde illisible ou date du relevé absente / dans le futur : refusé', [ { ...S0, solde: 'abc' }, { ...S0, releveAt: undefined }, { ...S0, releveAt: '2026-12-18T20:00:00Z' }, { ...S0, versements: null } ].every((x) => !sh(x).ok));
+test('versement au statut inconnu, sans montant ou en double : à vérifier et NON compté', (() => { const e = sh({ ...S0, versements: [ { id: 'a', statut: 'bizarre', montant: 100 }, { id: 'b', statut: 'scheduled' }, { id: 'c', statut: 'scheduled', montant: 50 }, { id: 'c', statut: 'scheduled', montant: 50 } ] }); return e.ok && e.versements.length === 1 && e.enRoute === 50 && e.aVerifier.length === 3 && e.total === 470.5 && /au moins/.test(shHtml({ ...S0, versements: [ { statut: 'bizarre', montant: 100 } ] })); })());
+test('solde négatif : compté pour 0 (jamais un dû négatif) ; solde 0 sans versement = 0 €', sh({ ...S0, solde: -30, versements: [] }).total === 0 && sh({ ...S0, solde: 0, versements: [] }).total === 0);
+test('chiffre de plus de 6 h : signalé « ancien » ; récent : non', sh(S0, Date.parse('2026-12-18T02:00:00Z')).perime === true && sh(S0).perime === false && /Chiffre ancien/.test(shHtml(S0, Date.parse('2026-12-18T02:00:00Z'))));
+test('le dû Shopify n\'entre pas dans le dû Leboncoin (deux totaux séparés)', calc(J).total === 1478.5);
+test('sbLoadParametres range parametres.shopify_a_recevoir', /if \(r\.cle === 'shopify_a_recevoir'\) _shopifyARecevoir = r\.valeur;/.test(html));
+test('aucune ligne Shopify n\'est ajoutée au chiffre d\'affaires ni aux encaissements (le texte l\'indique)', /n\\'est pas compté dans le chiffre d\\'affaires ni dans les encaissements/.test(html));
 test('dû = « Paiement en attente » seulement : 199 + 1279,50 = 1478,50', C.ok && C.total === 1478.5 && C.nb === 2, C);
 test('un versement groupé par date (28/12 : 2 commandes)', C.versements.length === 1 && C.versements[0].date === '2026-12-28' && C.versements[0].nb === 2);
 test('colis envoyé à part (189), colis non reçu à part (349)', C.enRoute.montant === 189 && C.enRoute.nb === 1 && C.aRisque.montant === 349 && C.aRisque.nb === 1);
