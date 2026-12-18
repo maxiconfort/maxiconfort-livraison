@@ -108,6 +108,22 @@ export function optimOrdonnerCreneaux(allIdx, depotIdx, endpointIdx, ms, md, inf
   // le respect du créneau + l'attente si on arrive trop tôt) placer l'impératif à la bonne heure.
   var SEUIL_EPINGLE_MATIN = 12 * 60; // 12:00 — au-delà, pas d'épinglage forcé en 1er
   if (forced == null || bestDue > SEUIL_EPINGLE_MATIN) return meilleur(allIdx, depotIdx, startMin);
+  // v7.5.233 (18/12/2026, demande de Borhen, tournée T-199) : l'impératif n'est forcé en 1er QUE s'il est réellement MENACÉ. Avant, une
+  // simple note « avant midi » (client de Joinville) passait avant un client voisin du dépôt (Noisy) : aller-retour inutile. On calcule
+  // d'abord le meilleur ordre LIBRE avec l'heure de départ la plus tardive possible (dépôt à 10 h au plus tard, ou l'heure donnée si elle
+  // est plus tardive) ; s'il livre chaque impératif au moins MARGE_ECHEANCE minutes avant sa limite, on le garde.
+  var DEPART_LE_PLUS_TARD = 10 * 60, MARGE_ECHEANCE = 30;
+  var departPire = Math.max(startMin, DEPART_LE_PLUS_TARD);
+  var libre = meilleur(allIdx, depotIdx, departPire);
+  var menace = false, courantL = departPire, precL = depotIdx;
+  libre.forEach(function(mi){
+    courantL += (md[precL][mi] || 0);
+    var infL = infos[mi] || {};
+    if (infL.ready != null && courantL < infL.ready) courantL = infL.ready;
+    if (infL.due != null && courantL > infL.due - MARGE_ECHEANCE) menace = true;
+    courantL += dureeStop; precL = mi;
+  });
+  if (!menace) return libre;
   // Servir le plus urgent en 1er : heure de départ APRÈS l'avoir livré
   var rest = allIdx.filter(function(x){ return x !== forced; });
   var startApres = startMin + (md[depotIdx][forced] || 0);

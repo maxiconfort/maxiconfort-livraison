@@ -35,6 +35,29 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   const notes = ['IMPERATIF AVANT 9H30', 'entre 14h-16h', 'avant midi', ' à partir de 13h', 'appeler avant de livrer', 'code 4521', 'RDV 17h'];
   test('lecture des créneaux dans les notes identique à l\'appli', notes.every((t) => { ctx.__t = t; return JSON.stringify(algo.optimDetecterCreneau(t)) === JSON.stringify(vm.runInContext('optimDetecterCreneau(__t)', ctx)); }));
 
+  console.log('\n2 bis. ÉCHÉANCE MATINALE : FORCÉE EN 1ER SEULEMENT SI ELLE EST MENACÉE (tournée T-199 du 19/12, v7.5.233)');
+  {
+    // 0 dépôt Noisy, 1 Joinville (« AVANT MIDI »), 2 Noisy-le-Grand, 3 Villeneuve-le-Roi, 4 Bagneux, 5 domicile du livreur (Conflans). Minutes OSRM réelles.
+    const M = [[0,12,8,23,30,47],[11,0,15,18,22,47],[8,14,0,25,32,48],[23,19,25,0,23,57],[28,22,31,23,0,51],[48,46,49,58,52,0]];
+    const cJ = algo.optimDetecterCreneau('Livraison samedi AVANT MIDI (demande cliente). Paiement à la réception CB ou espèces.');
+    test('la note « AVANT MIDI » est bien lue comme une échéance à 12:00', cJ && cJ.creneauFin === '12:00', cJ);
+    const infos = { 1: { ready: null, due: 720 }, 2: {}, 3: {}, 4: {} };
+    for (const dep of [480, 540, 570, 600]) {
+      const o = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, infos, dep, 15);
+      test('T-199, départ ' + Math.floor(dep / 60) + 'h' + String(dep % 60).padStart(2, '0') + ' : Noisy (2) AVANT Joinville (1), plus d\'aller-retour', o.indexOf(2) < o.indexOf(1), o);
+    }
+    // échéance réellement menacée : « avant 10h30 » avec départ à 10 h -> reste forcée en 1er (comportement de sécurité conservé)
+    const serre = { 1: { ready: null, due: 630 }, 2: {}, 3: {}, 4: {} };
+    const o2 = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, serre, 600, 15);
+    test('échéance « avant 10h30 » menacée (départ 10 h) : le client reste en 1er', o2[0] === 1, o2);
+    const o3 = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, { 1: { ready: null, due: 570 }, 2: {}, 3: {}, 4: {} }, 480, 15);
+    test('échéance « avant 9h30 » : le client reste en 1er (sécurité)', o3[0] === 1, o3);
+    // même résultat dans l'appli (copie textuelle) que dans le module serveur
+    ctx.__M = M; ctx.__I = infos;
+    const oa = Array.from(vm.runInContext('optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, __M, __M, __I, 480, 15)', ctx));
+    test('appli = serveur sur le cas T-199', JSON.stringify(oa) === JSON.stringify(algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, infos, 480, 15)), oa);
+  }
+
   console.log('\n3. QUAND ORDONNER (pourquoiIgnorer)');
   const aj = '2026-12-16';
   const stop = (id, statut = 'en-attente', extra = {}) => Object.assign({ cmdId: id, statut, adresse: '1 rue X 77400 Lagny', client: 'C' + id }, extra);
