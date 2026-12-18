@@ -79,59 +79,51 @@ export function optimAmeliorerCreneaux(ordre, ms, md, depotIdx, endpointIdx, inf
 // propres créneaux). S'il n'y a aucun impératif à échéance, optimisation normale (2 départs
 // -> meilleur). allIdx = indices matrice des stops (1..N). depotIdx=départ, endpointIdx=arrivée.
 export function optimOrdonnerCreneaux(allIdx, depotIdx, endpointIdx, ms, md, infos, startMin, dureeStop) {
-  function cout(o, dep, st){ return optimCoutCreneaux(o, ms, md, dep, endpointIdx, infos, st, dureeStop); }
-  function meilleur(cand, dep, st){
+  // meilleur(cand, dep, st, inf) : meilleur ordre de cand (plus proche voisin et tri par échéance, puis 2-opt et or-opt) vu les heures limites inf
+  function meilleur(cand, dep, st, inf){
+    inf = inf || infos;
     if (!cand.length) return [];
+    function cout(o){ return optimCoutCreneaux(o, ms, md, dep, endpointIdx, inf, st, dureeStop); }
     var nn  = optimNearestNeighbor(cand, dep, ms);
     var ech = cand.slice().sort(function(a, b){
-      var da = (infos[a] && infos[a].due != null) ? infos[a].due : 99999;
-      var db = (infos[b] && infos[b].due != null) ? infos[b].due : 99999;
+      var da = (inf[a] && inf[a].due != null) ? inf[a].due : 99999;
+      var db = (inf[b] && inf[b].due != null) ? inf[b].due : 99999;
       return da - db;
     });
-    var o1 = optimAmeliorerCreneaux(nn,  ms, md, dep, endpointIdx, infos, st, dureeStop);
-    var o2 = optimAmeliorerCreneaux(ech, ms, md, dep, endpointIdx, infos, st, dureeStop);
-    return cout(o1, dep, st) <= cout(o2, dep, st) ? o1 : o2;
+    var o1 = optimAmeliorerCreneaux(nn,  ms, md, dep, endpointIdx, inf, st, dureeStop);
+    var o2 = optimAmeliorerCreneaux(ech, ms, md, dep, endpointIdx, inf, st, dureeStop);
+    return cout(o1) <= cout(o2) ? o1 : o2;
   }
-  // Impératif le plus serré = plus petite FIN de créneau (tie-break : début le plus tôt)
-  var forced = null, bestDue = Infinity, bestReady = Infinity;
-  allIdx.forEach(function(mi){
-    var inf = infos[mi];
-    if (inf && inf.due != null) {
-      var rd = inf.ready != null ? inf.ready : 0;
-      if (inf.due < bestDue || (inf.due === bestDue && rd < bestReady)) { bestDue = inf.due; bestReady = rd; forced = mi; }
-    }
-  });
-  // v7.5.93 : on n'EPINGLE l'impératif en 1ère position QUE s'il est MATINAL (créneau qui
-  // se termine avant ~midi). Pour un créneau d'APRES-MIDI (ex 13h-16h), l'épingler en 1er
-  // gâchait la matinée et créait un zigzag (la tournée démarrait l'après-midi par ce client).
-  // Dans ce cas on laisse l'optimisation par fenêtres horaires (optimAmeliorerCreneaux gère
-  // le respect du créneau + l'attente si on arrive trop tôt) placer l'impératif à la bonne heure.
-  var SEUIL_EPINGLE_MATIN = 12 * 60; // 12:00 — au-delà, pas d'épinglage forcé en 1er
-  if (forced == null || bestDue > SEUIL_EPINGLE_MATIN) return meilleur(allIdx, depotIdx, startMin);
-  // v7.5.233 (18/12/2026, demande de Borhen, tournée T-199) : l'impératif n'est forcé en 1er QUE s'il est réellement MENACÉ. Avant, une
-  // simple note « avant midi » (client de Joinville) passait avant un client voisin du dépôt (Noisy) : aller-retour inutile. On calcule
-  // d'abord le meilleur ordre LIBRE avec l'heure de départ la plus tardive possible (dépôt à 10 h au plus tard, ou l'heure donnée si elle
-  // est plus tardive) ; s'il livre chaque impératif au moins MARGE_ECHEANCE minutes avant sa limite, on le garde.
+  // Impératifs MATINAUX = ceux dont la FIN de créneau est avant ~midi. Un créneau d'APRÈS-MIDI (ex 13h-16h) n'est jamais épinglé en 1er
+  // (v7.5.93 : gâchait la matinée) : l'optimisation par fenêtres horaires le place à la bonne heure.
+  var SEUIL_EPINGLE_MATIN = 12 * 60; // 12:00
+  var matinaux = allIdx.filter(function(mi){ return infos[mi] && infos[mi].due != null && infos[mi].due <= SEUIL_EPINGLE_MATIN; });
+  if (!matinaux.length) return meilleur(allIdx, depotIdx, startMin);
+  // v7.5.233 (18/12/2026, demande de Borhen, tournée T-199 ; avis chatgpt-review sur 7f95f9a : plusieurs heures limites) : l'impératif
+  // matinal n'est mis en 1er QUE si l'ordre logique ne tient pas son heure limite. Avant (v7.5.77), le plus serré passait toujours en 1er :
+  // une note « avant midi » à Joinville faisait passer ce client avant un client de Noisy voisin du dépôt (aller-retour inutile).
+  // On compare, au départ le plus tardif possible (dépôt à 10 h au plus tard, ou l'heure donnée si elle est plus tardive) et avec
+  // MARGE_ECHEANCE minutes de marge sur chaque heure limite : (a) l'ordre LIBRE, (b) pour chaque impératif matinal, un ordre où il passe
+  // en 1er. On garde celui qui tient le mieux TOUTES les heures limites ensemble (retard avec marge, le plus petit), puis le trajet le
+  // plus court ; à égalité, l'ordre libre (le plus logique) est gardé.
   var DEPART_LE_PLUS_TARD = 10 * 60, MARGE_ECHEANCE = 30;
   var departPire = Math.max(startMin, DEPART_LE_PLUS_TARD);
-  var libre = meilleur(allIdx, depotIdx, departPire);
-  var menace = false, courantL = departPire, precL = depotIdx;
-  libre.forEach(function(mi){
-    courantL += (md[precL][mi] || 0);
-    var infL = infos[mi] || {};
-    if (infL.ready != null && courantL < infL.ready) courantL = infL.ready;
-    if (infL.due != null && courantL > infL.due - MARGE_ECHEANCE) menace = true;
-    courantL += dureeStop; precL = mi;
+  var infosM = {};
+  Object.keys(infos).forEach(function(k){
+    var i = infos[k] || {};
+    infosM[k] = { ready: i.ready != null ? i.ready : null, due: i.due != null ? i.due - MARGE_ECHEANCE : null };
   });
-  if (!menace) return libre;
-  // Servir le plus urgent en 1er : heure de départ APRÈS l'avoir livré
-  var rest = allIdx.filter(function(x){ return x !== forced; });
-  var startApres = startMin + (md[depotIdx][forced] || 0);
-  if (infos[forced] && infos[forced].ready != null && startApres < infos[forced].ready) startApres = infos[forced].ready;
-  startApres += dureeStop;
-  // Optimiser le reste avec « départ » = le stop forcé
-  var restOpt = meilleur(rest, forced, startApres);
-  return [forced].concat(restOpt);
+  function coutM(o){ return optimCoutCreneaux(o, ms, md, depotIdx, endpointIdx, infosM, departPire, dureeStop); }
+  var meilleurOrdre = meilleur(allIdx, depotIdx, departPire, infosM), meilleurCout = coutM(meilleurOrdre);
+  matinaux.forEach(function(f){
+    var rest = allIdx.filter(function(x){ return x !== f; });
+    var apres = departPire + (md[depotIdx][f] || 0);
+    if (infosM[f] && infosM[f].ready != null && apres < infosM[f].ready) apres = infosM[f].ready;
+    apres += dureeStop;
+    var cand = [f].concat(meilleur(rest, f, apres, infosM)), c = coutM(cand);
+    if (c < meilleurCout - 0.01) { meilleurOrdre = cand; meilleurCout = c; }
+  });
+  return meilleurOrdre;
 }
 
 export function optimDetecterCreneau(texte) {

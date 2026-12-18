@@ -52,6 +52,28 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
     test('échéance « avant 10h30 » menacée (départ 10 h) : le client reste en 1er', o2[0] === 1, o2);
     const o3 = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, { 1: { ready: null, due: 570 }, 2: {}, 3: {}, 4: {} }, 480, 15);
     test('échéance « avant 9h30 » : le client reste en 1er (sécurité)', o3[0] === 1, o3);
+    // avis chatgpt-review sur 7f95f9a : PLUSIEURS heures limites. Garantie testée sur toutes les combinaisons : dès qu'un ordre tient TOUTES
+    // les heures limites matinales avec 30 min de marge (départ au plus tard 10 h), l'ordre rendu les tient aussi.
+    {
+      const perms = (a) => (a.length < 2 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+      const P = perms([1, 2, 3, 4]);
+      const tient = (o, inf, dep) => { let c = dep, p = 0; for (const k of o) { c += M[p][k]; const d = inf[k] && inf[k].due; if (d != null && c > d - 30) return false; c += 15; p = k; } return true; };
+      const dues = [null, 600, 630, 660, 690, 720];
+      let faisables = 0, tenus = 0; const rates = [];
+      for (const dep of [480, 540, 600]) for (const d1 of dues) for (const d2 of dues) for (const d3 of dues) for (const d4 of dues) {
+        if (![d1, d2, d3, d4].some((d) => d != null)) continue;
+        const inf = { 1: { ready: null, due: d1 }, 2: { ready: null, due: d2 }, 3: { ready: null, due: d3 }, 4: { ready: null, due: d4 } };
+        const pire = Math.max(dep, 600);
+        if (!P.some((o) => tient(o, inf, pire))) continue;
+        faisables++;
+        const o = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, inf, dep, 15);
+        if (tient(o, inf, pire)) tenus++; else rates.push([dep, d1, d2, d3, d4, o.join('')].join(','));
+      }
+      test('plusieurs heures limites : toutes tenues avec marge dès que c\'est possible (' + tenus + '/' + faisables + ' combinaisons)', faisables > 200 && tenus === faisables, rates.slice(0, 5));
+    }
+    // cas de l'avis : Noisy « avant 10h50 » (tenue seulement en tête) et Bagneux « avant 11h10 » : on met Noisy d'abord, pas le client le plus lointain
+    const oA = algo.optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, M, M, { 1: {}, 2: { ready: null, due: 650 }, 3: {}, 4: { ready: null, due: 670 } }, 540, 15);
+    test('deux heures limites (Noisy 10h50, Bagneux 11h10) : Noisy d\'abord', oA[0] === 2, oA);
     // même résultat dans l'appli (copie textuelle) que dans le module serveur
     ctx.__M = M; ctx.__I = infos;
     const oa = Array.from(vm.runInContext('optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, __M, __M, __I, 480, 15)', ctx));
