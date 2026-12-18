@@ -18732,7 +18732,7 @@ var _shopifyARecevoir;                    // valeur brute de parametres.shopify_
 var ARGENT_SHOPIFY_STATUTS_EN_ROUTE = ['scheduled', 'in_transit', 'pending'];
 var ARGENT_SHOPIFY_AGE_MAX_H = 6;          // le cerveau remet le chiffre à jour toutes les heures : au-delà de 6 h il est signalé « ancien »
 function argentShopifyAnalyser(valeur, maintenantMs) {
-  var ev = { ok: false, absent: false, raison: '', releveAt: '', perime: false, solde: 0, negatif: false, enRetard: 0, versements: [], total: 0, aVerifier: [] };
+  var ev = { ok: false, absent: false, somme: 0, incoherent: false, raison: '', releveAt: '', perime: false, solde: 0, negatif: false, enRetard: 0, versements: [], total: 0, aVerifier: [] };
   if (valeur === undefined || valeur === null || valeur === '') { ev.absent = true; return ev; }
   var r = valeur;
   if (typeof r === 'string') { try { r = JSON.parse(r); } catch (e) { ev.raison = 'texte illisible'; return ev; } }
@@ -18762,6 +18762,8 @@ function argentShopifyAnalyser(valeur, maintenantMs) {
     if (id) vus[id] = true;                                      // marqué « vu » seulement APRÈS validation (une ligne invalide n'écarte pas la bonne)
     ev.versements.push({ date: d, statut: st, montant: caisseR2(m) });
   });
+  ev.somme = caisseR2(ev.versements.reduce(function(s, v) { return s + v.montant; }, 0));
+  ev.incoherent = ev.somme > Math.max(0, ev.solde) + 0.005;   // (avis sur fd895e1) des versements annoncés plus gros que le solde ne peuvent pas y être « déjà compris »
   ev.total = caisseR2(Math.max(0, ev.solde));                    // le dû = le solde seul ; négatif = 0 € dû, signalé à part
   ev.ok = true;
   return ev;
@@ -18780,7 +18782,8 @@ function argentShopifyHtml(valeur, maintenantMs) {
     ligne('💳 Ventes payées par les clients, pas encore versées par Shopify', fr(ev.total)) +
     (ev.negatif ? ligne('⚠️ Solde négatif chez Shopify (' + fr(ev.solde) + ') : sera retenu sur les prochains versements', '', 'var(--ora)') : '') +
     (ev.enRetard > 0 ? ligne('⏳ dont date de versement prévue déjà passée, à vérifier chez Shopify', fr(ev.enRetard), 'var(--ora)') : '') +
-    ev.versements.map(function(v) { return ligne((v.statut === 'in_transit' ? '🚚 Versement en route' : '📅 Versement annoncé') + (v.date ? ' le ' + jj(v.date) : '') + ' <span style="color:var(--t3)">(déjà compris dans le montant ci-dessus)</span>', fr(v.montant), 'var(--t3)'); }).join('') +
+    (ev.incoherent ? ligne('⚠️ Incohérence : les versements annoncés (' + fr(ev.somme) + ') dépassent le solde (' + fr(ev.solde) + ') : on ne sait pas s\'ils y sont compris, détail à vérifier chez Shopify', '', 'var(--ora)') : '') +
+    ev.versements.map(function(v) { return ligne((v.statut === 'in_transit' ? '🚚 Versement en route' : '📅 Versement annoncé') + (v.date ? ' le ' + jj(v.date) : '') + (ev.incoherent ? ' <span style="color:var(--t3)">(détail indicatif)</span>' : ' <span style="color:var(--t3)">(déjà compris dans le montant ci-dessus)</span>'), fr(v.montant), 'var(--t3)'); }).join('') +
     '<div style="font-size:11px;color:' + (ev.perime ? '#A65A00' : 'var(--t3)') + ';padding-top:6px">' + (ev.perime ? '⚠️ Chiffre ancien' : 'Chiffre') + ' lu chez Shopify Payments le ' + quand + '. Argent déjà payé par les clients : il n\'est pas compté dans le chiffre d\'affaires ni dans les encaissements.</div>' +
     (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' versement' + (ev.aVerifier.length > 1 ? 's' : '') + ' à vérifier (' + (ev.aVerifier.length > 1 ? 'non ajoutés' : 'non ajouté') + ' au total, qui vient du solde seul) : ' + _argentEchappe(argentRaisonsTexte(ev.aVerifier)) + '</div>' : '') + '</div>';
 }

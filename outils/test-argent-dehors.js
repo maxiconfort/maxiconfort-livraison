@@ -106,6 +106,11 @@ test('aucun calcul du chiffre d\'affaires ni des encaissements ne lit le relevé
   return ou.length > 0 && ou.every((x) => permis.test(x));
 })());
 test('les messages Shopify ne disent plus « au moins » ni « non compté » : le total est le solde seul', (() => { const h = shHtml({ ...S0, versements: [ { id: 'a', statut: 'bizarre', montant: 100 } ] }); return !/au moins/.test(h) && !/non compté/.test(h) && /au total, qui vient du solde seul/.test(h); })());
+test('versements annoncés plus gros que le solde (850,25 > 420,50) : incohérence signalée, plus de « déjà compris » ; cas cohérent (100 + 50 <= 420,50) : « déjà compris » et pas d\'alerte (avis sur fd895e1)', (() => {
+  const bad = shHtml(S0), e = sh(S0), okc = { ...S0, versements: [ { id: 'a', date: '2026-12-18', statut: 'scheduled', montant: 100 }, { id: 'b', date: '2026-12-19', statut: 'in_transit', montant: 50 } ] };
+  const good = shHtml(okc), g = sh(okc);
+  return e.incoherent === true && e.somme === 850.25 && e.total === 420.5 && /Incohérence/.test(bad) && !/déjà compris/.test(bad) && g.incoherent === false && g.somme === 150 && /déjà compris/.test(good) && !/Incohérence/.test(good);
+})());
 test('aucune ligne Shopify n\'est ajoutée au chiffre d\'affaires ni aux encaissements (le texte l\'indique)', /n\\'est pas compté dans le chiffre d\\'affaires ni dans les encaissements/.test(html));
 test('dû = « Paiement en attente » seulement : 199 + 1279,50 = 1478,50', C.ok && C.total === 1478.5 && C.nb === 2, C);
 test('un versement groupé par date (28/12 : 2 commandes)', C.versements.length === 1 && C.versements[0].date === '2026-12-28' && C.versements[0].nb === 2);
