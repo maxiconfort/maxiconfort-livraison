@@ -90,6 +90,24 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
       test('ordre libre qui tient toutes les limites avec marge : gardé (4 en tête, pas le client 1 forcé en 1er)', JSON.stringify(o5) === '[4,1,2,3]' && reel(o5, 480, 0) === 0 && reel(o5, 600, 30) === 0, o5);
       test('… et l\'ordre « client 1 en 1er » respecterait aussi les limites (le test distingue bien les deux cas)', reel([1, 4, 3, 2], 480, 0) === 0 && reel([1, 4, 3, 2], 600, 30) === 0);
     }
+    // avis chatgpt-review sur 748fa5d, point 1 : départ APRÈS 10 h — l'heure réelle sert au calcul de la marge (cas cherché sur matrices
+    // aléatoires : avec un départ « figé à 10 h », l'ordre rendu était [3,2,1], qui dépasse la marge de la limite 11h48 quand on part à 11 h)
+    {
+      const M6 = [[0,5,13,16,6],[3,0,22,25,11],[23,5,0,21,21],[22,24,15,0,27],[4,11,6,20,0]];
+      const inf6 = { 1: {}, 2: { ready: null, due: 708 }, 3: {} };
+      const marge6 = (o, dep) => { let c = dep, p = 0, r = 0; for (const k of o) { c += M6[p][k]; const d = inf6[k] && inf6[k].due; if (d != null && c > d - 30) r += c - (d - 30); c += 15; p = k; } return r; };
+      const o6 = algo.optimOrdonnerCreneaux([1, 2, 3], 0, 4, M6, M6, inf6, 660, 15);
+      test('départ à 11 h (après 10 h) : la marge de 30 min est calculée avec l\'heure réelle ([2,3,1] ; [3,2,1] la dépasserait)', JSON.stringify(o6) === '[2,3,1]' && marge6(o6, 660) === 0 && marge6([3, 2, 1], 660) > 0, o6);
+    }
+    // avis chatgpt-review sur 748fa5d, point 2 : ATTENTE avant l'ouverture d'un créneau. Client 1 « à partir de 11 h » (ouvre à 11 h), client 2 « avant 11h40 » :
+    // passer par le client 1 d'abord fait attendre jusqu'à 11 h, puis le client 2 arrive trop tard (avec marge) ; le client 2 doit passer en 1er.
+    {
+      const M7 = [[0, 5, 5, 40], [5, 0, 10, 40], [5, 10, 0, 40], [40, 40, 40, 0]];
+      const inf7 = { 1: { ready: 660, due: null }, 2: { ready: null, due: 700 } };
+      const attente = (o, dep) => { let c = dep, p = 0, r = 0; for (const k of o) { c += M7[p][k]; const i = inf7[k]; if (i.ready != null && c < i.ready) c = i.ready; if (i.due != null && c > i.due - 30) r += c - (i.due - 30); c += 15; p = k; } return r; };
+      const o7 = algo.optimOrdonnerCreneaux([1, 2], 0, 3, M7, M7, inf7, 600, 15);
+      test('attente avant l\'ouverture d\'un créneau : le client à limite proche passe d\'abord ([2,1]) ; [1,2] le ferait arriver trop tard avec marge', JSON.stringify(o7) === '[2,1]' && attente(o7, 600) === 0 && attente([1, 2], 600) > 0, o7);
+    }
     // même résultat dans l'appli (copie textuelle) que dans le module serveur
     ctx.__M = M; ctx.__I = infos;
     const oa = Array.from(vm.runInContext('optimOrdonnerCreneaux([1, 2, 3, 4], 0, 5, __M, __M, __I, 480, 15)', ctx));
