@@ -164,7 +164,7 @@ grant execute on function public.liv_regulariser_couts(text, boolean) to anon;  
 -- (action « liaison_piece »). Le coût se complète ensuite par liv_regulariser_couts (jamais ici).
 create or replace function public.liv_relier_pieces(p_liens jsonb, p_appliquer boolean default false) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare l jsonb; v_id bigint; v_prod text; q record; v_nom text; v_rev numeric; v_st text; v_out jsonb := '[]'::jsonb; v_n integer := 0; v_ref integer := 0;
+declare l jsonb; v_id bigint; v_prod text; q record; v_nom text; v_rev numeric; v_st text; v_out jsonb := '[]'::jsonb; v_n integer := 0; v_ref integer := 0; v_w integer;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if p_liens is null or jsonb_typeof(p_liens) <> 'array' or jsonb_array_length(p_liens) = 0 or jsonb_array_length(p_liens) > 50 then
@@ -189,12 +189,18 @@ begin
     if v_st = 'reliable' and (q.provenance is null or q.provenance = 'depot') then
       select prix_revient_ht into v_rev from public.produits_revient where produit_id = v_prod; end if;
     if v_st = 'reliable' then
-      v_n := v_n + 1;
       if p_appliquer then
         update public.commande_pieces set produit_id = v_prod where id = v_id and produit_id is null;
-        perform interne.l041_journal('liaison_piece', q.cmd_id, v_id, null, null,
-          jsonb_build_object('avant', jsonb_build_object('produit_id', null), 'apres', jsonb_build_object('produit_id', v_prod, 'nom', v_nom), 'libelle', q.libelle));
-      end if;
+        get diagnostics v_w = row_count;
+        if v_w = 1 then
+          v_n := v_n + 1;
+          perform interne.l041_journal('liaison_piece', q.cmd_id, v_id, null, null,
+            jsonb_build_object('avant', jsonb_build_object('produit_id', null), 'apres', jsonb_build_object('produit_id', v_prod, 'nom', v_nom), 'libelle', q.libelle));
+        else
+          -- liée entre-temps par une autre session : rien n'est écrit ni journalisé, la liaison existante est conservée
+          v_st := 'deja_reliee'; v_ref := v_ref + 1;
+        end if;
+      else v_n := v_n + 1; end if;
     else v_ref := v_ref + 1; end if;
     v_out := v_out || jsonb_build_array(jsonb_build_object('piece_id', v_id, 'cmd_id', q.cmd_id, 'libelle', q.libelle, 'produit_avant', q.produit_id,
       'produit_apres', case when v_st = 'reliable' then v_prod end, 'fiche', v_nom, 'prix_revient_ht', v_rev, 'statut', v_st));
@@ -233,7 +239,8 @@ begin
     update public.pieces_couts set cout_ht = p_cout_ht, source = 'revient' where piece_id = q.id and cycle = q.cycle and cout_ht is null and source = 'inconnu';
     get diagnostics v_n = row_count;
     perform set_config('l053.regul', '', true);
-    if v_n = 1 then
+    if v_n <> 1 then v_st := 'cout_deja_connu';   -- rempli entre-temps par une autre session : rien n'est journalisé
+    else
       perform interne.l041_journal('regularisation_cout_manuel', q.cmd_id, q.id, null, p_cout_ht,
         jsonb_build_object('motif', btrim(p_motif), 'libelle', q.libelle, 'cycle', q.cycle,
           'avant', jsonb_build_object('cout_ht', null, 'source', 'inconnu'), 'apres', jsonb_build_object('cout_ht', p_cout_ht, 'source', 'revient', 'saisi_par_admin', true)));
