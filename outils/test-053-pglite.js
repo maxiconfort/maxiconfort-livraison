@@ -145,11 +145,37 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   r = await rpc('admin', "public.liv_regulariser_couts('2026-12-10', true)");
   test('fiche #C2 dont le prix devient connu : complétée à son tour (80), #C3 toujours non reliée', r.pieces_ecrites === 1 && n((await cout(p2)).cout_ht) === 80 && (await cout(p3)).cout_ht === null, r);
 
+  console.log('\n6 bis. LIAISON EXPLICITE DES PIÈCES SANS PRODUIT, PUIS RÉGULARISATION DU COÛT');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pc1', 'Matelas fictif C', 'Matelas', 300, 5)");
+  await q(P, "insert into public.produits_revient (produit_id, prix_revient_ht, methode) values ('pc1', 70, 'test')");
+  const L = (...a) => JSON.stringify(a);
+  const p7 = await cmd('#C7', { transp: 'GLS', produit: null }), p8 = await cmd('#C8', { date: '2026-12-05', produit: null });
+  let lr = await rpc('collab', 'public.liv_relier_pieces($1::jsonb, false)', [L({ piece_id: p3, produit_id: 'pc1' })]);
+  test('liaison : collaborateur refusé', lr.erreur === 'admin_requis');
+  test('liaison : liste vide / mal formée refusée', (await rpc('admin', "public.liv_relier_pieces('[]'::jsonb, false)")).erreur === 'liens_invalides'
+    && (await rpc('admin', 'public.liv_relier_pieces($1::jsonb, false)', [L({ piece_id: 'x', produit_id: 'pc1' })])).erreur === 'liens_invalides');
+  lr = await rpc('admin', 'public.liv_relier_pieces($1::jsonb, false)', [L({ piece_id: p3, produit_id: 'pc1' }, { piece_id: p1, produit_id: 'pc1' }, { piece_id: p7, produit_id: 'pc1' },
+    { piece_id: p8, produit_id: 'pc1' }, { piece_id: p3, produit_id: 'inexistant' }, { piece_id: 999999, produit_id: 'pc1' })]);
+  const st = (id, i) => lr.pieces.filter((x) => x.piece_id === id)[i || 0].statut;
+  test('aperçu : #C3 reliable (prix de revient 70 annoncé) ; déjà reliée, GLS, avant la date, fiche inconnue, pièce inconnue : REFUSÉES',
+    st(p3) === 'reliable' && n(lr.pieces[0].prix_revient_ht) === 70 && st(p1) === 'deja_reliee' && st(p7) === 'hors_perimetre' && st(p8) === 'hors_perimetre' && st(p3, 1) === 'fiche_introuvable' && st(999999) === 'piece_introuvable', lr);
+  test('aperçu : RIEN d\'écrit (produit_id de #C3 toujours vide)', (await un(P, 'select produit_id from public.commande_pieces where id = $1', [p3])).produit_id === null);
+  lr = await rpc('admin', 'public.liv_relier_pieces($1::jsonb, true)', [L({ piece_id: p3, produit_id: 'pc1' }, { piece_id: p1, produit_id: 'pc1' })]);
+  test('application : #C3 reliée à la fiche choisie, #C1 (déjà reliée) intacte', lr.reliables === 1 && (await un(P, 'select produit_id from public.commande_pieces where id = $1', [p3])).produit_id === 'pc1'
+    && (await un(P, 'select produit_id from public.commande_pieces where id = $1', [p1])).produit_id === 'pa');
+  const jl = await q(P, "select action, details from public.drop_journal where action like 'liaison_piece%' order by id");
+  test('journal : liaison avant (vide) / après (fiche) + ligne de lot', jl.length === 2 && jl[0].details.avant.produit_id === null && jl[0].details.apres.produit_id === 'pc1');
+  lr = await rpc('admin', 'public.liv_relier_pieces($1::jsonb, true)', [L({ piece_id: p3, produit_id: 'pa' })]);
+  test('rejouée vers une AUTRE fiche : refusée (jamais de changement d\'une liaison existante)', lr.reliables === 0 && lr.pieces[0].statut === 'deja_reliee' && (await un(P, 'select produit_id from public.commande_pieces where id = $1', [p3])).produit_id === 'pc1');
+  r = await rpc('admin', "public.liv_regulariser_couts('2026-12-10', true)");
+  test('puis régularisation : le coût de #C3 devient 70 (prix de revient de la fiche reliée)', r.pieces_ecrites === 1 && n((await cout(p3)).cout_ht) === 70 && (await cout(p3)).source === 'revient', r);
+
   console.log('\n7. RETOUR ARRIÈRE PUIS 053 DE NOUVEAU');
   err = await appliquer('retour', lire('retours/053_regularisation_couts_retour.sql'));
   test('retour arrière appliqué', err === null, err);
   test('fonction supprimée ; déclencheur d\'origine rétabli (aucune modification, même de #C3)', (await q(P, "select 1 as x from pg_proc where proname = 'liv_regulariser_couts'")).length === 0
     && await q(P, "update public.pieces_couts set cout_ht = 5, source = 'revient' where piece_id = $1", [p3]).then(() => false, () => true));
+  test('liv_relier_pieces supprimée aussi', (await q(P, "select 1 as x from pg_proc where proname = 'liv_relier_pieces'")).length === 0);
   test('les coûts déjà complétés restent (100 et 80)', n((await cout(p1)).cout_ht) === 100 && n((await cout(p2)).cout_ht) === 80);
   err = await appliquer('053 ter', lire('migrations/053_regularisation_couts.sql'));
   test('053 réappliquée après le retour', err === null, err);

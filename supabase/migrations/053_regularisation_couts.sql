@@ -16,6 +16,7 @@
 --   * déclencheur pieces_couts_fige : mêmes interdictions (ni suppression, ni modification) SAUF la modification faite par cette
 --     fonction (marqueur l053.regul posé le temps de l'écriture) d'un coût VIDE « inconnu » vers un coût connu. Aucune autre
 --     colonne ne bouge ; un coût connu ne peut JAMAIS être changé, même par la fonction.
+--   * public.liv_relier_pieces(p_liens jsonb, p_appliquer boolean default false) : liaison EXPLICITE (pièce par pièce, choisie par l'administrateur) d'une pièce livrée sans produit vers une fiche existante ; aperçu par défaut ; journal « liaison_piece ».
 -- Rien n'est appliqué par ce fichier : il ne crée que la fonction et le déclencheur. Aucune donnée n'est touchée à l'installation.
 --
 -- RETOUR ARRIÈRE : supabase/retours/053_regularisation_couts_retour.sql (supprime la fonction, remet le déclencheur d'origine).
@@ -154,6 +155,56 @@ end $$;
 revoke all on function public.liv_regulariser_couts(text, boolean) from public, anon, authenticated;
 grant execute on function public.liv_regulariser_couts(text, boolean) to anon;   -- rôle administrateur vérifié dans la fonction
 
+
+-- LIAISON EXPLICITE de pièces livrées sans produit (produit_id NULL) : l'administrateur donne lui-même, pièce par pièce, la fiche
+-- (p_liens = [{"piece_id": 1, "produit_id": "pr10"}, …]) ; rien n'est deviné. Aperçu par défaut (n'écrit rien) ; application :
+-- ne relie QUE une pièce livrée (Ranou, depuis le 08/12/2026) dont le produit est VIDE, vers une fiche existante ; journal
+-- (action « liaison_piece »). Le coût se complète ensuite par liv_regulariser_couts (jamais ici).
+create or replace function public.liv_relier_pieces(p_liens jsonb, p_appliquer boolean default false) returns json
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare l jsonb; v_id bigint; v_prod text; q record; v_nom text; v_rev numeric; v_st text; v_out jsonb := '[]'::jsonb; v_n integer := 0; v_ref integer := 0;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  if p_liens is null or jsonb_typeof(p_liens) <> 'array' or jsonb_array_length(p_liens) = 0 or jsonb_array_length(p_liens) > 50 then
+    return json_build_object('ok', false, 'erreur', 'liens_invalides'); end if;
+  for l in select x from jsonb_array_elements(p_liens) x loop
+    if jsonb_typeof(l) <> 'object' or coalesce(l ->> 'piece_id', '') !~ '^\d{1,15}$' or coalesce(l ->> 'produit_id', '') = '' then
+      return json_build_object('ok', false, 'erreur', 'liens_invalides'); end if;
+  end loop;
+  for l in select x from jsonb_array_elements(p_liens) x loop
+    v_id := (l ->> 'piece_id')::bigint; v_prod := l ->> 'produit_id';
+    select qq.id, qq.cmd_id, qq.libelle, qq.produit_id, qq.provenance, qq.livraison, c.statut, c.date_livraison, c.transporteur into q
+      from public.commande_pieces qq join public.commandes c on c.id = qq.cmd_id where qq.id = v_id;
+    select nom into v_nom from public.produits where id = v_prod;
+    v_st := case when q.id is null then 'piece_introuvable'
+                 when q.produit_id is not null then 'deja_reliee'
+                 when v_nom is null then 'fiche_introuvable'
+                 when coalesce(q.livraison, 'livree') <> 'livree' or coalesce(q.statut, '') not in ('livré', 'livre')
+                      or q.cmd_id like '#TEST%' or q.date_livraison < '2026-12-08'
+                      or upper(coalesce(nullif(btrim(q.transporteur), ''), 'RANOU')) <> 'RANOU' then 'hors_perimetre'
+                 else 'reliable' end;
+    v_rev := null;
+    if v_st = 'reliable' and (q.provenance is null or q.provenance = 'depot') then
+      select prix_revient_ht into v_rev from public.produits_revient where produit_id = v_prod; end if;
+    if v_st = 'reliable' then
+      v_n := v_n + 1;
+      if p_appliquer then
+        update public.commande_pieces set produit_id = v_prod where id = v_id and produit_id is null;
+        perform interne.l041_journal('liaison_piece', q.cmd_id, v_id, null, null,
+          jsonb_build_object('avant', jsonb_build_object('produit_id', null), 'apres', jsonb_build_object('produit_id', v_prod, 'nom', v_nom), 'libelle', q.libelle));
+      end if;
+    else v_ref := v_ref + 1; end if;
+    v_out := v_out || jsonb_build_array(jsonb_build_object('piece_id', v_id, 'cmd_id', q.cmd_id, 'libelle', q.libelle, 'produit_avant', q.produit_id,
+      'produit_apres', case when v_st = 'reliable' then v_prod end, 'fiche', v_nom, 'prix_revient_ht', v_rev, 'statut', v_st));
+  end loop;
+  if p_appliquer then
+    perform interne.l041_journal('liaison_pieces_lot', null, null, null, null, jsonb_build_object('reliees', v_n, 'refusees', v_ref));
+  end if;
+  return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'reliables', v_n, 'refusees', v_ref, 'pieces', v_out::json);
+end $$;
+revoke all on function public.liv_relier_pieces(jsonb, boolean) from public, anon, authenticated;
+grant execute on function public.liv_relier_pieces(jsonb, boolean) to anon;   -- rôle administrateur vérifié dans la fonction
+
 do $$ begin
-  if to_regprocedure('public.liv_regulariser_couts(text, boolean)') is null then raise exception '053 : fonction absente'; end if;
+  if to_regprocedure('public.liv_regulariser_couts(text, boolean)') is null or to_regprocedure('public.liv_relier_pieces(jsonb, boolean)') is null then raise exception '053 : fonction absente'; end if;
 end $$;
