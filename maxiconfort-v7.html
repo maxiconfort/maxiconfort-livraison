@@ -6738,7 +6738,7 @@ function encStockBarresHtml(liste, categorie) {
     '<div style="font-size:13px;font-weight:800;color:var(--t2);text-transform:uppercase">📦 Stock d\'un coup d\'œil</div>' +
     '<select aria-label="Catégorie" onchange="encStockCat=this.value;encSimpleRendre()" style="padding:6px;border-radius:8px;border:1px solid var(--brd);background:var(--card);color:var(--text);font-family:var(--font)"><option value="">Toutes les catégories</option>' +
     d.cats.map(function(c) { return '<option value="' + dropEchap(c) + '"' + (c === cat ? ' selected' : '') + '>' + dropEchap(c) + '</option>'; }).join('') + '</select></div>' +
-    '<div style="font-size:13px;color:var(--t2);margin:6px 0 10px">' + d.barres.length + ' produit' + (d.barres.length > 1 ? 's' : '') + ' · <span style="color:var(--red);font-weight:700">' + d.ruptures + ' en rupture</span> · <span style="color:var(--orange);font-weight:700">' + d.bas + ' sous le seuil</span></div>';
+    '<div style="font-size:13px;color:var(--t2);margin:6px 0 10px">' + vis.length + ' produit' + (vis.length > 1 ? 's' : '') + (cat ? ' (' + dropEchap(cat) + ')' : '') + ' · <span style="color:var(--red);font-weight:700">' + vis.filter(function(b) { return b.etat === 'rupture'; }).length + ' en rupture</span> · <span style="color:var(--orange);font-weight:700">' + vis.filter(function(b) { return b.etat === 'bas'; }).length + ' sous le seuil</span></div>';
   if (!vis.length) return h + '<div style="font-size:14px;color:var(--t3)">Aucun produit à afficher.</div></div>';
   h += '<div style="display:flex;align-items:flex-end;gap:6px;overflow-x:auto;padding:4px 2px 8px;min-height:230px">';
   vis.forEach(function(b) {
