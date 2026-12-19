@@ -36,7 +36,10 @@ end $$;
 create or replace function interne.l053_pieces_couts_garde() returns trigger
 language plpgsql set search_path = pg_catalog as $$
 begin
+  -- le marqueur n'a d'effet que pour le PROPRIÉTAIRE de la table : une fonction « security definer » de cette migration s'exécute sous ce rôle ;
+  -- une session de l'appli ou de l'API (anon, authenticated, service) qui poserait le marqueur à la main reste refusée
   if tg_op = 'UPDATE' and current_setting('l053.regul', true) = '1'
+     and current_user = (select pg_get_userbyid(c.relowner) from pg_class c where c.oid = tg_relid)
      and old.cout_ht is null and old.source = 'inconnu'
      and new.cout_ht is not null and new.source in ('revient', 'revient_camion', 'achat', 'achat_camion')
      and new.piece_id = old.piece_id and new.cycle = old.cycle and new.cmd_id = old.cmd_id
@@ -61,6 +64,7 @@ declare
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if p_depuis is null or p_depuis !~ '^\d{4}-\d{2}-\d{2}$' then return json_build_object('ok', false, 'erreur', 'date_invalide'); end if;
+  begin perform p_depuis::date; exception when others then return json_build_object('ok', false, 'erreur', 'date_invalide'); end;
   if p_depuis < '2026-12-08' then return json_build_object('ok', false, 'erreur', 'avant_inventaire', 'detail', 'inventaire de départ : 08/12/2026'); end if;
   if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
 
@@ -220,7 +224,7 @@ grant execute on function public.liv_relier_pieces(jsonb, boolean) to anon;   --
 -- (action « regularisation_cout_manuel », avec le motif). Source posée « revient » ; le motif au journal dit qu'il est saisi.
 create or replace function public.liv_regulariser_cout_manuel(p_piece bigint, p_cout_ht numeric, p_motif text, p_appliquer boolean default false) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare q record; v_st text; v_n integer;
+declare q record; k record; v_prod text; v_st text; v_n integer;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if p_piece is null or p_cout_ht is null or p_cout_ht < 0 or p_cout_ht > 100000 or length(btrim(coalesce(p_motif, ''))) < 5 then
@@ -228,11 +232,15 @@ begin
   select qq.id, qq.cmd_id, qq.libelle, qq.cycle, qq.livraison, c.statut, c.date_livraison, c.transporteur, pc.cout_ht, pc.source into q
     from public.commande_pieces qq join public.commandes c on c.id = qq.cmd_id
     left join public.pieces_couts pc on pc.piece_id = qq.id and pc.cycle = qq.cycle where qq.id = p_piece;
+  select qq.produit_id into v_prod from public.commande_pieces qq where qq.id = p_piece;
+  select null::numeric as cout, null::text as source, null::bigint as achat into k;
+  if v_prod is not null then select * into k from interne.l041_cout_piece(p_piece); end if;
   v_st := case when q.id is null then 'piece_introuvable'
                when q.source is null then 'sans_cout_fige'
                when not (q.cout_ht is null and q.source = 'inconnu') then 'cout_deja_connu'
                when coalesce(q.livraison, 'livree') <> 'livree' or coalesce(q.statut, '') not in ('livré', 'livre') or q.cmd_id like '#TEST%'
                     or q.date_livraison is null or q.date_livraison < '2026-12-08' or upper(coalesce(nullif(btrim(q.transporteur), ''), 'RANOU')) <> 'RANOU' then 'hors_perimetre'
+               when v_prod is not null and k.cout is not null and k.source in ('revient', 'revient_camion', 'achat', 'achat_camion') then 'regle_automatique_possible'
                else 'saisissable' end;
   if v_st = 'saisissable' and p_appliquer then
     perform set_config('l053.regul', '1', true);

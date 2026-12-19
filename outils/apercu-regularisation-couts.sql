@@ -30,7 +30,7 @@ select c.date_livraison, c.id as commande, c.prix as vente_ttc, (interne.l041_ma
 select c.id as commande, (m ->> 'vente_ht')::numeric as vente_ht, (m ->> 'cout_ht')::numeric as cout_connu_ht, (m ->> 'cout_inconnu')::int as pieces_inconnues,
        (select valeur from public.parametres where cle = 'benefice_taux_charges_pct') as taux_charges_pct
   from public.commandes c, lateral interne.l041_marge(c.id) m
- where c.id in (select q.cmd_id from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle and pc.cout_ht is null and pc.source = 'inconnu')
+ where c.id in (select q.cmd_id from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle and pc.cout_ht is null and pc.source = 'inconnu' where coalesce(q.livraison, 'livree') = 'livree')
    and c.date_livraison >= '2026-12-08' and coalesce(c.statut, '') in ('livré', 'livre') and c.id not like '#TEST%'
    and upper(coalesce(nullif(btrim(c.transporteur), ''), 'RANOU')) = 'RANOU'
  order by c.id;

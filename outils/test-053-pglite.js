@@ -208,6 +208,20 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   lr = await rpc('admin', 'public.liv_relier_pieces($1::jsonb, false)', [L({ piece_id: pCN, produit_id: 'pc1' })]);
   test('date de livraison VIDE : liaison refusée (hors périmètre)', lr.pieces[0].statut === 'hors_perimetre', lr);
 
+  console.log('\n6 quinquies. AVIS GPT SUR d752965 : marqueur inutilisable hors propriétaire, vraie date, saisie manuelle bornée');
+  const pX = await cmd('#CX', { produit: null });
+  await db.exec('reset role');
+  await db.query("select set_config('l41i.session_role', 'admin', false), set_config('l41i.session_livreur', '', false)");
+  await db.exec('set role anon');
+  let refus = false;
+  try { await db.exec("select set_config('l053.regul', '1', false)"); await db.exec('update public.pieces_couts set cout_ht = 1, source = \'revient\' where piece_id = ' + pX); } catch (e) { refus = true; }
+  await db.exec('reset role'); await db.exec("select set_config('l053.regul', '', false)");
+  test('session API (anon) qui pose le marqueur à la main puis modifie un coût vide : REFUSÉE', refus && (await cout(pX)).cout_ht === null);
+  test('date impossible refusée (2026-99-99, 2026-02-30)', (await rpc('admin', "public.liv_regulariser_couts('2026-99-99', false)")).erreur === 'date_invalide' && (await rpc('admin', "public.liv_regulariser_couts('2026-02-30', false)")).erreur === 'date_invalide');
+  const pY = await cmd('#CY', { produit: 'pa' });
+  r = await M('admin', pY, 5, 'motif valable ici', true);
+  test('saisie manuelle refusée si la règle automatique sait chiffrer (fiche reliée avec prix de revient)', r.statut === 'regle_automatique_possible' && (await cout(pY)).cout_ht === null, r);
+
   console.log('\n7. RETOUR ARRIÈRE PUIS 053 DE NOUVEAU');
   err = await appliquer('retour', lire('retours/053_regularisation_couts_retour.sql'));
   test('retour arrière appliqué', err === null, err);
