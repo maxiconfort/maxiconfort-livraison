@@ -67,6 +67,45 @@ export function resultatNominatimPrecis(r, adresse) {
   return true;
 }
 
+// 20/12/2026 (essai à blanc de la nuit : #2377 « 28 Promenade Maxime Gorki, 78500 Sartrouville » jugée introuvable) : Nominatim ne trouve rien dès que
+// l'adresse contient un complément (bâtiment, étage, digicode, résidence, téléphone). SECOURS : la Base Adresse Nationale (api-adresse.data.gouv.fr), qui
+// tolère ces compléments. Même exigence de précision : numéro de rue ou rue (jamais une commune), score >= 0,5, et si l'adresse contient un code postal
+// le résultat doit renvoyer le MÊME. f = une « feature » de la réponse GeoJSON.
+// Données clients : à la BAN ne part QUE « numéro rue code-postal ville » (adresse postale, déjà publique). Jamais de téléphone, de complément
+// (bâtiment, étage, digicode, interphone, résidence, porte…) ni de nom. Sans code postal reconnaissable : rien n'est envoyé (retour null).
+export function adressePourBan(adresse) {
+  // téléphones retirés PARTOUT d'abord (06 12 34 56 78, +33 6 12 34 56 78, 0612345678)
+  const brut = String(adresse == null ? '' : adresse).replace(/(?:\+33|0033|\b0)\s*[1-9](?:[\s.-]?\d{2}){4}\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const m = brut.match(/^(.*?)\b(\d{5})\s+([A-Za-zÀ-ÿ'’ -]+?)(?=\s*(?:,|;|$|\d|\b(?:bât|bat|bâtiment|batiment|étage|etage|escalier|esc|porte|digicode|code|interphone|tel|tél|portable|appt|appartement|résidence|residence)\b))/i);
+  if (!m) return null;
+  let rue = m[1].replace(/[,;]\s*$/, '').trim();
+  rue = rue.split(/[,;]/).map((x) => x.trim()).find((x) => /\d/.test(x)) || '';   // seul le premier segment contenant un numéro (numéro + rue) ; les autres sont des compléments
+  rue = rue.replace(/\b(?:bât|bat|bâtiment|batiment|étage|etage|escalier|esc|porte|digicode|code|interphone|tel|tél|portable|appt|appartement|résidence|residence)\b.*$/i, '');
+  // tout ce qui précède le numéro de rue (nom, civilité…) est retiré ; sans numéro de rue, rien n'est envoyé
+  const num = rue.search(/\d/);
+  if (num < 0) return null;
+  rue = rue.slice(num).replace(/\s+/g, ' ').trim();
+  const ville = m[3].replace(/\s+/g, ' ').trim();
+  if (!rue || !ville) return null;
+  return rue + ', ' + m[2] + ' ' + ville;
+}
+
+export function resultatBanPrecis(f, adresse) {
+  if (!f || !f.properties || !f.geometry || !Array.isArray(f.geometry.coordinates)) return false;
+  // coordonnées : présence, type et plage vérifiés AVANT toute conversion (Number(null) et Number('') valent 0 : jamais acceptés)
+  const c = f.geometry.coordinates;
+  if (c.length !== 2) return false;
+  const nombre = (v) => (typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN));
+  const lng = nombre(c[0]), lat = nombre(c[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) return false;
+  const p = f.properties;
+  if (p.type !== 'housenumber' && p.type !== 'street') return false;
+  if (!(Number(p.score) >= 0.5)) return false;
+  const cp = String(adresse || '').match(/\b\d{5}\b/);
+  if (cp && String(p.postcode || '').replace(/\s/g, '') !== cp[0]) return false;
+  return true;
+}
+
 // Distance à vol d'oiseau (km) et temps de repli quand le service de routes ne répond pas (×1,3 route, 35 km/h en ville).
 export function distanceKm(a, b) {
   const R = 6371, rad = Math.PI / 180;
