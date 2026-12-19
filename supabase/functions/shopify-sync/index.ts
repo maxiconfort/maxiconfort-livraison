@@ -21,6 +21,16 @@
 //   4. Met à jour `last_shopify_sync` à now()
 //   5. Retourne { imported, skipped, errors }
 //
+// v7.1 (19/12/2026, PAS ENCORE DÉPLOYÉE — déploiement sur GO de Borhen, avec sauvegarde de la version en service) :
+//   CAUSE RACINE corrigée : la v7 (liaison des lignes par variante Shopify) n'a jamais été déployée ; la v6.6 en service met
+//   produitId = null sur TOUTES les lignes du site. La v7.1 :
+//   (a) lecture de stock_correspondance OBLIGATOIRE : en cas d'échec, AUCUN import dans ce passage (curseur non avancé,
+//       réponse 503, alerte) au lieu d'importer des lignes sans produit ;
+//   (b) RE-LIAISON des lignes d'une commande déjà importée dès que la variante est « certaine » (par identifiant de variante
+//       SEULEMENT, jamais par le nom) : uniquement commandes NON livrées, NON annulées, stock pas encore traité, lignes
+//       alignées une à une avec Shopify, verrou optimiste sur updated_at ; { jours: N } pour le rattrapage ;
+//   (c) ALERTE visible (« À régulariser ») pour chaque variante sans correspondance certaine (une par variante) ;
+//   (d) règle inchangée : jamais de déduction sur un produit supposé.
 // v7 (29/09/2026, PAS ENCORE DÉPLOYÉE — à déployer après le comptage du stock) :
 //   (a) lignes[].produitId renseigné d'après la variante Shopify (table
 //       stock_correspondance, fiabilite = certaine uniquement) -> les ventes du site déduisent enfin le stock de l'app
@@ -40,6 +50,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appelInterne, refus } from '../_shared/controle-appelant.ts';
 import { mapLignes, decisionAnnulation, correspondanceCertaine, type Correspondance } from '../_shared/stock-logique.ts';
+import { traiterCommandeExistante, ecrireAlerte, variantesNonReliees } from '../_shared/liaison-lignes.ts';
 
 const SHOPIFY_DOMAIN  = Deno.env.get('SHOPIFY_STORE_DOMAIN') || '';
 const SHOPIFY_TOKEN   = Deno.env.get('SHOPIFY_ACCESS_TOKEN') || '';
@@ -193,11 +204,18 @@ function mapShopifyToCmd(o: any, appId: string, corr: Correspondance) {
   };
 }
 
+// v7.1 : alerte « À régulariser » (table drop_alertes, une par clé : mise à jour du message, jamais de doublon). Meilleur effort :
+// une alerte qui échoue ne bloque jamais l'import. dryRun : rien n'est écrit.
+async function alerter(cle: string, message: string, cmdId: string | null, dryRun: boolean): Promise<boolean> {
+  if (dryRun) return true;
+  return await ecrireAlerte(sb, cle, message, cmdId);
+}
+
 // v7 : renvoie la commande de l'app (ou null) — sert au dédoublonnage ET aux annulations
 async function commandeImportee(shopifyId: string): Promise<any | null> {
   const { data, error } = await sb
     .from('commandes')
-    .select('id, statut, stock_deduit, instr')
+    .select('id, statut, stock_deduit, instr, lignes, updated_at')
     .eq('ref_marketplace', shopifyId)
     .limit(1);
   if (error) throw new Error('lecture commandes : ' + error.message); // jamais d'import en double sur erreur
@@ -277,6 +295,10 @@ Deno.serve(async (req: Request) => {
     annuleesLivrees: [] as string[],                    // annulées sur Shopify mais déjà livrées : rien modifié
     aTraiter: [] as string[],                           // stock déjà déduit sans livraison : rien modifié
     correspondanceErreur: undefined as string | undefined,
+    reliees: [] as string[],                            // v7.1 : lignes de commandes existantes nouvellement reliées
+    nonEligibles: [] as string[],                       // v7.1 : commandes existantes aux lignes non reliées, non modifiées (livrées…)
+    alerteCorrespondanceEchec: false as boolean,       // v7.1 : l'alerte « correspondance illisible » n'a pas pu être écrite
+    alertes: 0,                                         // v7.1 : alertes « variante non reliée » enregistrées
   };
   const body: any = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
   const dryRun = body?.dryRun === true;
@@ -316,7 +338,14 @@ Deno.serve(async (req: Request) => {
     // 1. Date de derniere sync (v7 : { jours: N } -> fenêtre élargie, rattrapage / test)
     const sinceIso = jours ? new Date(Date.now() - jours * 86400000).toISOString() : await getLastSync();
     const { corr, erreur: errCorr } = await chargerCorrespondance();
-    if (errCorr) result.correspondanceErreur = errCorr;
+    if (errCorr) {
+      // v7.1 : lecture illisible = AUCUN import (jamais de lignes sans produit en silence) ; curseur non avancé, repassera au prochain tour
+      result.correspondanceErreur = errCorr;
+      const alerteOk = await alerter('correspondance_illisible', 'Lecture de stock_correspondance impossible : import des commandes du site suspendu (' + new Date().toISOString().slice(0, 10) + ' : ' + errCorr.slice(0, 120) + ').', null, dryRun);
+      if (!alerteOk) { result.alerteCorrespondanceEchec = true; console.error('ALERTE correspondance_illisible NON ECRITE : visible dans cette réponse 503 et dans les journaux de la fonction'); }
+      return new Response(JSON.stringify({ error: 'stock_correspondance illisible : import suspendu', detail: errCorr, ...result }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } });
+    }
 
     // 2. Appeler Shopify
     // Filtres :
@@ -342,6 +371,7 @@ Deno.serve(async (req: Request) => {
     // On lit le max UNE fois, puis on incrémente localement pour chaque NOUVELLE commande.
     let prochainNum = (await maxNumeroCommande()) + 1;
     const aImporter: string[] = []; // dryRun : ce qui serait importé
+    let aReessayer = false; // v7.1 : une re-liaison perdue (course avec l'appli) empêche d'avancer le curseur
 
     // 3. Pour chaque commande, mapper + upsert si pas deja en BD
     for (const o of orders) {
@@ -376,6 +406,12 @@ Deno.serve(async (req: Request) => {
         }
         if (enBase) {
           result.skipped++;
+          // v7.1 : re-liaison des lignes non reliées d'une commande existante (par variante certaine seulement)
+          const bi = await traiterCommandeExistante(sb, enBase, o, corr, () => commandeImportee(shopifyId), (c, m, id) => alerter(c, m, id, dryRun), dryRun);
+          if (bi.reliee) result.reliees.push(bi.reliee);
+          if (bi.erreur) { result.errors++; result.errorDetails.push(bi.erreur); }
+          if (bi.nonEligible) result.nonEligibles.push(bi.nonEligible);
+          if (bi.aReessayer) aReessayer = true;
           continue;
         }
         const cmd = mapShopifyToCmd(o, '#' + (prochainNum++), corr);
@@ -396,13 +432,15 @@ Deno.serve(async (req: Request) => {
           ({ error } = await sb.from('commandes').insert(cmd));
         }
         if (error) {
-          result.errors++;
+          result.errors++; aReessayer = true; // v7.1 : curseur retenu, la commande sera retentée
           result.errorDetails.push(`${o.name}: ${error.message}`);
         } else {
           result.imported++;
+          // v7.1 : alertes APRÈS l'insertion ; un échec d'alerte empêche d'avancer le curseur (la commande, alors en base, repassera par le chemin « existante » qui réémet l'alerte)
+          for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) { if (!(await alerter(v.cle, v.message, cmd.id, dryRun))) aReessayer = true; }
         }
       } catch (e: any) {
-        result.errors++;
+        result.errors++; aReessayer = true; // v7.1 : curseur retenu
         result.errorDetails.push(`${o.name || o.id}: ${e.message}`);
       }
     }
@@ -410,7 +448,7 @@ Deno.serve(async (req: Request) => {
     // 4. Mettre a jour le timestamp de derniere sync (jamais en dryRun ni en rattrapage)
     //    v7 : heure de DÉBUT d'exécution -> une commande modifiée pendant l'exécution
     //    sera revue au passage suivant (la v6 prenait l'heure de fin).
-    if (!dryRun && !jours) await setLastSync(new Date(startTime).toISOString());
+    if (!dryRun && !jours && !aReessayer) await setLastSync(new Date(startTime).toISOString());
 
     return new Response(JSON.stringify({
       ...result,
