@@ -15071,7 +15071,24 @@ function savEchFileCorriger(cmd) {
   var e = prompt('Produit repris : a_remettre (revendable), a_controler ou non_repris :', x.p_retour); if (e === null) return;
   c = parseFloat(String(c).replace(',', '.')); f = parseFloat(String(f).replace(',', '.')); e = String(e).trim();
   if (!(c >= 0) || !(f >= 0) || ['a_remettre', 'a_controler', 'non_repris'].indexOf(e) < 0) { toast('Valeurs invalides : rien changé', 'err'); return; }
-  savEchFileEcrire(l.map(function(y){ if (y.p_cmd_sav !== cmd) return y; var z = Object.assign({}, y, { p_credit: c, p_frais: f, p_retour: e }); delete z.refus; return z; }));
+  // Fiche du produit repris (correction complète) : on tape une partie du nom ; vide = on garde la fiche actuelle
+  var fiche = x.p_repris_produit, libelle = x.p_repris_libelle;
+  var q = prompt('Fiche du produit repris : tape une partie du NOM (vide = garder « ' + (libelle || fiche || 'aucune') + ' »)', '');
+  if (q === null) return;
+  q = String(q).trim().toLowerCase();
+  if (q) {
+    var trouves = produits.filter(function(p){ return String(p.nom).toLowerCase().indexOf(q) >= 0; }).slice(0, 9);
+    if (!trouves.length) { toast('Aucune fiche ne contient « ' + q + ' » : rien changé', 'err'); return; }
+    var choix = 0;
+    if (trouves.length > 1) {
+      var n = parseInt(prompt('Plusieurs fiches :\n' + trouves.map(function(p, i){ return (i + 1) + ' = ' + p.nom; }).join('\n') + '\nNuméro ?', '1'), 10);
+      if (!(n >= 1 && n <= trouves.length)) { toast('Numéro invalide : rien changé', 'err'); return; }
+      choix = n - 1;
+    }
+    fiche = trouves[choix].id; libelle = trouves[choix].nom;
+  }
+  if (e !== 'non_repris' && !fiche) { toast('Une fiche de produit repris est nécessaire (sauf « non_repris »)', 'err'); return; }
+  savEchFileEcrire(l.map(function(y){ if (y.p_cmd_sav !== cmd) return y; var z = Object.assign({}, y, { p_credit: c, p_frais: f, p_retour: e, p_repris_produit: fiche || null, p_repris_libelle: libelle || y.p_repris_libelle }); delete z.refus; return z; }));
   savEchangesRejouer(true); var p = finGetRange(); finAjustementSav(p.du, p.au);
 }
 // Abandon : seulement si la base confirme que la commande SAV n'existe PAS (réponse « sav_introuvable ») ; sinon le détail reste (il serait irrécupérable). Réseau coupé = pas d'abandon.

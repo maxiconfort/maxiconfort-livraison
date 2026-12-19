@@ -48,4 +48,5 @@ test('détail en attente : « Abandonner » proposé aussi tant que la base n\'a
 test('frais propres à l\'intervention rétablis en quittant « Échange »', /_savFraisAvantEchange = _fe\.value/.test(html) && /_fe\.value = \(_savFraisAvantEchange/.test(html));
 test('fiche du produit repris exigée pour « à remettre » ET « à contrôler »', /_echRetour !== 'non_repris' && !_echFiche/.test(html));
 test('abandon : seulement si la base répond « sav_introuvable » ; sinon le détail reste', /async function savEchFileAbandonner\(cmd\)/.test(html) && /erreur === 'sav_introuvable'\) \{ savEchFileRetirer\(cmd\)/.test(html) && /Abandon REFUSÉ/.test(html));
+test('« Corriger » permet de changer aussi la fiche du produit repris (recherche par nom, choix numéroté)', /Fiche du produit repris : tape une partie du NOM/.test(html) && /p_repris_produit: fiche \|\| null/.test(html));
 setTimeout(function(){ console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0); }, 100);
