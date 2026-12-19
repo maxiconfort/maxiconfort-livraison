@@ -106,10 +106,10 @@ test('aucun calcul du chiffre d\'affaires ni des encaissements ne lit le relevé
   return ou.length > 0 && ou.every((x) => permis.test(x));
 })());
 test('les messages Shopify ne disent plus « au moins » ni « non compté » : le total est le solde seul', (() => { const h = shHtml({ ...S0, versements: [ { id: 'a', statut: 'bizarre', montant: 100 } ] }); return !/au moins/.test(h) && !/non compté/.test(h) && /au total, qui vient du solde seul/.test(h); })());
-test('versements annoncés plus gros que le solde (850,25 > 420,50) : incohérence signalée, plus de « déjà compris » ; cas cohérent (100 + 50 <= 420,50) : « déjà compris » et pas d\'alerte (avis sur fd895e1)', (() => {
+test('versements annoncés plus gros que le solde (850,25 > 420,50) : incohérence signalée, jamais « déjà compris » ; cas cohérent (100 + 50 <= 420,50) : « détail indicatif » et pas d\'alerte (avis sur fd895e1)', (() => {
   const bad = shHtml(S0), e = sh(S0), okc = { ...S0, versements: [ { id: 'a', date: '2026-12-18', statut: 'scheduled', montant: 100 }, { id: 'b', date: '2026-12-19', statut: 'in_transit', montant: 50 } ] };
   const good = shHtml(okc), g = sh(okc);
-  return e.incoherent === true && e.somme === 850.25 && e.total === 420.5 && /Incohérence/.test(bad) && !/déjà compris/.test(bad) && g.incoherent === false && g.somme === 150 && /déjà compris/.test(good) && !/Incohérence/.test(good);
+  return e.incoherent === true && e.somme === 850.25 && e.total === 420.5 && /Incohérence/.test(bad) && !/déjà compris/.test(bad) && g.incoherent === false && g.somme === 150 && /détail indicatif/.test(good) && !/déjà compris/.test(good) && !/Incohérence/.test(good);
 })());
 test('incohérence (versements > solde, ou « en retard » > solde) : le dû est présenté comme INCERTAIN, jamais comme un fait ; cas cohérent : aucune mention (avis sur c76663e)', (() => {
   const e1 = sh(S0), h1 = shHtml(S0);
