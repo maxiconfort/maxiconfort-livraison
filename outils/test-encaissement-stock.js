@@ -1,0 +1,33 @@
+// Graphique « Stock d'un coup d'œil » de la page Encaissements (v7.5.238) : données, états, exclusions, échappement, lecture seule.
+const fs = require('fs'), path = require('path');
+const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+let ok = 0, ko = 0;
+const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' ' + JSON.stringify(d) : '')); } };
+function bloc(debut, fin) { const a = html.indexOf(debut), b = html.indexOf(fin, a); if (a < 0 || b < 0) throw new Error('bloc ' + debut); return html.slice(a, b); }
+const src = bloc('var encStockCat = \'\';', 'function encSimpleRendre() {');
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const F = new Function('dropEchap', src + '\nreturn { de: encStockBarresDe, html: encStockBarresHtml };')(esc);
+const L = [
+  { id: 'a', nom: 'Matelas fictif 140', cat: 'Matelas', stock: 5, seuil: 2 },
+  { id: 'b', nom: 'Matelas fictif 90', cat: 'Matelas', stock: 2, seuil: 2 },     // au seuil : bas
+  { id: 'c', nom: 'Sommier fictif', cat: 'Sommier', stock: 0, seuil: 2 },         // rupture
+  { id: 'd', nom: 'Ensemble fictif', cat: 'Ensemble', stock: 3, seuil: 1, composants: [{ id: 'a' }] },   // virtuel : écarté
+  { id: 'e', nom: 'Livraison', cat: 'Service', stock: 0, seuil: 0 },              // service : écarté
+  { id: 'f', nom: 'Masqué', cat: 'Matelas', stock: 9, seuil: 1, actif: false },   // fiche masquée : écartée
+  { id: 'g', nom: 'Jamais compté', cat: 'Lit', stock: null, seuil: 1 },           // inconnu
+  { id: 'h', nom: '<img src=x onerror=alert(1)>', cat: 'Lit', stock: 4, seuil: 1 },
+];
+const d = F.de(L);
+test('seuls les produits physiques visibles sont retenus (a, b, c, g, h)', d.barres.map((b) => b.id).sort().join('') === 'abcgh', d.barres.map((b) => b.id));
+test('états : rupture (0), bas (au seuil), ok, inconnu', d.barres.find((b) => b.id === 'c').etat === 'rupture' && d.barres.find((b) => b.id === 'b').etat === 'bas' && d.barres.find((b) => b.id === 'a').etat === 'ok' && d.barres.find((b) => b.id === 'g').etat === 'inconnu');
+test('compteurs : 1 rupture, 1 sous le seuil', d.ruptures === 1 && d.bas === 1);
+test('tri : matelas, sommiers, lits', d.barres.map((b) => b.cat).join(',') === 'Matelas,Matelas,Sommier,Lit,Lit', d.barres.map((b) => b.cat));
+const h = F.html(L, '');
+test('le nombre de pièces et la référence sont affichés ; « ? » pour un stock jamais compté', />5<\/div>/.test(h) && />0<\/div>/.test(h) && />\?<\/div>/.test(h) && /Matelas fictif 140/.test(h));
+test('nom malveillant échappé (aucune balise injectée)', !/<img src=x/.test(h) && /&lt;img/.test(h));
+test('filtre par catégorie : « Sommier » = 1 barre', (F.html(L, 'Sommier').match(/flex:0 0 38px/g) || []).length === 1);
+test('liste vide : message, pas d\'erreur', /Aucun produit à afficher/.test(F.html([], '')));
+test('lecture seule : aucune écriture (pas de fetch, sbSave, stkAjuster, localStorage dans le bloc)', !/fetch\(|sbSave|stkAjust|localStorage|ouvrirAjustement|\.stock\s*=[^=]/.test(src));
+test('la liste d\'entrée n\'est pas modifiée', JSON.stringify(L) === JSON.stringify(JSON.parse(JSON.stringify(L))) && L[0].stock === 5 && L.length === 8);
+test('branché sur la page Encaissements (administrateur) sous les blocs', /encSimpleHtmlDe\(dropBenef\.corps, blocs, jour, archive\) \+ \(function\(\) \{ try \{ return encStockBarresHtml/.test(html));
+console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
