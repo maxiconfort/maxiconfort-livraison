@@ -67,6 +67,28 @@ export function resultatNominatimPrecis(r, adresse) {
   return true;
 }
 
+// 20/12/2026 (essai à blanc de la nuit : #2377 « introuvable » sans cause connue, les journaux ne disaient rien) : JOURNALISER LA CAUSE du refus du géocodage.
+// Texte court, SANS aucune donnée client (jamais l'adresse, ni la réponse brute) : statut HTTP, nature de l'erreur, rang ou code postal refusé.
+export function causeNominatim(statut, donnees, adresse, commune = false) {
+  if (!(statut >= 200 && statut < 300)) return 'service de géocodage : HTTP ' + (Number.isFinite(Number(statut)) ? Number(statut) : '?');
+  if (!Array.isArray(donnees)) return 'service de géocodage : réponse inattendue';
+  if (!donnees.length) return 'service de géocodage : aucun résultat';
+  const r = donnees[0];
+  if (!r || !Number.isFinite(parseFloat(r.lat)) || !Number.isFinite(parseFloat(r.lon))) return 'service de géocodage : coordonnées invalides';
+  const rang = Number(r.place_rank);
+  if (!Number.isFinite(rang)) return 'service de géocodage : rang absent';
+  if (commune ? rang < 12 : rang < 26) return 'précision insuffisante (rang ' + rang + ', il faut ' + (commune ? 12 : 26) + ')';
+  if (!commune) {
+    const cp = String(adresse || '').match(/\b\d{5}\b/);
+    const cpRes = r.address && r.address.postcode ? String(r.address.postcode).replace(/\s/g, '') : '';
+    if (cp && cpRes !== cp[0]) return cpRes ? 'code postal différent du résultat' : 'résultat sans code postal';
+  }
+  return 'refusé pour une raison inconnue';
+}
+export function causeException(e) {
+  return 'service de géocodage : exception ' + (e && /^[A-Za-z]{1,40}$/.test(String(e.name)) ? e.name : 'inconnue');   // le nom seulement (TimeoutError…), jamais le message qui peut contenir l'adresse
+}
+
 // Distance à vol d'oiseau (km) et temps de repli quand le service de routes ne répond pas (×1,3 route, 35 km/h en ville).
 export function distanceKm(a, b) {
   const R = 6371, rad = Math.PI / 180;

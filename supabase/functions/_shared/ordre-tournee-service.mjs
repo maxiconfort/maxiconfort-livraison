@@ -26,7 +26,7 @@ export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps)
   for (const s of stops) {
     if (typeof s._lat === 'number' && typeof s._lng === 'number' && s._geoAdresse === s.adresse && !s._geoApprox) continue;
     const c = await geocoder(String(s.adresse));
-    if (!c) return { tournee: t.id, action: 'ignorée', raison: 'adresse introuvable avec précision : ' + s.cmdId + ' — tournée non touchée' };
+    if (!c) return { tournee: t.id, action: 'ignorée', raison: 'adresse introuvable avec précision : ' + s.cmdId + (typeof deps.cause === 'function' && deps.cause() ? ' (' + deps.cause() + ')' : '') + ' — tournée non touchée' };
     s._lat = c.lat; s._lng = c.lng; s._geoAdresse = s.adresse; s._geoApprox = false;
   }
   const domicile = await geocoderDomicile(adrDom);

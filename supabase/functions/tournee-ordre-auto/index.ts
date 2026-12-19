@@ -16,7 +16,7 @@
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { appelInterne, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
-import { jourParis, minutesParis, resultatNominatimPrecis, resultatNominatimCommune, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
+import { jourParis, minutesParis, resultatNominatimPrecis, resultatNominatimCommune, causeNominatim, causeException, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
 import { traiterTournee } from '../_shared/ordre-tournee-service.mjs';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
@@ -33,14 +33,17 @@ async function sb(path: string, init: any = {}) {
   return { ok: r.ok, status: r.status, data: j };
 }
 
+let causeGeo = '';   // cause du dernier refus du géocodage (texte court, jamais d'adresse) : ajoutée à la raison « ignorée » et donc aux journaux
 async function nominatim(q: string, adresse: string, commune = false): Promise<{ lat: number; lng: number } | null> {
+  causeGeo = '';
   try {
     const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&countrycodes=fr&q=' + encodeURIComponent(q),
       { headers: { 'User-Agent': 'maxiconfort-livraison-tournee-auto/1.0', 'Accept-Language': 'fr' }, signal: AbortSignal.timeout(15000) });
-    const d = await r.json();
+    let d: any = null; try { d = await r.json(); } catch (_j) { causeGeo = 'service de géocodage : réponse illisible (HTTP ' + r.status + ')'; return null; }
     // Précision contrôlée (niveau rue au moins, même code postal) : sinon aucune coordonnée, donc tournée intacte
     if (Array.isArray(d) && d.length && (commune ? resultatNominatimCommune(d[0]) : resultatNominatimPrecis(d[0], adresse))) return { lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) };
-  } catch (_e) { /* null */ }
+    causeGeo = causeNominatim(r.status, d, adresse, commune);
+  } catch (e) { causeGeo = causeException(e); }
   return null;
 }
 // Adresse précise seulement (1 requête/seconde exigée par Nominatim). Jamais de repli sur le centre de la commune.
@@ -79,7 +82,7 @@ Deno.serve(async (req: Request) => {
     const lt = await sb('tournees?select=id,livreur,date_tournee,statut,stops,updated_at&date_tournee=eq.' + jour);
     if (!lt.ok) return new Response(JSON.stringify({ ok: false, error: 'lecture des tournées HTTP ' + lt.status }), { status: 500, headers: JSON_H });
     const resultats = [];
-    for (const t of lt.data || []) resultats.push(await traiterTournee(t, jour, minutes, dryRun, { sb, geocoder, geocoderDomicile, matriceOsrm }));
+    for (const t of lt.data || []) resultats.push(await traiterTournee(t, jour, minutes, dryRun, { sb, geocoder, geocoderDomicile, matriceOsrm, cause: () => causeGeo }));
     console.log('tournee-ordre-auto', jour, JSON.stringify(resultats));
     return new Response(JSON.stringify({ ok: true, actif: true, dryRun, jour, resultats }), { headers: JSON_H });
   } catch (e: any) {

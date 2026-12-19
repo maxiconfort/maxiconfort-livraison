@@ -239,6 +239,11 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('ordre choisi par l\'administrateur dans l\'appli : respecté', r.action === 'ignorée' && /administrateur/.test(r.raison) && w.ecrit.length === 0, r);
   w = monde({ adresseInconnue: '2 rue Paris17' }); r = await lancer(w, T());
   test('adresse introuvable avec précision : tournée intacte', r.action === 'ignorée' && /introuvable/.test(r.raison) && w.ecrit.length === 0, r);
+  // Cause du refus du géocodage journalisée (20/12) : texte court, jamais l'adresse
+  w = monde({ adresseInconnue: '2 rue Paris17' }); w.cause = () => 'service de géocodage : HTTP 429'; r = await lancer(w, T());
+  test('cause du refus ajoutée à la raison (« HTTP 429 »), sans l\'adresse', r.action === 'ignorée' && /\(service de géocodage : HTTP 429\)/.test(r.raison) && !/Paris17/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde({ adresseInconnue: '2 rue Paris17' }); r = await lancer(w, T());
+  test('sans cause fournie : raison inchangée, aucune erreur', r.action === 'ignorée' && /introuvable avec précision : #3 — tournée/.test(r.raison), r);
   w = monde({ domicileHttp: 500 }); r = await lancer(w, T());
   test('domicile du livreur illisible : tournée intacte', r.action === 'ignorée' && w.ecrit.length === 0, r);
   w = monde({ domicileIntrouvable: true }); r = await lancer(w, T());
@@ -269,6 +274,16 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('migration : interrupteur créé ÉTEINT (0) et non appliquée par la fusion', /'ordre_auto_actif', '0'/.test(mig) && /NON APPLIQUÉE/.test(mig));
   test('l\'appli marque les ordres choisis par l\'administrateur (ordreAdmin) dans les deux chemins', (html.match(/ordreAdmin = true/g) || []).length === 2);
 
+  // causeNominatim / causeException : textes courts, jamais d'adresse
+  const ad = '28 Promenade Maxime Gorki, 78500 Sartrouville';
+  const rN = (rang, cp) => ({ lat: '48.9', lon: '2.19', place_rank: rang, address: cp ? { postcode: cp } : {} });
+  test('cause : HTTP 429 / 403 / 500', /HTTP 429/.test(L.causeNominatim(429, null, ad)) && /HTTP 403/.test(L.causeNominatim(403, 'x', ad)) && /HTTP 500/.test(L.causeNominatim(500, [], ad)));
+  test('cause : réponse inattendue, aucun résultat, coordonnées invalides', /inattendue/.test(L.causeNominatim(200, { a: 1 }, ad)) && /aucun résultat/.test(L.causeNominatim(200, [], ad)) && /coordonnées invalides/.test(L.causeNominatim(200, [{ lat: 'x', lon: 'y' }], ad)));
+  test('cause : précision insuffisante avec le rang (rue 26, commune 12)', /rang 21, il faut 26/.test(L.causeNominatim(200, [rN(21, '78500')], ad)) && /rang 8, il faut 12/.test(L.causeNominatim(200, [rN(8, '78500')], 'Conflans', true)));
+  test('cause : code postal différent / résultat sans code postal', /code postal différent/.test(L.causeNominatim(200, [rN(26, '75001')], ad)) && /sans code postal/.test(L.causeNominatim(200, [rN(26, '')], ad)));
+  test('cause : aucune donnée client dans le texte (ni adresse, ni nom de rue, ni code postal)', [429, 200].every((st) => [null, [], [rN(21, '75001')], [rN(26, '75001')]].every((d) => { const c = L.causeNominatim(st, d, ad); return !/Gorki|Promenade|Sartrouville|78500|75001/.test(c); })));
+  test('cause : exception = le NOM seulement (TimeoutError), jamais le message qui peut contenir l\'adresse', /TimeoutError/.test(L.causeException({ name: 'TimeoutError', message: 'fetch https://x?q=28 Promenade Maxime Gorki failed' })) && !/Gorki|fetch/.test(L.causeException({ name: 'TypeError', message: 'q=28 Promenade Maxime Gorki' })) && /inconnue/.test(L.causeException(null)) && /inconnue/.test(L.causeException({ name: '28 Promenade Gorki' })));
+  test('index.ts : la cause est mémorisée dans nominatim et transmise au service (cause: () => causeGeo), sans écriture nouvelle', /causeGeo = causeNominatim\(r\.status, d, adresse, commune\)/.test(fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8')) && /cause: \(\) => causeGeo/.test(fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8')));
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.log('ÉCHEC exception : ' + (e && e.stack)); process.exit(1); });
