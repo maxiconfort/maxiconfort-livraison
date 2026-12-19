@@ -6750,9 +6750,9 @@ function encStockLibelle(nom) {
   abr.forEach(function(a) { reste = reste.replace(a[0], a[1]); });
   reste = reste.replace(/\s+/g, ' ').trim();
   var max = dim ? 18 : 28;
-  // v7.5.240 : `nom` = désignation COMPLÈTE (sans la dimension ni le détail après « — », « + » ou « , »), jamais tronquée ni abrégée
-  var complet = (m ? (n.slice(0, m.index) + ' ' + n.slice(m.index + m[0].length)) : n).split(/\s[—–-]\s|\s\+\s|,/)[0].replace(/\s+/g, ' ').trim();
-  if (m && !complet) complet = n.slice(0, m.index).trim();
+  // v7.5.240 : `nom` = désignation COMPLÈTE, tous les mots conservés (y compris après « — », « + » ou « , »), seule la dimension est retirée
+  // (affichée à part) ; jamais tronquée ni abrégée
+  var complet = (m ? (n.slice(0, m.index) + ' ' + n.slice(m.index + m[0].length)) : n).replace(/\s+/g, ' ').replace(/\s+([,;])/g, '$1').replace(/^[\s,;—–+-]+|[\s,;—–+-]+$/g, '').trim();
   return { dim: dim, court: reste.length > max ? reste.slice(0, max - 1) + '…' : reste, nom: complet };
 }
 function encStockBarresHtml(liste, categorie) {
