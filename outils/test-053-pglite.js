@@ -187,6 +187,27 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   r = await M('admin', pE, 1, 'tentative de réécriture', true);
   test('rejouée avec un autre coût : refusée (jamais d\'écrasement), coût inchangé', r.statut === 'cout_deja_connu' && n((await cout(pE)).cout_ht) === 110.4589);
 
+  console.log('\n6 quater. AVIS CODEX SUR 6b5044c : achat annulé compté inconnu ; date de livraison vide refusée');
+  await q('admin', "insert into public.fournisseurs (nom, adresse) values ('Fournisseur fictif', '1 rue Fictive')");
+  const FF = (await un(P, 'select id from public.fournisseurs limit 1')).id;
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, stock_deduit) values ('#CA', 'Client fictif', '[{\"produit\":\"M\",\"qte\":1}]'::jsonb, 240, 'Livreur-A', 'RANOU', 'livré', '2026-12-15', true)");
+  await q(P, "insert into public.commande_pieces (cmd_id, ligne_idx, piece_idx, produit_id, libelle, empreinte, provenance, livraison) values ('#CA', 0, 0, 'pa', 'Pièce A', 'e', 'depot', 'livree'), ('#CA', 0, 1, 'pa', 'Pièce B', 'e', 'fournisseur', 'livree')");
+  const [pCA, pCB] = (await q(P, "select id from public.commande_pieces where cmd_id = '#CA' order by piece_idx")).map((x) => x.id);
+  await q(P, "insert into public.achats_fournisseur (piece_id, cmd_id, fournisseur_id, prix_prevu_ht, statut) values ($1, '#CA', $2, 40, 'annule')", [pCB, FF]);
+  const aCB = (await un(P, 'select id from public.achats_fournisseur where piece_id = $1', [pCB])).id;
+  await q(P, "insert into public.pieces_couts (piece_id, cycle, cmd_id, cout_ht, source) values ($1, 1, '#CA', null, 'inconnu')", [pCA]);
+  await q(P, "insert into public.pieces_couts (piece_id, cycle, cmd_id, cout_ht, source, achat_id) values ($1, 1, '#CA', 40, 'achat', $2)", [pCB, aCB]);
+  r = await rpc('admin', "public.liv_regulariser_couts('2026-12-10')");
+  const ca = r.commandes.find((x) => x.cmd_id === '#CA');
+  test('achat annulé (coût redevenu inconnu) : #CA reste « toujours_incomplet », pas de bénéfice annoncé, avant = 2 inconnus', ca && ca.etat_apres === 'toujours_incomplet' && ca.benefice_apres === null && ca.cout_inconnu_apres === 1 && ca.cout_inconnu_avant === 2, ca);
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, stock_deduit) values ('#CN', 'Client fictif', '[]'::jsonb, 240, 'Livreur-A', 'RANOU', 'livré', null, true)");
+  await q(P, "insert into public.commande_pieces (cmd_id, ligne_idx, piece_idx, produit_id, libelle, empreinte, provenance, livraison) values ('#CN', 0, 0, null, 'Pièce N', 'e', 'depot', 'livree')");
+  const pCN = (await un(P, "select id from public.commande_pieces where cmd_id = '#CN'")).id;
+  await q(P, "insert into public.pieces_couts (piece_id, cycle, cmd_id, cout_ht, source) values ($1, 1, '#CN', null, 'inconnu')", [pCN]);
+  test('date de livraison VIDE : coût saisi refusé (hors périmètre)', (await M('admin', pCN, 5, 'motif valable', true)).statut === 'hors_perimetre' && (await cout(pCN)).cout_ht === null);
+  lr = await rpc('admin', 'public.liv_relier_pieces($1::jsonb, false)', [L({ piece_id: pCN, produit_id: 'pc1' })]);
+  test('date de livraison VIDE : liaison refusée (hors périmètre)', lr.pieces[0].statut === 'hors_perimetre', lr);
+
   console.log('\n7. RETOUR ARRIÈRE PUIS 053 DE NOUVEAU');
   err = await appliquer('retour', lire('retours/053_regularisation_couts_retour.sql'));
   test('retour arrière appliqué', err === null, err);

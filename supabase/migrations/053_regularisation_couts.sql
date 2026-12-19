@@ -56,7 +56,7 @@ declare
   v_taux numeric := interne.l041_reglage('benefice_taux_charges_pct');
   c record; rp record; k record; m jsonb;
   v_pieces jsonb; v_cmds jsonb := '[]'::jsonb; v_sans jsonb := '[]'::jsonb;
-  v_ajout numeric; v_adj numeric; v_res integer; v_rest integer; v_inc integer; v_st text; v_b numeric;
+  v_ajout numeric; v_adj numeric; v_ann integer; v_res integer; v_rest integer; v_inc integer; v_st text; v_b numeric;
   v_t_pieces integer := 0; v_t_rest integer := 0; v_t_cout numeric := 0; v_t_ecrites integer := 0; v_t_b numeric := 0; v_t_bn integer := 0;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
@@ -83,7 +83,7 @@ begin
             order by cc.date_livraison, cc.id loop
     m := interne.l041_marge(c.id);
     -- achat automatique corrigé ou annulé par l'administrateur : même ajustement que liv_benefice_jour
-    select coalesce(sum(case when a.statut = 'paye' then a.montant_paye_ht - pc.cout_ht else -pc.cout_ht end), 0) into v_adj
+    select coalesce(sum(case when a.statut = 'paye' then a.montant_paye_ht - pc.cout_ht else -pc.cout_ht end), 0), count(*) filter (where a.statut <> 'paye') into v_adj, v_ann
       from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle
       join public.achats_fournisseur a on a.id = pc.achat_id
      where q.cmd_id = c.id and coalesce(q.livraison, 'livree') = 'livree' and pc.source in ('achat', 'achat_camion') and pc.cout_ht is not null
@@ -119,14 +119,15 @@ begin
         'provenance', rp.provenance, 'avant', jsonb_build_object('cout_ht', null, 'source', 'inconnu'),
         'apres', case when v_st = 'regularisable' then jsonb_build_object('cout_ht', k.cout, 'source', k.source) end, 'statut', v_st));
     end loop;
-    v_inc := coalesce((m ->> 'cout_inconnu')::integer, 0) - v_res;
+    -- achat annulé : coût redevenu inconnu (comme liv_benefice_jour, qui l'ajoute au compte des inconnus)
+    v_inc := coalesce((m ->> 'cout_inconnu')::integer, 0) + v_ann - v_res;
     v_b := case when v_inc = 0 and v_taux is not null
                 then round((m ->> 'vente_ht')::numeric * (1 - v_taux / 100) - ((m ->> 'cout_ht')::numeric + v_adj + v_ajout), 2) end;
     v_t_pieces := v_t_pieces + v_res; v_t_rest := v_t_rest + v_rest; v_t_cout := v_t_cout + v_ajout;
     if v_b is not null then v_t_b := v_t_b + v_b; v_t_bn := v_t_bn + 1; end if;
     v_cmds := v_cmds || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'date_livraison', c.date_livraison,
       'vente_ttc', coalesce(c.prix, 0), 'vente_ht', (m ->> 'vente_ht')::numeric, 'cout_connu_ht', round((m ->> 'cout_ht')::numeric + v_adj, 2),
-      'cout_inconnu_avant', (m ->> 'cout_inconnu')::integer, 'cout_ajoute_ht', round(v_ajout, 2), 'cout_inconnu_apres', v_inc,
+      'cout_inconnu_avant', (m ->> 'cout_inconnu')::integer + v_ann, 'cout_ajoute_ht', round(v_ajout, 2), 'cout_inconnu_apres', v_inc,
       'benefice_avant', null, 'benefice_apres', v_b,
       'etat_apres', case when v_inc > 0 then 'toujours_incomplet' when v_taux is null then 'reglage_manquant' else 'complet' end,
       'pieces', v_pieces));
@@ -181,7 +182,7 @@ begin
                  when q.produit_id is not null then 'deja_reliee'
                  when v_nom is null then 'fiche_introuvable'
                  when coalesce(q.livraison, 'livree') <> 'livree' or coalesce(q.statut, '') not in ('livré', 'livre')
-                      or q.cmd_id like '#TEST%' or q.date_livraison < '2026-12-08'
+                      or q.cmd_id like '#TEST%' or q.date_livraison is null or q.date_livraison < '2026-12-08'
                       or upper(coalesce(nullif(btrim(q.transporteur), ''), 'RANOU')) <> 'RANOU' then 'hors_perimetre'
                  else 'reliable' end;
     v_rev := null;
@@ -225,7 +226,7 @@ begin
                when q.source is null then 'sans_cout_fige'
                when not (q.cout_ht is null and q.source = 'inconnu') then 'cout_deja_connu'
                when coalesce(q.livraison, 'livree') <> 'livree' or coalesce(q.statut, '') not in ('livré', 'livre') or q.cmd_id like '#TEST%'
-                    or q.date_livraison < '2026-12-08' or upper(coalesce(nullif(btrim(q.transporteur), ''), 'RANOU')) <> 'RANOU' then 'hors_perimetre'
+                    or q.date_livraison is null or q.date_livraison < '2026-12-08' or upper(coalesce(nullif(btrim(q.transporteur), ''), 'RANOU')) <> 'RANOU' then 'hors_perimetre'
                else 'saisissable' end;
   if v_st = 'saisissable' and p_appliquer then
     perform set_config('l053.regul', '1', true);
