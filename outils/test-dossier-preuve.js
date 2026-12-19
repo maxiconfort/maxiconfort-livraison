@@ -21,4 +21,11 @@ test('Île-de-France : lien de suivi de l\'appli, pas de ligne GLS', /track\.htm
 test('sans livraison enregistrée : heure et signataire « non enregistré » (5 champs)', (h2.match(/non enregistré/g) || []).length >= 5);
 test('aucun message : phrase claire', /Aucun message trouvé/.test(h2));
 test('le dossier ne contient aucune écriture (pas de POST/PATCH/DELETE dans le code ajouté)', !/method: '(POST|PATCH|DELETE|PUT)'/.test(html.slice(deb, html.indexOf('// FACTURE CLIENT (BMS'))));
+const hf = F(Object.assign({}, gls, { refMarketplace: '9876543210', ref_marketplace: undefined }), {});
+test('référence boutique lue sur l\'objet de l\'appli (refMarketplace)', /9876543210/.test(hf));
+const he = F(gls, { glsErreur: true, smsErreur: true });
+test('erreur de lecture GLS : message clair, jamais « non enregistré » à la place', /LECTURE IMPOSSIBLE/.test(he) && !/Aucun message trouvé/.test(he) && /PAS une absence/.test(he));
+const hs = F(gls, { envoyes: [{ type: 'expedition', at: '2026-12-17T10:00:00Z' }, 'x'] });
+test('SMS enregistrés sur la commande (sms_envoyes) affichés même sans historique lié', /expedition/.test(hs) && !/Aucun message trouvé/.test(hs));
+test('sans aucun SMS et sans erreur : « Aucun message trouvé »', /Aucun message trouvé/.test(F(gls, {})));
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);

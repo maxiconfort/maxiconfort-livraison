@@ -21,3 +21,29 @@ export function expeditionsAMarquerLivrees(fulfillments: any): string[] {
   }
   return ids;
 }
+
+// Garde contre deux passages simultanés sur la MÊME commande dans la même instance de la fonction (appel manuel pendant la tâche planifiée).
+// Limite connue et assumée : deux instances distinctes ne se voient pas ; la relecture des expéditions juste avant chaque envoi réduit la fenêtre
+// (et l'événement n'est de toute façon jamais posté deux fois sur une expédition déjà « delivered »).
+const enCours = new Set<string>();
+export function prendreVerrou(id: unknown): boolean {
+  const k = String(id ?? '');
+  if (!k || enCours.has(k)) return false;
+  enCours.add(k);
+  return true;
+}
+export function rendreVerrou(id: unknown): void { enCours.delete(String(id ?? '')); }
+
+// Résultat extérieur d'un passage : un événement « livré » en échec n'est JAMAIS présenté comme un succès complet.
+export function resultatGlobal(expeditionCreee: boolean, evenement: any): { ok: boolean; avertissement?: string } {
+  if (!expeditionCreee) return { ok: false };
+  if (evenement && evenement.error) return { ok: false, avertissement: 'expedition creee, evenement livre en echec : sera retente au prochain passage' };
+  return { ok: true };
+}
+
+// Restreint les expéditions à marquer à une liste d'identifiants (celle qu'on vient de créer), pour ne pas toucher aux autres.
+export function limiterAuxIdentifiants(ids: string[], permis: string[] | null): string[] {
+  if (!permis) return ids;
+  const p = new Set(permis.map(String));
+  return ids.filter((i) => p.has(String(i)));
+}

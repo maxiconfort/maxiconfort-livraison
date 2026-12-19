@@ -23,7 +23,7 @@
 
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { evenementLivreActif, expeditionsAMarquerLivrees } from '../_shared/shopify-livre.ts';
+import { evenementLivreActif, expeditionsAMarquerLivrees, prendreVerrou, rendreVerrou, resultatGlobal, limiterAuxIdentifiants } from '../_shared/shopify-livre.ts';
 import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
@@ -38,21 +38,27 @@ const APP_BASE = 'https://livraison.maxiconfort.fr';
 const sb = createClient(SB_URL, SB_SR_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
 
 // Poste l'événement « delivered » sur les expéditions de la commande qui ne l'ont pas encore (commande livrée dans l'appli).
-async function marquerLivree(base: string, headers: any, shopId: string, cmd: any): Promise<any> {
+async function marquerLivree(base: string, headers: any, shopId: string, cmd: any, seulement: string[] | null = null): Promise<any> {
   if (cmd?.statut !== 'livré') return { id: cmd?.id, shopId, skip: 'deja traitee' };
   // GLS : « livré » seulement si le suivi GLS l'a confirmé (pas pour un retour, un colis partiel ou une livraison non contrôlée)
   if ((cmd.transporteur || 'RANOU') === 'GLS' && cmd.gls_livraison_etat !== 'livre') return { id: cmd.id, shopId, skip: 'gls non confirme livre' };
   const r = await fetch(`${base}/orders/${shopId}/fulfillments.json`, { headers });
   if (!r.ok) return { id: cmd.id, shopId, error: `GET fulfillments HTTP ${r.status}` };
-  const a = expeditionsAMarquerLivrees((await r.json().catch(() => ({}))).fulfillments);
+  const a = limiterAuxIdentifiants(expeditionsAMarquerLivrees((await r.json().catch(() => ({}))).fulfillments), seulement);
   if (!a.length) return { id: cmd.id, shopId, skip: 'deja traitee' };
   if (!EVENEMENT_LIVRE) return { id: cmd.id, shopId, skip: 'evenement livre eteint', a_marquer: a.length };
+  if (!prendreVerrou(cmd.id)) return { id: cmd.id, shopId, skip: 'deja en cours' };
   const faits: string[] = [];
+  try {
   for (const fid of a) {
+    // relecture juste avant l'envoi : une autre exécution a pu poster entre-temps
+    const rr = await fetch(`${base}/orders/${shopId}/fulfillments.json`, { headers });
+    if (rr.ok && !expeditionsAMarquerLivrees((await rr.json().catch(() => ({}))).fulfillments).includes(fid)) continue;
     const e = await fetch(`${base}/orders/${shopId}/fulfillments/${fid}/events.json`, { method: 'POST', headers, body: JSON.stringify({ event: { status: 'delivered' } }) });
     if (!e.ok) return { id: cmd.id, shopId, error: `POST event HTTP ${e.status}`, detail: (await e.text()).slice(0, 200), faits };
     faits.push(fid);
   }
+  } finally { rendreVerrou(cmd.id); }
   return { id: cmd.id, shopId, ok: true, evenement_livre: faits };
 }
 
@@ -99,8 +105,11 @@ async function fulfillUne(cmd: any): Promise<any> {
     });
     const fJson = await fResp.json().catch(() => ({}));
     if (!fResp.ok) return { id: cmd.id, shopId, error: `POST fulfillment HTTP ${fResp.status}`, detail: JSON.stringify(fJson).slice(0, 250) };
-    const livre = await marquerLivree(base, headers, shopId, cmd);
-    return { id: cmd.id, shopId, ok: true, transporteur: cmd.transporteur || 'RANOU', notify, fulfillment_id: fJson?.fulfillment?.id || null, evenement_livre: livre };
+    // seule l'expédition qu'on vient de créer est marquée (jamais les autres expéditions de la commande)
+    const nouvelleId = fJson?.fulfillment?.id ? String(fJson.fulfillment.id) : null;
+    const livre = nouvelleId ? await marquerLivree(base, headers, shopId, cmd, [nouvelleId]) : { skip: 'expedition creee sans identifiant' };
+    const g = resultatGlobal(true, livre);
+    return { id: cmd.id, shopId, ok: g.ok, ...(g.avertissement ? { error: g.avertissement } : {}), transporteur: cmd.transporteur || 'RANOU', notify, fulfillment_id: nouvelleId, evenement_livre: livre };
   } catch (e: any) {
     return { id: cmd.id, error: e?.message || String(e) };
   }
