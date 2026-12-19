@@ -1459,7 +1459,7 @@ html .nav-plus .ni{font-size:14.5px}
             <button id="sas-btn-demarrer" disabled style="width:100%;padding:18px;border-radius:14px;border:none;background:var(--t3);color:#fff;font-size:17px;font-weight:900;cursor:not-allowed;font-family:var(--font);box-shadow:0 4px 12px rgba(0,0,0,0.15);transition:all 0.2s">
               🔒 Charge tous les produits pour continuer
             </button>
-            <button id="sas-btn-fermer" onclick="sasCacher()" style="display:none;width:100%;margin-top:10px;padding:12px;border-radius:12px;border:1px solid var(--brd2);background:var(--card);color:var(--text);font-size:14px;font-weight:700;cursor:pointer;font-family:var(--font)">Fermer (je chargerai plus tard)</button>
+            <button id="sas-btn-fermer" onclick="sasFermerReouvert()" style="display:none;width:100%;margin-top:10px;padding:12px;border-radius:12px;border:1px solid var(--brd2);background:var(--card);color:var(--text);font-size:14px;font-weight:700;cursor:pointer;font-family:var(--font)">Fermer (je chargerai plus tard)</button>
             <div style="text-align:center;margin-top:10px">
               <button onclick="sasDeblocageAdmin()" style="background:transparent;border:none;color:var(--t3);font-size:11px;text-decoration:underline;cursor:pointer;padding:6px;font-family:var(--font)">🔓 Déblocage admin urgence</button>
             </div>
@@ -17034,6 +17034,12 @@ function sasAfficher(t, reouvert) {
   var _fer = document.getElementById('sas-btn-fermer'); if (_fer) _fer.style.display = reouvert ? 'block' : 'none'; // jamais de blocage une fois la tournée déverrouillée
   sas.style.display = 'block';
   document.body.style.overflow = 'hidden'; // Empêcher scroll en arrière-plan
+}
+
+// v7.5.237 : fermeture de la liste rouverte : le bandeau est recalculé (jamais une alerte sur des pièces déjà cochées) — avis natif sur 98d7e6b
+function sasFermerReouvert() {
+  sasCacher();
+  try { mettreAJourCompteurGlobalChargement(); } catch (e) { console.warn('[chargement]', e); }
 }
 
 // Cacher le SAS

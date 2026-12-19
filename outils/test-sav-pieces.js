@@ -61,4 +61,57 @@ test('… mais conservé pour échange / reprise / remboursement', savReprisPour
   test('réouverture : bouton « Fermer » affiché ; ouverture du matin : bouton caché (le sas reste obligatoire)', reouvert === 'block|block' && normal === 'none', { reouvert, normal });
   const cacher = new Function('document', extraire('sasCacher') + '\nreturn sasCacher;')(doc); cacher();
   test('« Fermer » : la liste se ferme (pas de blocage en pleine tournée)', sas.style.display === 'none' && doc.body.style.overflow === ''); }
-console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
+// ── PARCOURS COMPLET : création du SAV (vrai savCreer) → liste du livreur (vrai sasGenererListe) → cochage (vrai toggleChargement) → bandeau ──
+(async () => {
+  const noop = function () { return undefined; };
+  // portée simulée : ce qui n'est pas fourni et n'est pas un objet natif de JS devient une fonction vide (le code de l'appli est exécuté tel quel)
+  function executer(sources, vars, retour) {
+    const portee = new Proxy(vars, {
+      has: (cible, cle) => typeof cle === 'string' && (cle in cible || !(cle in globalThis)),
+      get: (cible, cle) => (cle === Symbol.unscopables ? undefined : (cle in cible ? cible[cle] : noop)),
+      set: (cible, cle, v) => { cible[cle] = v; return true; },
+    });
+    return new Function('portee', 'with (portee) {\n' + sources.join('\n') + '\nreturn ' + retour + ';\n}')(portee);
+  }
+  const valeurs = { 'sav-produit-repris': 'Matelas défectueux oublié dans le champ masqué', 'sav-motif': 'Livrer des lattes pour un sommier kit 90/190', 'sav-date': '2026-12-20', 'sav-frais': '0',
+    'sav-pieces-liste': 'Lattes sommier kit 90x190 ×2\nVis de fixation ×8', 'sav-montant-rembourse': '0', 'sav-mode-rembourse': 'Espèces' };
+  const origine = { id: '#2264', client: 'Client fictif', tel: '0600000000', adresse: '1 rue Fictive 75000 Paris', livreur: 'RANOU', produit: 'Sommier kit' };
+  const commandes = [origine], enregistrees = [], toasts = [];
+  const vars = {
+    _savOrigineCmdId: '#2264', _savTypeSelected: 'pieces', commandes, produits: [], tournees: [], toasts, enregistrees,
+    document: { getElementById: (id) => (id in valeurs ? { value: valeurs[id] } : null) },
+    localStorage: { setItem: noop, getItem: () => null },
+    toast: (m) => toasts.push(m), venLignesRefusees: () => [], closeModal: noop, renderCmds: noop, renderDash: noop, setTimeout: noop,
+    sbSaveCommande: async (c) => { enregistrees.push(c); return { definitif: false }; }, savRangerTournee: () => null,
+    Date, JSON, parseFloat, String, Number, Array, Object, Math,
+  };
+  const savCreer = executer([extraire('savReprisPourType'), extraire('savCreer')], vars, 'savCreer');
+  await savCreer();
+  const sav = enregistrees[0];
+  test('création (vrai savCreer) : SAV « Pièces » enregistré, SANS ligne de commande (aucun stock déduit)', !!sav && /^#SAV\d+$/.test(sav.id) && Array.isArray(sav.lignes) && sav.lignes.length === 0 && /^SAV - Pièces/.test(sav.origine) && /^PIÈCES SAV — Lattes sommier kit 90x190 ×2 ; Vis/.test(sav.produit), sav);
+  test('… le produit à reprendre resté dans le champ masqué n\'entre PAS dans les instructions ; les pièces y sont', sav && !/REPRENDRE/.test(sav.instr) && /PIÈCES À CHARGER ET LIVRER : Lattes/.test(sav.instr), sav && sav.instr);
+  // liste du livreur + cochage
+  const liste = { innerHTML: '' }, cases = [];
+  const chargements = {}, stockCamion = [];
+  const t = { id: 'T1', statut: 'en-cours', stops: [{ cmdId: sav.id, client: sav.client }] };
+  const v2 = { commandes: [sav], chargements, dropActif: false, findCmdForStop: () => sav, arrEsc: (s) => String(s), tournees: [t], currentLvTourneeId: 'T1',
+    document: { getElementById: (id) => (id === 'sas-liste-produits' ? liste : null), querySelectorAll: () => [] }, role: 'livreur', livNom: 'RANOU', stockCamion,
+    mxEcrire: noop, ajouterStockCamion: async () => 'camion-1', stkAjusterProduit: noop, sbSaveCommande: noop, sasMettreAJourCompteur: noop, Object, Date };
+  const gen = executer([extraire('sasGenererListe')], v2, 'sasGenererListe');
+  gen(t);
+  test('liste du livreur (vrai sasGenererListe) : la ligne des pièces est affichée avec sa case à cocher', /Lattes sommier kit 90x190/.test(liste.innerHTML) && /sas-check-input/.test(liste.innerHTML) && /0\/1/.test(liste.innerHTML), liste.innerHTML.slice(0, 200));
+  const toggle = executer([extraire('toggleChargement')], v2, 'toggleChargement');
+  await toggle(sav.id, 0, true);
+  const prog = executer([extraire('calculerProgressionChargement')], v2, 'calculerProgressionChargement')(t);
+  test('cochage (vrai toggleChargement) : la pièce est chargée, plus rien à charger', chargements[sav.id] && chargements[sav.id][0] && chargements[sav.id][0].charge === true && prog.total === 1 && prog.charges === 1 && prog.manquants.length === 0, prog);
+  gen(t);
+  test('liste après cochage : 1/1', /1\/1/.test(liste.innerHTML), liste.innerHTML.slice(0, 160));
+  // fermeture de la liste rouverte : le bandeau est recalculé (vert, plus d'alerte)
+  const banner = { style: {}, innerHTML: '' }; let cache = 0;
+  const v3 = Object.assign({}, v2, { document: { getElementById: (id) => (id === 'lv-chargement-banner' ? banner : null) }, sasEstDeverrouille: () => true, sasCacher: () => { cache++; },
+    calculerProgressionChargement: (tt) => prog });
+  const fermer = executer([extraire('sasFermerReouvert'), extraire('mettreAJourCompteurGlobalChargement')], v3, 'sasFermerReouvert');
+  fermer();
+  test('« Fermer » : la liste se ferme ET le bandeau est recalculé (plus d\'alerte rouge)', cache === 1 && /Camion prêt/.test(banner.innerHTML) && !/NOUVEAU À CHARGER/.test(banner.innerHTML), banner.innerHTML);
+  console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
+})();
