@@ -1584,6 +1584,8 @@ html .nav-plus .ni{font-size:14.5px}
 
     <!-- RETOURS DE TOURNEE (v7.5.101 : remonte en tete de l'onglet A traiter) -->
     <div id="fin-caisse" style="margin-bottom:18px"></div>
+    <!-- v7.5.236 : ajustement de CA des SAV d'échange (administrateur) -->
+    <div id="fin-sav-ajust" style="margin-bottom:18px"></div>
 
     <!-- Alerte À encaisser (creances) -->
     <div id="fin-enc-alert"></div>
@@ -2950,13 +2952,33 @@ Maxiconfort — {TEL_CONTACT}</textarea>
     <!-- Produit à livrer (echange ou oubli) -->
     <div id="sav-livre-wrap" style="display:none;margin-bottom:16px">
       <label style="font-size:12px;font-weight:800;color:var(--t2);text-transform:uppercase;letter-spacing:.4px;display:block;margin-bottom:6px">Produit à livrer (neuf)</label>
-      <select id="sav-produit-livre" style="width:100%;padding:10px 12px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)"></select>
+      <select id="sav-produit-livre" onchange="savEchangeCalc()" style="width:100%;padding:10px 12px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)"></select>
     </div>
 
     <!-- Produit à reprendre (echange ou reprise) -->
     <div id="sav-repris-wrap" style="display:none;margin-bottom:16px">
       <label style="font-size:12px;font-weight:800;color:var(--t2);text-transform:uppercase;letter-spacing:.4px;display:block;margin-bottom:6px">Produit à reprendre (description)</label>
       <input id="sav-produit-repris" placeholder="ex: Matelas DODOCONFORT 140×190 — bosse au centre" style="width:100%;padding:10px 12px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)">
+    </div>
+
+    <!-- v7.5.236 : échange SAV structuré (produit repris, crédit, frais de retour) — migration 052 -->
+    <div id="sav-echange-wrap" style="display:none;margin-bottom:16px;padding:14px;background:var(--bg2);border:1.5px solid #BA7517;border-radius:12px">
+      <div style="font-size:12px;font-weight:800;color:#7A4A00;margin-bottom:10px;text-transform:uppercase;letter-spacing:.4px">🔁 Échange : reprise, crédit et frais</div>
+      <label style="font-size:11px;color:var(--t3);font-weight:700;display:block;margin-bottom:4px">Fiche du produit repris (pour le remettre en stock)</label>
+      <select id="sav-repris-fiche" onchange="savEchangeCalc()" style="width:100%;padding:10px;border:1px solid var(--brd2);border-radius:8px;font-size:13px;background:var(--card);color:var(--text);margin-bottom:10px"></select>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+        <div><label style="font-size:11px;color:var(--t3);font-weight:700;display:block;margin-bottom:4px">Crédit de la reprise (€ TTC)</label>
+          <input type="number" id="sav-credit" value="0" min="0" step="0.01" oninput="savEchangeCalc()" style="width:100%;padding:10px;border:1px solid var(--brd2);border-radius:8px;background:var(--card);color:var(--text)"></div>
+        <div><label style="font-size:11px;color:var(--t3);font-weight:700;display:block;margin-bottom:4px">Frais de retour / livraison (€ TTC)</label>
+          <input type="number" id="sav-frais-port" value="0" min="0" step="0.01" oninput="savEchangeCalc()" style="width:100%;padding:10px;border:1px solid var(--brd2);border-radius:8px;background:var(--card);color:var(--text)"></div>
+      </div>
+      <label style="font-size:11px;color:var(--t3);font-weight:700;display:block;margin-bottom:4px">Le produit repris est…</label>
+      <select id="sav-retour-etat" style="width:100%;padding:10px;border:1px solid var(--brd2);border-radius:8px;font-size:13px;background:var(--card);color:var(--text);margin-bottom:10px">
+        <option value="a_remettre">Revendable (non ouvert) : à remettre en stock après la reprise</option>
+        <option value="a_controler">À contrôler (monté, ouvert…) : jamais remis en stock automatiquement</option>
+        <option value="non_repris">Non repris</option>
+      </select>
+      <div id="sav-echange-calc" style="font-size:12px;color:var(--t2);line-height:1.5"></div>
     </div>
 
     <!-- Motif -->
@@ -14954,6 +14976,11 @@ function savOuvrir(cmdOrigineId) {
   document.getElementById('sav-produit-repris').value = '';
   document.getElementById('sav-motif').value = '';
   document.getElementById('sav-frais').value = 0;
+  var _se = document.getElementById('sav-echange-wrap'); if (_se) _se.style.display = 'none';
+  ['sav-credit', 'sav-frais-port'].forEach(function(i){ var e = document.getElementById(i); if (e) e.value = 0; });
+  var _sf = document.getElementById('sav-repris-fiche');
+  if (_sf) _sf.innerHTML = '<option value="">— Aucune (non remis en stock) —</option>' + produits.slice().sort(function(a,b){ return String(a.nom).localeCompare(String(b.nom)); }).map(function(p){ return '<option value="' + arrEsc(p.id) + '">' + arrEsc(p.nom) + '</option>'; }).join('');
+  var _sc = document.getElementById('sav-echange-calc'); if (_sc) _sc.textContent = '';
   document.getElementById('sav-date').value = new Date().toISOString().split('T')[0];
   // Recap commande origine
   var recap = document.getElementById('sav-cmd-recap');
@@ -14994,6 +15021,7 @@ function savSelectType(type) {
   var reprisWrap = document.getElementById('sav-repris-wrap');
   var fraisWrap = document.getElementById('sav-frais-wrap');
   var rembWrap = document.getElementById('sav-rembourse-wrap');
+  var echWrap = document.getElementById('sav-echange-wrap'); if (echWrap) echWrap.style.display = (type === 'echange') ? 'block' : 'none';
   if (type === 'echange') {
     livreWrap.style.display = 'block'; reprisWrap.style.display = 'block';
     if (fraisWrap) fraisWrap.style.display = ''; if (rembWrap) rembWrap.style.display = 'none';
@@ -15011,6 +15039,22 @@ function savSelectType(type) {
   }
 }
 
+// v7.5.236 : échange SAV — net à encaisser = prix du produit livré + frais − crédit de la reprise (fonction pure, testée).
+function savEchangeMontants(prixLivre, credit, fraisPort) {
+  var p = Math.round((Number(prixLivre) || 0) * 100), c = Math.round((Number(credit) || 0) * 100), f = Math.round((Number(fraisPort) || 0) * 100);
+  var net = p + f - c;
+  return { net: net / 100, caProduit: (p - c) / 100, frais: f / 100, valide: p >= 0 && c >= 0 && f >= 0 && net >= 0 };
+}
+function savEchangeCalc() {
+  var sel = document.getElementById('sav-produit-livre'), out = document.getElementById('sav-echange-calc'); if (!out) return;
+  var prod = sel && sel.value ? produits.find(function(p){ return p.id === sel.value; }) : null;
+  if (!prod) { out.textContent = 'Choisis d\'abord le produit à livrer : le net à encaisser sera calculé.'; return; }
+  var m = savEchangeMontants(prod.prix, document.getElementById('sav-credit').value, document.getElementById('sav-frais-port').value);
+  out.innerHTML = '<div>Produit livré : <strong>' + prod.prix + ' €</strong> − crédit ' + (Number(document.getElementById('sav-credit').value) || 0) + ' € + frais ' + m.frais + ' €</div>' +
+    '<div>👉 <strong>À encaisser : ' + m.net + ' €</strong> · CA (produit net) : ' + m.caProduit + ' € · frais à part : ' + m.frais + ' €</div>' + (m.valide ? '' : '<div style="color:#A32D2D">Le crédit dépasse le produit livré + les frais : utilise « Remboursement ».</div>');
+  var fr = document.getElementById('sav-frais'); if (fr && m.valide) fr.value = m.net;
+}
+
 async function savCreer() {
   if (!_savOrigineCmdId) { toast('Aucune commande d\'origine', 'err'); return; }
   if (!_savTypeSelected) { toast('Choisis un type d\'intervention', 'err'); return; }
@@ -15023,6 +15067,13 @@ async function savCreer() {
   var _savDateSaisie = !!document.getElementById('sav-date').value; // avis chatgpt-review PR 50 sur d095ac7 (point 2) : « date saisie ou non » est décidé ICI, avant toute attente (le champ peut changer ensuite)
   var dateSav = document.getElementById('sav-date').value || new Date().toISOString().split('T')[0];
   var frais = parseFloat(document.getElementById('sav-frais').value) || 0;
+  // v7.5.236 : échange structuré (crédit / frais de retour renseignés) : le net à encaisser est RECALCULÉ ici, jamais pris tel quel
+  var _echCredit = parseFloat((document.getElementById('sav-credit') || {}).value) || 0;
+  var _echPort = parseFloat((document.getElementById('sav-frais-port') || {}).value) || 0;
+  var _echStruct = (type === 'echange') && (_echCredit > 0 || _echPort > 0);
+  var _echFiche = (document.getElementById('sav-repris-fiche') || {}).value || '';
+  var _echRetour = (document.getElementById('sav-retour-etat') || {}).value || 'a_remettre';
+  var _echMontants = null;
   // v7.5.3 : remboursement
   var montantRemb = parseFloat(document.getElementById('sav-montant-rembourse')?.value) || 0;
   var modeRemb = document.getElementById('sav-mode-rembourse')?.value || 'Espèces';
@@ -15042,6 +15093,13 @@ async function savCreer() {
       sousTotal: 0
     });
     produitLabel = prod.nom;
+    if (_echStruct) {
+      _echMontants = savEchangeMontants(prod.prix, _echCredit, _echPort);
+      if (!_echMontants.valide) { toast('Le crédit dépasse le produit livré + les frais : utilise « Remboursement »', 'err'); return; }
+      if (_echRetour === 'a_remettre' && !_echFiche) { toast('Choisis la fiche du produit repris, ou indique « À contrôler » / « Non repris »', 'err'); return; }
+      frais = _echMontants.net; // prix de la commande SAV = net à encaisser
+      lignes[0].prixUnit = prod.prix; lignes[0].prixBrut = prod.prix; lignes[0].sousTotal = prod.prix; // la ligne livrée porte son vrai prix ; le crédit et les frais sont dans l'échange structuré
+    }
   }
 
   if ((type === 'echange' || type === 'reprise' || type === 'remboursement') && !produitReprisInput) {
@@ -15130,6 +15188,13 @@ async function savCreer() {
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
   var _rSav = await sbSaveCommande(newCmd);
+  // v7.5.236 : échange structuré enregistré par la base (migration 052) ; si la migration n'est pas encore appliquée, la commande reste valable (comportement d'avant)
+  if (_echMontants && !(_rSav && _rSav.definitif)) {
+    var _ech = await dropRpc('liv_sav_echange_enregistrer', { p_cmd_sav: savId, p_cmd_origine: cmdOrigine.id, p_repris_produit: _echFiche || null,
+      p_repris_libelle: produitReprisInput, p_qte: 1, p_credit: _echCredit, p_livre_produit: lignes[0].produitId, p_prix_livre: lignes[0].prixUnit, p_frais: _echPort, p_retour: _echRetour });
+    if (_ech.absente) toast('⚠️ Échange créé, mais la migration 052 n\'est pas appliquée : crédit et retour en stock non enregistrés', 'err');
+    else if (!_ech.httpOk || !_ech.corps || _ech.corps.ok !== true) toast('⚠️ Échange créé, mais le détail (crédit, frais, retour) n\'a pas été enregistré : ' + ((_ech.corps && _ech.corps.erreur) || 'réseau'), 'err');
+  }
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
   // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
   var _savTourneeId = (_savDateSaisie && type !== 'remboursement' && !(_rSav && _rSav.definitif)) ? savRangerTournee(newCmd) : null;
@@ -18315,6 +18380,31 @@ function finGetRange() {
 function caEstSAV(c) { return String((c && c.origine) || '').toUpperCase().indexOf('SAV') === 0 || String((c && c.id) || '').toUpperCase().indexOf('#SAV') === 0; }
 function caCompte(c) { return !!c && c.statut === 'livré' && !caEstSAV(c); }
 
+// v7.5.236 : ajustement de CA des SAV d'échange livrés dans la période (calculé par la base, administrateur) — ligne SÉPARÉE du CA livré :
+// produit net (livré − crédit), frais à part, coût du repris récupéré ; jamais ajouté en silence au chiffre « CA période ».
+async function finAjustementSav(du, au) {
+  var el = document.getElementById('fin-sav-ajust'); if (!el) return;
+  if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; return; }
+  var r = await dropRpc('liv_sav_ajustement', { p_du: du, p_au: au });
+  if (!r || r.absente || !r.httpOk || !r.corps || r.corps.ok !== true || !(r.corps.lignes || []).length) { el.innerHTML = ''; return; }
+  var c = r.corps, f = function(n){ return (Number(n) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
+  var lignes = c.lignes.map(function(l){
+    var etat = { remis: '✅ remis en stock', a_remettre: '🟡 à remettre en stock', a_controler: '🟠 à contrôler', non_repris: '⚪ non repris' }[l.retour_stock] || l.retour_stock;
+    var btn = l.retour_stock === 'a_remettre' ? ' <button class="btn btn-sm" onclick="savRetourStock(\'' + arrEsc(l.cmd_sav) + '\')">Remettre en stock</button>' : '';
+    return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--brd);font-size:12px"><span>' + arrEsc(l.cmd_sav) + ' (sur ' + arrEsc(l.cmd_origine) + ') · ' + etat + btn + '</span><span>' + f(l.ca_produit_ttc) + ' + frais ' + f(l.frais_ttc) + '</span></div>';
+  }).join('');
+  el.innerHTML = '<div class="card" style="padding:14px"><div style="font-size:13px;font-weight:800;margin-bottom:6px">🔁 Ajustement SAV d\'échange (période)</div>' +
+    '<div style="font-size:13px">Produit net (livré − crédit) : <strong>' + f(c.ca_produit_ttc) + ' TTC</strong> (' + f(c.ca_produit_ht) + ' HT) · Frais de retour/livraison, à part : <strong>' + f(c.frais_ttc) + '</strong> · Coût des produits repris récupérés (remis en stock) : <strong>' + f(c.cout_repris_recupere_ht) + ' HT</strong>' + (c.cout_repris_inconnu ? ' <span style="color:#A32D2D">(' + c.cout_repris_inconnu + ' sans prix de revient)</span>' : '') + '</div>' +
+    '<div style="font-size:12px;color:var(--t3);margin:4px 0 8px">Le « CA période » ci-dessus ne compte jamais les SAV ; cet ajustement s\'y ajoute (produit net seulement), les frais restent à part.</div>' + lignes + '</div>';
+}
+async function savRetourStock(cmdSav) {
+  if (!confirm('Remettre en stock le produit repris du SAV ' + cmdSav + ' ? (une seule fois)')) return;
+  var r = await dropRpc('liv_sav_retour_stock', { p_cmd_sav: cmdSav });
+  if (r && r.httpOk && r.corps && r.corps.ok === true) { toast(r.corps.deja ? 'Déjà remis en stock' : '✅ Remis en stock', 'ok'); }
+  else toast('Retour en stock refusé : ' + ((r && r.corps && r.corps.erreur) || 'réseau'), 'err');
+  var p = finGetRange(); finAjustementSav(p.du, p.au);
+}
+
 function finFiltrer(du, au) {
   return commandes.filter(c => {
     const d = c.date;
@@ -18819,6 +18909,7 @@ function finRender() {
   const depCaisse   = deps.filter(d => (d.livreur||'').toUpperCase() === 'CAISSE').reduce((s, d) => s + d.montant, 0);
   const net    = enc - totalDep;
   var caEl=document.getElementById('fin-ca'); if(caEl) caEl.textContent = ca.toLocaleString('fr-FR') + ' €';
+  finAjustementSav(du, au);
   var _gfin_enc=document.getElementById('fin-enc'); if(_gfin_enc) _gfin_enc.textContent=enc.toLocaleString('fr-FR') + ' €';
 
   var _gfin_dep_kpi=document.getElementById('fin-dep-kpi'); if(_gfin_dep_kpi) _gfin_dep_kpi.textContent=totalDep.toLocaleString('fr-FR') + ' €';

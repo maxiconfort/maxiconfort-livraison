@@ -1,0 +1,24 @@
+// SAV échange structuré (v7.5.236, migration 052) : calcul des montants (fonction pure extraite de l'appli) et branchements de l'écran.
+const fs = require('fs'), path = require('path');
+const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+let ok = 0, ko = 0;
+const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' ' + JSON.stringify(d) : '')); } };
+const i = html.indexOf('function savEchangeMontants'), j = html.indexOf('function savEchangeCalc', i);
+const savEchangeMontants = new Function(html.slice(i, j) + '\nreturn savEchangeMontants;')();
+let m = savEchangeMontants(259, 178.63, 39.90);
+test('cas réel : 259 + 39,90 − 178,63 = 120,27 à encaisser', m.net === 120.27 && m.valide, m);
+test('CA produit net 80,37 et frais 39,90 séparés', m.caProduit === 80.37 && m.frais === 39.9, m);
+test('contrôle croisé : 400 − 178,63 + 259 + 39,90 = 520,27 (CA net du client)', Math.round((400 - 178.63 + 259 + 39.9) * 100) === 52027);
+m = savEchangeMontants(100, 150, 0);
+test('crédit supérieur au produit livré + frais : invalide (passer par « Remboursement »)', m.valide === false, m);
+m = savEchangeMontants(0.1 + 0.2, 0, 0);
+test('arrondi au centime sans erreur de flottant', m.net === 0.3, m);
+m = savEchangeMontants(259, 0, 0);
+test('échange sans crédit ni frais : net = prix du produit', m.net === 259 && m.caProduit === 259, m);
+test('écran : bloc échange, calcul, enregistrement par la base, ajustement de CA', /id="sav-echange-wrap"/.test(html) && /savEchangeCalc\(\)/.test(html) && /liv_sav_echange_enregistrer/.test(html) && /liv_sav_ajustement/.test(html) && /liv_sav_retour_stock/.test(html));
+test('le net à encaisser est recalculé à la création (jamais pris tel quel)', /_echMontants = savEchangeMontants\(prod\.prix, _echCredit, _echPort\)/.test(html) && /frais = _echMontants\.net/.test(html));
+test('sans la migration 052 : la commande SAV reste créée, avertissement seulement', /_ech\.absente\) toast/.test(html));
+test('caCompte inchangée : un SAV n\'entre jamais dans « CA période » (ajustement affiché à part)', /function caCompte\(c\) \{ return !!c && c\.statut === 'livré' && !caEstSAV\(c\); \}/.test(html) && /fin-sav-ajust/.test(html));
+test('ajustement visible de l\'administrateur seulement', /role !== 'admin'\) \{ el\.innerHTML = ''/.test(html));
+test('retour en stock : confirmation puis fonction de la base (une fois)', /confirm\('Remettre en stock le produit repris/.test(html) && /dropRpc\('liv_sav_retour_stock'/.test(html));
+console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
