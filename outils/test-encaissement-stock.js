@@ -35,6 +35,9 @@ test('liste vide : message ET lien vers l\'inventaire', /Aucun produit à affich
 test('catégorie sans produit : message ET lien vers l\'inventaire', /Aucun produit à afficher/.test(F.html(L, 'Canapé')) && /Ouvrir l'inventaire/.test(F.html(L, 'Canapé')));
 test('lien présent aussi avec des barres', /Ouvrir l'inventaire/.test(h));
 test('lecture seule : aucune écriture (pas de fetch, sbSave, stkAjuster, localStorage dans le bloc)', !/fetch\(|sbSave|stkAjust|localStorage|ouvrirAjustement|\.stock\s*=[^=]/.test(src));
-test('la liste d\'entrée n\'est pas modifiée', JSON.stringify(L) === JSON.stringify(JSON.parse(JSON.stringify(L))) && L[0].stock === 5 && L.length === 8);
+const avant = JSON.stringify(L);
+F.de(L); F.html(L, ''); F.html(L, 'Matelas'); F.html([], '');
+test('la liste d\'entrée n\'est pas modifiée (copie prise AVANT les appels)', JSON.stringify(L) === avant && L.length === 8);
+test('erreur de construction : message « Stock indisponible » affiché et erreur journalisée (jamais une chaîne vide)', /catch \(e\) \{ console\.error\('Stock d\\'un coup d\\'œil : erreur', e\); return '<div class="card enc-stock"[^]*?Stock indisponible pour le moment/.test(html));
 test('branché sur la page Encaissements (administrateur) sous les blocs', /encSimpleHtmlDe\(dropBenef\.corps, blocs, jour, archive\) \+ \(function\(\) \{ try \{ return encStockBarresHtml/.test(html));
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);

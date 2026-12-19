@@ -6768,7 +6768,7 @@ function encSimpleRendre() {
   var parLv = {};
   infos.forEach(function(x) { var k = String(x.lv || '?').toUpperCase(); (parLv[k] = parLv[k] || { lv: x.lv, l: [] }).l.push(x); });
   var blocs = Object.keys(parLv).sort().map(function(k) { return encVerdictLivreur(parLv[k].lv, parLv[k].l); });
-  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour, archive) + (function() { try { return encStockBarresHtml(typeof produits !== 'undefined' ? produits : [], encStockCat); } catch (e) { return ''; } })();
+  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour, archive) + (function() { try { return encStockBarresHtml(typeof produits !== 'undefined' ? produits : [], encStockCat); } catch (e) { console.error('Stock d\'un coup d\'œil : erreur', e); return '<div class="card enc-stock" style="padding:16px"><div style="font-size:13px;font-weight:800;color:var(--t2);text-transform:uppercase">📦 Stock d\'un coup d\'œil</div><div style="font-size:14px;font-weight:700;color:var(--orange);margin-top:8px">⚠️ Stock indisponible pour le moment (erreur d\'affichage). Ouvrez l\'inventaire pour voir le stock.</div></div>'; } })();
 }
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {
