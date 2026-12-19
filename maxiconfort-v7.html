@@ -14981,6 +14981,7 @@ function savOuvrir(cmdOrigineId) {
   var _sf = document.getElementById('sav-repris-fiche');
   if (_sf) _sf.innerHTML = '<option value="">— Aucune (non remis en stock) —</option>' + produits.slice().sort(function(a,b){ return String(a.nom).localeCompare(String(b.nom)); }).map(function(p){ return '<option value="' + arrEsc(p.id) + '">' + arrEsc(p.nom) + '</option>'; }).join('');
   var _sc = document.getElementById('sav-echange-calc'); if (_sc) _sc.textContent = '';
+  var _sr = document.getElementById('sav-retour-etat'); if (_sr) _sr.value = 'a_remettre';
   document.getElementById('sav-date').value = new Date().toISOString().split('T')[0];
   // Recap commande origine
   var recap = document.getElementById('sav-cmd-recap');
@@ -15048,8 +15049,14 @@ function savEchangeMontants(prixLivre, credit, fraisPort) {
 // ── file d'attente du détail des échanges SAV (v7.5.236, avis natif P1 sur 5bb29d2) ──
 var SAV_ECH_FILE = 'mx_sav_echanges_attente', _savEchEnCours = false;
 function savEchFileLire() { try { var l = JSON.parse(localStorage.getItem(SAV_ECH_FILE) || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; } }
-function savEchFileEcrire(l) { try { localStorage.setItem(SAV_ECH_FILE, JSON.stringify(l)); } catch (e) {} }
-function savEchFileAjouter(params) { var l = savEchFileLire().filter(function(x){ return x.p_cmd_sav !== params.p_cmd_sav; }); l.push(params); savEchFileEcrire(l); }
+function savEchFileEcrire(l) { try { localStorage.setItem(SAV_ECH_FILE, JSON.stringify(l)); return true; } catch (e) { return false; } }
+// Ajout : relit la file AU MOMENT de l'écriture ; rend false si le stockage de l'appareil refuse (l'appelant avertit et affiche les chiffres à noter).
+function savEchFileAjouter(params) { var l = savEchFileLire().filter(function(x){ return x.p_cmd_sav !== params.p_cmd_sav; }); l.push(params); return savEchFileEcrire(l); }
+// Retrait ciblé : relit la file courante et n'enlève QUE les entrées traitées (jamais d'écrasement par un ancien instantané). Un refus définitif GARDE le détail, marqué.
+function savEchFileRetirer(cmd) { return savEchFileEcrire(savEchFileLire().filter(function(x){ return x.p_cmd_sav !== cmd; })); }
+function savEchFileMarquerRefus(cmd, motif) { return savEchFileEcrire(savEchFileLire().map(function(x){ if (x.p_cmd_sav === cmd) { var y = Object.assign({}, x); y.refus = String(motif || 'refusé'); return y; } return x; })); }
+function savEchFileReprendre(cmd) { savEchFileEcrire(savEchFileLire().map(function(x){ if (x.p_cmd_sav === cmd) { var y = Object.assign({}, x); delete y.refus; return y; } return x; })); savEchangesRejouer(true); var p = finGetRange(); finAjustementSav(p.du, p.au); }
+function savEchFileAbandonner(cmd) { if (!confirm('Abandonner le détail de l\'échange ' + cmd + ' ? (la commande SAV reste ; crédit, frais et retour en stock ne seront pas enregistrés)')) return; savEchFileRetirer(cmd); var p = finGetRange(); finAjustementSav(p.du, p.au); }
 // Verdict d'une réponse de la base : 'ok' (enregistré), 'attente' (réessayer : réseau, commande pas encore arrivée, migration pas appliquée, panne), 'refus' (définitif)
 function savEchVerdict(r) {
   if (!r || r.reseau) return 'attente';
@@ -15063,20 +15070,25 @@ function savEchVerdict(r) {
 async function savEchangesRejouer(avecMessage) {
   if (_savEchEnCours) return; _savEchEnCours = true;
   try {
-    var l = savEchFileLire(), reste = [], refus = [], absente = false;
-    for (var i = 0; i < l.length; i++) {
-      var r = await dropRpc('liv_sav_echange_enregistrer', l[i]), v = savEchVerdict(r);
-      if (v === 'attente') { reste.push(l[i]); if (r && r.absente) absente = true; }
-      else if (v === 'refus') refus.push(l[i].p_cmd_sav + ' : ' + ((r.corps && r.corps.erreur) || 'refusé'));
+    var essayes = {}, refus = [], absente = false, reste = 0;
+    // Boucle jusqu'à épuisement : une entrée ajoutée pendant un envoi est vue au tour suivant (la file est relue à chaque tour, jamais écrasée).
+    for (var tour = 0; tour < 50; tour++) {
+      var cible = savEchFileLire().filter(function(x){ return !x.refus && !essayes[x.p_cmd_sav]; })[0];
+      if (!cible) break;
+      essayes[cible.p_cmd_sav] = true;
+      var params = Object.assign({}, cible), r = await dropRpc('liv_sav_echange_enregistrer', params), v = savEchVerdict(r);
+      if (v === 'ok') savEchFileRetirer(cible.p_cmd_sav);
+      else if (v === 'refus') { var m = (r.corps && r.corps.erreur) || 'refusé'; savEchFileMarquerRefus(cible.p_cmd_sav, m); refus.push(cible.p_cmd_sav + ' : ' + m); }
+      else { reste++; if (r && r.absente) absente = true; }
     }
-    savEchFileEcrire(reste);
-    if (refus.length) toast('⚠️ Détail d\'échange SAV refusé par la base — ' + refus.join(' ; '), 'err');
-    else if (avecMessage && reste.length) toast(absente ? '⚠️ Échange créé ; migration 052 pas encore appliquée : le détail (crédit, retour en stock) reste en attente sur cet appareil' : 'Échange créé ; le détail sera enregistré dès que la connexion le permet', 'info');
+    if (refus.length) toast('⚠️ Détail d\'échange SAV refusé par la base (gardé, à corriger dans les finances) — ' + refus.join(' ; '), 'err');
+    else if (avecMessage && reste) toast(absente ? '⚠️ Échange créé ; migration 052 pas encore appliquée : le détail (crédit, retour en stock) reste en attente sur cet appareil' : 'Échange créé ; le détail sera enregistré dès que la connexion le permet', 'info');
   } finally { _savEchEnCours = false; }
 }
 try { window.addEventListener('online', function(){ savEchangesRejouer(false); }); setInterval(function(){ if (savEchFileLire().length) savEchangesRejouer(false); }, 60000); setTimeout(function(){ if (savEchFileLire().length) savEchangesRejouer(false); }, 8000); } catch (e) {}
 
 function savEchangeCalc() {
+  if (typeof _savTypeSelected !== 'undefined' && _savTypeSelected !== 'echange') return; // jamais pour une livraison oubliée, une reprise, etc. : leurs frais restent ceux saisis
   var sel = document.getElementById('sav-produit-livre'), out = document.getElementById('sav-echange-calc'); if (!out) return;
   var prod = sel && sel.value ? produits.find(function(p){ return p.id === sel.value; }) : null;
   if (!prod) { out.textContent = 'Choisis d\'abord le produit à livrer : le net à encaisser sera calculé.'; return; }
@@ -15223,8 +15235,9 @@ async function savCreer() {
   if (_echMontants && !(_rSav && _rSav.definitif)) {
     // Le détail de l'échange est GARDÉ sur l'appareil jusqu'à confirmation par la base (coupure réseau, commande encore en file d'attente) :
     // il est renvoyé tout seul (au retour du réseau, toutes les minutes) et ne se perd jamais à la fermeture de la fenêtre.
-    savEchFileAjouter({ p_cmd_sav: savId, p_cmd_origine: cmdOrigine.id, p_repris_produit: _echFiche || null,
-      p_repris_libelle: produitReprisInput, p_qte: 1, p_credit: _echCredit, p_livre_produit: lignes[0].produitId, p_prix_livre: lignes[0].prixUnit, p_frais: _echPort, p_retour: _echRetour });
+    var _echParams = { p_cmd_sav: savId, p_cmd_origine: cmdOrigine.id, p_repris_produit: _echFiche || null,
+      p_repris_libelle: produitReprisInput, p_qte: 1, p_credit: _echCredit, p_livre_produit: lignes[0].produitId, p_prix_livre: lignes[0].prixUnit, p_frais: _echPort, p_retour: _echRetour };
+    if (!savEchFileAjouter(_echParams)) alert('⚠️ Le stockage de cet appareil est plein ou refusé : le détail de l\'échange n\'a pas pu être gardé. À NOTER ET À RESAISIR : ' + JSON.stringify(_echParams));
     savEchangesRejouer(true);
   }
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
@@ -18417,15 +18430,18 @@ function caCompte(c) { return !!c && c.statut === 'livré' && !caEstSAV(c); }
 async function finAjustementSav(du, au) {
   var el = document.getElementById('fin-sav-ajust'); if (!el) return;
   if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; return; }
+  var _att = savEchFileLire(), _attHtml = _att.length ? '<div class="card" style="padding:12px;margin-bottom:10px;border:1.5px solid #BA7517"><div style="font-size:13px;font-weight:800;margin-bottom:6px">⏳ Détails d\'échange SAV pas encore enregistrés (' + _att.length + ')</div>' + _att.map(function(x){
+      return '<div style="font-size:12px;padding:4px 0;border-top:1px solid var(--brd)">' + arrEsc(x.p_cmd_sav) + ' · crédit ' + arrEsc(x.p_credit) + ' € · frais ' + arrEsc(x.p_frais) + ' € · ' + (x.refus ? '<strong style="color:#A32D2D">refusé par la base : ' + arrEsc(x.refus) + '</strong> <button class="btn btn-sm" onclick="savEchFileReprendre(\'' + arrEsc(x.p_cmd_sav) + '\')">Réessayer</button> <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>' : 'en attente d\'envoi (réessai automatique)') + '</div>'; }).join('') + '</div>' : '';
+  el.innerHTML = _attHtml;
   var r = await dropRpc('liv_sav_ajustement', { p_du: du, p_au: au });
-  if (!r || r.absente || !r.httpOk || !r.corps || r.corps.ok !== true || !(r.corps.lignes || []).length) { el.innerHTML = ''; return; }
+  if (!r || r.absente || !r.httpOk || !r.corps || r.corps.ok !== true || !(r.corps.lignes || []).length) { el.innerHTML = _attHtml; return; }
   var c = r.corps, f = function(n){ return (Number(n) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
   var lignes = c.lignes.map(function(l){
     var etat = { remis: '✅ remis en stock', a_remettre: '🟡 à remettre en stock', a_controler: '🟠 à contrôler', non_repris: '⚪ non repris' }[l.retour_stock] || l.retour_stock;
     var btn = l.retour_stock === 'a_remettre' ? ' <button class="btn btn-sm" onclick="savRetourStock(\'' + arrEsc(l.cmd_sav) + '\')">Remettre en stock</button>' : '';
     return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--brd);font-size:12px"><span>' + arrEsc(l.cmd_sav) + ' (sur ' + arrEsc(l.cmd_origine) + ') · ' + etat + btn + '</span><span>' + f(l.ca_produit_ttc) + ' + frais ' + f(l.frais_ttc) + '</span></div>';
   }).join('');
-  el.innerHTML = '<div class="card" style="padding:14px"><div style="font-size:13px;font-weight:800;margin-bottom:6px">🔁 Ajustement SAV d\'échange (période)</div>' +
+  el.innerHTML = _attHtml + '<div class="card" style="padding:14px"><div style="font-size:13px;font-weight:800;margin-bottom:6px">🔁 Ajustement SAV d\'échange (période)</div>' +
     '<div style="font-size:13px">Produit net (livré − crédit) : <strong>' + f(c.ca_produit_ttc) + ' TTC</strong> (' + f(c.ca_produit_ht) + ' HT) · Frais de retour/livraison, à part : <strong>' + f(c.frais_ttc) + '</strong> · Coût des produits repris récupérés (remis en stock) : <strong>' + f(c.cout_repris_recupere_ht) + ' HT</strong>' + (c.cout_repris_inconnu ? ' <span style="color:#A32D2D">(' + c.cout_repris_inconnu + ' sans prix de revient)</span>' : '') + '</div>' +
     '<div style="font-size:12px;color:var(--t3);margin:4px 0 8px">Le « CA période » ci-dessus ne compte jamais les SAV ; cet ajustement s\'y ajoute (produit net seulement), les frais restent à part.</div>' + lignes + '</div>';
 }

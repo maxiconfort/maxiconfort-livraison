@@ -43,6 +43,8 @@ create table if not exists public.sav_echanges (
   retour_stock text not null default 'a_remettre' check (retour_stock in ('a_remettre', 'remis', 'non_repris', 'a_controler')),
   retour_at timestamptz,
   retour_operation_id bigint,
+  cout_repris_ht numeric(12,2),            -- coût RETENU au moment du retour en stock (figé : un changement ultérieur du prix de revient ne réécrit pas le passé)
+  cout_repris_connu boolean,
   cree_at timestamptz not null default now(),
   cree_par text,
   check (retour_stock <> 'remis' or produit_repris_id is not null)
@@ -64,8 +66,15 @@ begin
      or coalesce(p_qte, 1) not between 1 and 100 then return json_build_object('ok', false, 'erreur', 'montant_invalide'); end if;
   if v_retour = 'a_remettre' and coalesce(p_repris_produit, '') = '' then return json_build_object('ok', false, 'erreur', 'produit_repris_requis'); end if;
   perform pg_advisory_xact_lock(hashtext('l052|' || p_cmd_sav));
-  select id, prix, statut, ref_marketplace into s from public.commandes where id = p_cmd_sav;
+  select id, prix, statut, ref_marketplace, lignes into s from public.commandes where id = p_cmd_sav;
   if not found then return json_build_object('ok', false, 'erreur', 'sav_introuvable'); end if;
+  -- le produit livré transmis doit être UNE DES LIGNES de la commande SAV, et son prix celui de la ligne ou de la fiche (à 0,01 près)
+  if coalesce(p_livre_produit, '') = '' or jsonb_typeof(s.lignes) is distinct from 'array'
+     or not exists (select 1 from jsonb_array_elements(s.lignes) l where l ->> 'produitId' = p_livre_produit) then
+    return json_build_object('ok', false, 'erreur', 'produit_livre_hors_commande'); end if;
+  if not exists (select 1 from jsonb_array_elements(s.lignes) l where l ->> 'produitId' = p_livre_produit and abs(coalesce((l ->> 'prixUnit')::numeric, 0) - p_prix_livre) <= 0.01)
+     and not exists (select 1 from public.produits pp where pp.id = p_livre_produit and abs(coalesce(pp.prix, 0) - p_prix_livre) <= 0.01) then
+    return json_build_object('ok', false, 'erreur', 'prix_livre_incoherent'); end if;
   select id, prix into o from public.commandes where id = p_cmd_origine;
   if not found then return json_build_object('ok', false, 'erreur', 'origine_introuvable'); end if;
   if s.ref_marketplace is distinct from p_cmd_origine then return json_build_object('ok', false, 'erreur', 'origine_differente'); end if;
@@ -91,7 +100,7 @@ grant execute on function public.liv_sav_echange_enregistrer(text, text, text, t
 
 create or replace function public.liv_sav_retour_stock(p_cmd_sav text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare v_role text := public.session_role(); s record; e record; r json; v_ok boolean; pr record; c record; v_mvts jsonb := '[]'::jsonb;
+declare v_role text := public.session_role(); s record; e record; r json; v_ok boolean; pr record; c record; v_mvts jsonb := '[]'::jsonb; v_rev numeric;
 begin
   if v_role is null then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
   if v_role not in ('admin', 'collab') then return json_build_object('ok', false, 'erreur', 'droits_insuffisants'); end if;
@@ -109,7 +118,7 @@ begin
     -- ENSEMBLE repris : ce sont ses COMPOSANTS qui rentrent en stock (comme la livraison retire les composants, migration 040).
     -- Un seul passage ; si un mouvement est refusé, TOUT est annulé (exception) : jamais de retour à moitié.
     for c in select x.value, x.n from jsonb_array_elements(pr.composants) with ordinality as x(value, n) order by x.n loop
-      if coalesce(c.value ->> 'id', '') = '' then continue; end if;
+      if coalesce(c.value ->> 'id', '') = '' then raise exception 'sav_retour_composant_invalide'; end if;
       r := public.mouvement_stock_produit(c.value ->> 'id', 'retour', interne.l040_qte(c.value -> 'qte') * e.qte_repris,
              'SAV ' || p_cmd_sav || ' : reprise ' || left(e.libelle_repris, 150) || ' (composant)', 'sav-' || p_cmd_sav || '-retour-' || c.n);
       if not coalesce((r::jsonb ->> 'ok')::boolean, false) then
@@ -124,7 +133,14 @@ begin
     if not v_ok then return json_build_object('ok', false, 'erreur', 'mouvement_refuse', 'detail', r::jsonb); end if;
     v_mvts := jsonb_build_array(r::jsonb);
   end if;
-  update public.sav_echanges set retour_stock = 'remis', retour_at = now(), retour_operation_id = nullif(v_mvts -> 0 ->> 'operation_id', '')::bigint where cmd_sav = p_cmd_sav;
+  -- Coût RETENU, figé maintenant : prix de revient de la fiche reprise, sinon somme (quantité × revient) de TOUS les composants si tous sont connus ; sinon « inconnu ».
+  select prix_revient_ht into v_rev from public.produits_revient where produit_id = e.produit_repris_id;
+  if v_rev is null and jsonb_typeof(pr.composants) = 'array' and jsonb_array_length(pr.composants) > 0 then
+    select case when count(*) = count(rv.prix_revient_ht) then sum(rv.prix_revient_ht * interne.l040_qte(x.value -> 'qte')) end into v_rev
+      from jsonb_array_elements(pr.composants) x(value) left join public.produits_revient rv on rv.produit_id = x.value ->> 'id';
+  end if;
+  update public.sav_echanges set retour_stock = 'remis', retour_at = now(), retour_operation_id = nullif(v_mvts -> 0 ->> 'operation_id', '')::bigint,
+    cout_repris_ht = case when v_rev is null then null else round(v_rev * e.qte_repris, 2) end, cout_repris_connu = (v_rev is not null) where cmd_sav = p_cmd_sav;
   return json_build_object('ok', true, 'deja', false, 'cmd_sav', p_cmd_sav, 'mouvements', v_mvts);
 end $$;
 revoke all on function public.liv_sav_retour_stock(text) from public, anon, authenticated;
@@ -158,14 +174,14 @@ begin
   for r in select e.*, c.date_livraison from public.sav_echanges e join public.commandes c on c.id = e.cmd_sav
             where coalesce(c.statut, '') in ('livré', 'livre') and c.date_livraison between p_du and p_au order by c.date_livraison, e.cmd_sav loop
     v_rev := null;
-    if r.retour_stock = 'remis' and r.produit_repris_id is not null then
-      select prix_revient_ht into v_rev from public.produits_revient where produit_id = r.produit_repris_id;
-      if v_rev is null then v_inconnu := v_inconnu + 1; else v_comp := v_comp + round(v_rev * r.qte_repris, 2); end if;
+    if r.retour_stock = 'remis' then
+      v_rev := r.cout_repris_ht;   -- coût figé au retour : stable dans le temps
+      if v_rev is null then v_inconnu := v_inconnu + 1; else v_comp := v_comp + v_rev; end if;
     end if;
     v_ca_ttc := v_ca_ttc + (r.prix_livre_ttc - r.credit_ttc); v_frais_ttc := v_frais_ttc + r.frais_ttc;
     v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_sav', r.cmd_sav, 'cmd_origine', r.cmd_origine, 'date_livraison', r.date_livraison,
       'ca_produit_ttc', round(r.prix_livre_ttc - r.credit_ttc, 2), 'frais_ttc', r.frais_ttc, 'retour_stock', r.retour_stock,
-      'cout_repris_recupere_ht', case when v_rev is null then null else round(v_rev * r.qte_repris, 2) end,
+      'cout_repris_recupere_ht', v_rev,
       'cout_repris_inconnu', r.retour_stock = 'remis' and v_rev is null));
   end loop;
   return json_build_object('ok', true, 'du', p_du, 'au', p_au, 'ca_produit_ttc', round(v_ca_ttc, 2), 'ca_produit_ht', round(interne.l041_ht(v_ca_ttc, v_tva), 2),

@@ -73,7 +73,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await q(P, `insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, ref_marketplace, origine) values
     ('#2264', 'Client fictif', '[{"produit":"Ensemble fictif 90x190","qte":1}]'::jsonb, 400, 'Livreur-A', 'RANOU', 'livré', '2026-12-10', '2264', 'Appel direct'),
     ('#SAV1234567', 'Client fictif', '[{"produitId":"pe140","produit":"Ensemble fictif 140x190","qte":1,"prixUnit":0}]'::jsonb, 120.27, 'Livreur-A', 'RANOU', 'en-attente', '2026-12-20', '#2264', 'SAV - Échange'),
-    ('#SAV7654321', 'Client fictif', '[]'::jsonb, 50, 'Livreur-A', 'RANOU', 'en-attente', '2026-12-20', '#AUTRE', 'SAV - Échange')`);
+    ('#SAV7654321', 'Client fictif', '[{"produitId":"pe140","qte":1,"prixUnit":60}]'::jsonb, 50, 'Livreur-A', 'RANOU', 'en-attente', '2026-12-20', '#AUTRE', 'SAV - Échange')`);
   const enr = async (qui, sav, orig, rp, lib, qte, cr, lp, pl, fr, ret) => (await un(qui, 'select public.liv_sav_echange_enregistrer($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as r', [sav, orig, rp, lib, qte, cr, lp, pl, fr, ret])).r;
   const stock = async (id) => (await un(P, 'select stock from public.produits where id = $1', [id])).stock;
 
@@ -120,8 +120,8 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await q(P, `insert into public.produits (id, nom, cat, dim, prix, stock, composants) values ('pc1', 'Matelas composant fictif', 'matelas', '120x190', 150, 3, '[]'::jsonb), ('pc2', 'Sommier composant fictif', 'sommier', '120x190', 90, 4, '[]'::jsonb)`);
   await q(P, `insert into public.produits (id, nom, cat, dim, prix, stock, composants) values ('pens', 'Ensemble fictif 120x190', 'ensemble', '120x190', 259, 0, '[{"id":"pc1","qte":1},{"id":"pc2","qte":1}]'::jsonb), ('pbad', 'Ensemble cassé fictif', 'ensemble', '120x190', 259, 0, '[{"id":"pc1","qte":1},{"id":"inexistant","qte":1}]'::jsonb)`);
   await q(P, `insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, ref_marketplace, origine) values
-    ('#SAV3333333', 'Client fictif', '[]'::jsonb, 50, 'Livreur-A', 'RANOU', 'livré', '2026-12-21', '#2264', 'SAV - Échange'),
-    ('#SAV4444444', 'Client fictif', '[]'::jsonb, 50, 'Livreur-A', 'RANOU', 'livré', '2026-12-21', '#2264', 'SAV - Échange')`);
+    ('#SAV3333333', 'Client fictif', '[{"produitId":"pe140","qte":1,"prixUnit":150}]'::jsonb, 50, 'Livreur-A', 'RANOU', 'livré', '2026-12-21', '#2264', 'SAV - Échange'),
+    ('#SAV4444444', 'Client fictif', '[{"produitId":"pe140","qte":1,"prixUnit":150}]'::jsonb, 50, 'Livreur-A', 'RANOU', 'livré', '2026-12-21', '#2264', 'SAV - Échange')`);
   r = await enr('admin', '#SAV3333333', '#2264', 'pens', 'Ensemble 120x190 repris', 1, 100, 'pe140', 150, 0, 'a_remettre');
   test('ensemble : échange enregistré', r.ok === true, r);
   r = (await un('admin', "select public.liv_sav_retour_stock('#SAV3333333') as r")).r;
@@ -133,6 +133,18 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('composant introuvable : TOUT est annulé (exception), aucun composant remis, échange toujours « à remettre »', eb !== null && await stock('pc1') === 4
     && (await un(P, "select retour_stock from public.sav_echanges where cmd_sav = '#SAV4444444'")).retour_stock === 'a_remettre', eb);
 
+  // avis chatgpt-review sur 6187408 : composant sans identifiant, cohérence produit/prix, coût figé
+  await q(P, `insert into public.produits (id, nom, cat, dim, prix, stock, composants) values ('pnoid', 'Ensemble composant sans id', 'ensemble', '120x190', 259, 0, '[{"id":"pc1","qte":1},{"qte":1}]'::jsonb)`);
+  await q(P, `insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, ref_marketplace, origine) values
+    ('#SAV5555555', 'Client fictif', '[{"produitId":"pe140","qte":1,"prixUnit":150}]'::jsonb, 50, 'Livreur-A', 'RANOU', 'livré', '2026-12-21', '#2264', 'SAV - Échange')`);
+  r = await enr('admin', '#SAV5555555', '#2264', 'pnoid', 'Ensemble composant sans id', 1, 100, 'pe140', 150, 0, 'a_remettre');
+  const en = await echec('admin', "select public.liv_sav_retour_stock('#SAV5555555')");
+  test('composant sans identifiant : TOUT refusé (exception), pc1 inchangé, échange toujours « à remettre »', en !== null && await stock('pc1') === 4
+    && (await un(P, "select retour_stock from public.sav_echanges where cmd_sav = '#SAV5555555'")).retour_stock === 'a_remettre', en);
+  r = await enr('admin', '#SAV5555555', '#2264', 'pm90', 'x', 1, 100, 'pc1', 150, 0, 'a_remettre');
+  test('produit livré qui n\'est pas une ligne de la commande SAV : refusé', r.ok === false && r.erreur === 'produit_livre_hors_commande', r);
+  r = await enr('admin', '#SAV5555555', '#2264', 'pm90', 'x', 1, 50, 'pe140', 100, 0, 'a_remettre');
+  test('prix livré ni celui de la ligne ni celui de la fiche : refusé', r.ok === false && r.erreur === 'prix_livre_incoherent', r);
   console.log('\n5. AJUSTEMENT DE CA ET COÛT RÉCUPÉRÉ');
   await q(P, "update public.commandes set date_livraison = '2026-12-20' where id = '#SAV1234567'");
   r = (await un('collab', "select public.liv_sav_ajustement('2026-12-01', '2026-12-20') as r")).r;
@@ -148,6 +160,12 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const ro = await q(P, "select relrowsecurity from pg_class where oid = 'public.sav_echanges'::regclass");
   test('table protégée (RLS) et fermée aux accès directs', ro[0].relrowsecurity === true && (await echec('admin', 'select * from public.sav_echanges')) !== null);
 
+  // coût FIGÉ au retour : un changement ultérieur du prix de revient ne réécrit pas le passé
+  const av = (await un('admin', "select (public.liv_sav_ajustement('2026-12-01', '2026-12-20')::jsonb ->> 'cout_repris_recupere_ht')::numeric as c")).c;
+  await q(P, "update public.produits_revient set prix_revient_ht = 999 where produit_id = 'pm90'");
+  const ap = (await un('admin', "select (public.liv_sav_ajustement('2026-12-01', '2026-12-20')::jsonb ->> 'cout_repris_recupere_ht')::numeric as c")).c;
+  test('coût récupéré STABLE après changement du prix de revient (figé au retour)', Number(av) === Number(ap) && Number(av) >= 80, { av, ap });
+  await q(P, "update public.produits_revient set prix_revient_ht = 80 where produit_id = 'pm90'");
   console.log('\n6. RETOUR ARRIÈRE puis nouvelle application');
   const sql = lireMigration('052_sav_echange.sql');
   const debut = sql.indexOf('--   begin;'), fin = sql.indexOf('--   commit;', debut);
@@ -157,7 +175,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await db.exec('reset role');
   test('retour arrière exécuté tel quel', er === null, er);
   test('après retour arrière : table et fonctions absentes, commandes et stock intacts', (await un(P, "select (select count(*)::int from pg_proc where proname like 'liv_sav_%') as f, (select count(*)::int from pg_class where relname = 'sav_echanges') as t")).f === 0
-    && (await un(P, "select count(*)::int n from public.commandes where id like '#SAV%'")).n === 4 && await stock('pm90') === 11);
+    && (await un(P, "select count(*)::int n from public.commandes where id like '#SAV%'")).n === 5 && await stock('pm90') === 11);
   await db.exec('set role l41i_postgres'); er = null; try { await db.exec(sql); } catch (x) { er = x.message; } await db.exec('reset role');
   test('nouvelle application après le retour arrière : sans erreur', er === null, er);
 
