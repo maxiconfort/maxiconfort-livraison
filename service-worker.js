@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
+// v7.5.238 - Page Encaissements : graphique « Stock d un coup d oeil » (une barre par produit physique, nombre de pieces au-dessus, reference en bas, rouge = rupture, orange = sous le seuil) ; LECTURE SEULE, aucune ecriture (19/12/2026, demande de Borhen)
 // v7.5.237 - SAV Pieces / depannage : nouveau type (pieces a charger, aucune deduction de stock) compte dans le chargement du livreur ; alerte rouge « NOUVEAU A CHARGER » quand le chargement du matin est deja valide et qu un produit/SAV s ajoute ensuite, liste rouvrable sans blocage (19/12/2026, demande de Borhen)
 // v7.5.233 - Ordre des tournees : un client « avant midi » (ou toute echeance matinale) n est mis en 1er que si l ordre logique ne tient pas son heure limite avec 30 min de marge (depart au depot jusqu a 10 h) ; plusieurs heures limites comparees ensemble ; Noisy avant Joinville depuis le depot de Noisy ; meme regle pour l ordre automatique du matin (module serveur regenere) (18/12/2026, demande de Borhen, tournee T-199)
 // v7.5.232 - Lisibilite seule du bloc « Provenance des pieces » (fiche commande et detail de tournee, administrateur) : chaque piece dans sa carte, provenance en pastille de couleur (vert declaree, bleu prevue, gris decidee plus tard, orange non declaree), cout vert (fige) ou orange (estime), marge verte ou rouge, en-tete de chaque commande avec son numero d arret ; aucun calcul ni texte de donnee modifie (18/12/2026, demande de Borhen)
@@ -91,7 +92,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-237';
+const CACHE_VERSION = 'maxiconfort-v7-5-238';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)

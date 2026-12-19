@@ -6708,6 +6708,49 @@ function encSimpleHtmlDe(b, blocs, jour, archive) {
   });
   return h + '</div>';
 }
+// v7.5.238 — STOCK D'UN COUP D'ŒIL sur la page Encaissements (demande de Borhen 19/12) : une barre par produit PHYSIQUE (mêmes règles que
+// l'inventaire : fiches masquées, services et ensembles virtuels écartés), nombre de pièces au-dessus, référence en bas. LECTURE SEULE
+// (aucune écriture, aucune modification de stock). Couleur : rouge = rupture (0), orange = sous le seuil d'alerte, vert = au-dessus.
+// Pures : encStockBarresDe(liste) → données ; encStockBarresHtml(liste, categorie) → carte.
+var encStockCat = '';
+function encStockBarresDe(liste) {
+  var phys = (liste || []).filter(function(p) { return !!p && p.actif !== false && !(Array.isArray(p.composants) && p.composants.length) && p.cat !== 'Service'; });
+  var barres = phys.map(function(p) {
+    var st = Number(p.stock), seuil = Number(p.seuil) || 0, connu = isFinite(st) && p.stock !== null && p.stock !== undefined && p.stock !== '';
+    var etat = !connu ? 'inconnu' : st <= 0 ? 'rupture' : st <= seuil ? 'bas' : 'ok';
+    return { id: p.id, nom: String(p.nom || p.id || '?'), cat: String(p.cat || ''), stock: connu ? st : null, seuil: seuil, etat: etat };
+  });
+  var ordre = ['Matelas', 'Sommier', 'Lit', 'Lit coffre', 'Lit superposé', 'Canapé'];
+  barres.sort(function(a, b) {
+    var ia = ordre.indexOf(a.cat), ib = ordre.indexOf(b.cat); ia = ia < 0 ? 99 : ia; ib = ib < 0 ? 99 : ib;
+    return ia - ib || a.cat.localeCompare(b.cat, 'fr') || a.nom.localeCompare(b.nom, 'fr', { numeric: true });
+  });
+  return { barres: barres, ruptures: barres.filter(function(b) { return b.etat === 'rupture'; }).length, bas: barres.filter(function(b) { return b.etat === 'bas'; }).length,
+           cats: barres.map(function(b) { return b.cat; }).filter(function(c, i, a) { return c && a.indexOf(c) === i; }) };
+}
+function encStockBarresHtml(liste, categorie) {
+  var d = encStockBarresDe(liste), cat = categorie || '';
+  var vis = d.barres.filter(function(b) { return !cat || b.cat === cat; });
+  var max = vis.reduce(function(m, b) { return Math.max(m, b.stock || 0); }, 0) || 1;
+  var coul = { rupture: 'var(--red)', bas: 'var(--orange)', ok: 'var(--green)', inconnu: 'var(--t3)' };
+  var court = function(n) { n = n.replace(/\s+/g, ' ').trim(); return n.length > 34 ? n.slice(0, 33) + '…' : n; };
+  var h = '<div class="card enc-stock" style="padding:16px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+    '<div style="font-size:13px;font-weight:800;color:var(--t2);text-transform:uppercase">📦 Stock d\'un coup d\'œil</div>' +
+    '<select aria-label="Catégorie" onchange="encStockCat=this.value;encSimpleRendre()" style="padding:6px;border-radius:8px;border:1px solid var(--brd);background:var(--card);color:var(--text);font-family:var(--font)"><option value="">Toutes les catégories</option>' +
+    d.cats.map(function(c) { return '<option value="' + dropEchap(c) + '"' + (c === cat ? ' selected' : '') + '>' + dropEchap(c) + '</option>'; }).join('') + '</select></div>' +
+    '<div style="font-size:13px;color:var(--t2);margin:6px 0 10px">' + vis.length + ' produit' + (vis.length > 1 ? 's' : '') + (cat ? ' (' + dropEchap(cat) + ')' : '') + ' · <span style="color:var(--red);font-weight:700">' + vis.filter(function(b) { return b.etat === 'rupture'; }).length + ' en rupture</span> · <span style="color:var(--orange);font-weight:700">' + vis.filter(function(b) { return b.etat === 'bas'; }).length + ' sous le seuil</span></div>';
+  var pied = '<div style="font-size:12px;color:var(--t3);margin-top:4px">Lecture seule · <a href="#" onclick="tdbAller(\'stock\');return false">Ouvrir l\'inventaire</a> pour corriger un stock.</div></div>';
+  if (!vis.length) return h + '<div style="font-size:14px;color:var(--t3)">Aucun produit à afficher.</div>' + pied;
+  h += '<div style="display:flex;align-items:flex-end;gap:6px;overflow-x:auto;padding:4px 2px 8px;min-height:230px">';
+  vis.forEach(function(b) {
+    var hauteur = b.stock == null ? 4 : Math.max(b.stock > 0 ? 6 : 3, Math.round(120 * b.stock / max));
+    h += '<div title="' + dropEchap(b.nom + ' — ' + (b.stock == null ? 'stock inconnu' : b.stock + ' pièce' + (b.stock > 1 ? 's' : '') + ' (seuil ' + b.seuil + ')')) + '" style="flex:0 0 38px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end">' +
+      '<div style="font-size:13px;font-weight:800;color:' + coul[b.etat] + '">' + (b.stock == null ? '?' : b.stock) + '</div>' +
+      '<div style="width:26px;height:' + hauteur + 'px;background:' + coul[b.etat] + ';border-radius:6px 6px 0 0;margin-top:2px"></div>' +
+      '<div style="writing-mode:vertical-rl;transform:rotate(180deg);font-size:11px;color:var(--t2);height:110px;margin-top:4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + dropEchap(court(b.nom)) + '</div></div>';
+  });
+  return h + '</div>' + pied;
+}
 function encSimpleRendre() {
   var el = document.getElementById('enc-simple'), det = document.getElementById('fin-detail');
   if (!el) return;
@@ -6725,7 +6768,7 @@ function encSimpleRendre() {
   var parLv = {};
   infos.forEach(function(x) { var k = String(x.lv || '?').toUpperCase(); (parLv[k] = parLv[k] || { lv: x.lv, l: [] }).l.push(x); });
   var blocs = Object.keys(parLv).sort().map(function(k) { return encVerdictLivreur(parLv[k].lv, parLv[k].l); });
-  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour, archive);
+  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour, archive) + (function() { try { return encStockBarresHtml(typeof produits !== 'undefined' ? produits : [], encStockCat); } catch (e) { return ''; } })();
 }
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {
