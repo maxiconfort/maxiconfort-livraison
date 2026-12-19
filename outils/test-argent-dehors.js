@@ -130,6 +130,12 @@ test('versement sans identifiant, « enRetard » illisible ou négatif : signal�
     && b.enRetardInvalide === true && b.aVerifier.length === 1 && /montant incertain/.test(hb) && c.enRetardInvalide === true && c.enRetard === 0
     && d.idAbsent === false && d.enRetardInvalide === false && d.aVerifier.length === 0 && !/montant incertain/.test(hd);
 })());
+test('identifiants « constructor », « toString », « __proto__ » : versements valides, pas de faux doublon ; vrai doublon toujours détecté (avis sur dc6f183)', (() => {
+  const ids = ['constructor', 'toString', '__proto__', 'hasOwnProperty'];
+  const e = sh({ ...S0, versements: ids.map((id, k) => ({ id, date: '2026-12-18', statut: 'scheduled', montant: 10 + k })) });
+  const d = sh({ ...S0, versements: [ { id: 'constructor', statut: 'scheduled', montant: 10 }, { id: 'constructor', statut: 'scheduled', montant: 10 } ] });
+  return e.versements.length === 4 && e.aVerifier.length === 0 && d.versements.length === 1 && d.aVerifier.length === 1;
+})());
 test('aucune ligne Shopify n\'est ajoutée au chiffre d\'affaires ni aux encaissements (le texte l\'indique)', /n\\'est pas compté dans le chiffre d\\'affaires ni dans les encaissements/.test(html));
 test('dû = « Paiement en attente » seulement : 199 + 1279,50 = 1478,50', C.ok && C.total === 1478.5 && C.nb === 2, C);
 test('un versement groupé par date (28/12 : 2 commandes)', C.versements.length === 1 && C.versements[0].date === '2026-12-28' && C.versements[0].nb === 2);

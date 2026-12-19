@@ -18747,7 +18747,7 @@ function argentShopifyAnalyser(valeur, maintenantMs) {
   ev.solde = caisseR2(solde);
   ev.negatif = ev.solde < 0;
   if (r.enRetard !== undefined && r.enRetard !== null) { var er = argentNombre(r.enRetard); if (!isFinite(er) || er < 0) { ev.aVerifier.push({ ref: 'enRetard', raisons: ['valeur « en retard » illisible ou négative (ignorée)'] }); ev.enRetardInvalide = true; } else if (er > 0) { if (er > Math.max(0, ev.solde) + 0.005) { ev.enRetardIncoherent = true; ev.enRetardBrut = caisseR2(er); } else ev.enRetard = caisseR2(er); } }   // (avis sur c76663e) un « en retard » plus grand que le solde n'est plus ramené au solde en silence : signalé, non affiché comme fiable
-  var vus = {};
+  var vus = Object.create(null);   // (avis sur dc6f183) objet sans prototype : un identifiant « constructor » ou « toString » n'est pas un doublon
   r.versements.forEach(function(v, k) {
     var nom = 'versement ' + (k + 1);
     if (!v || typeof v !== 'object') { ev.aVerifier.push({ ref: nom, raisons: ['ligne illisible'] }); return; }
