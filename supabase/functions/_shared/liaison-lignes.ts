@@ -41,7 +41,9 @@ export function relierLignesExistantes(cmd: any, lineItems: any[], corr: Corresp
   const restantes = (ls: any[]) => ls.map((l, i) => ({ l, i })).filter((x) => ligneNonReliee(x.l))
     .map((x) => ({ produit: String(x.l?.produit || x.l?.nom || ''), variantId: items[x.i]?.variant_id != null ? String(items[x.i].variant_id) : null }));
   if (!commandeEligible(cmd)) return { lignes, reliees: [], restantes: restantes(lignes), modifie: false, raison: 'commande non éligible (livrée, annulée ou stock déjà traité)' };
-  if (lignes.length !== items.length || lignes.some((l, i) => String(l?.produit || '') !== nomShopify(items[i]))) {
+  // Identité d'une ligne : libellé, quantité ET prix unitaire identiques à ceux de Shopify (l'appli ne conserve pas d'identifiant de ligne).
+  const memeLigne = (l: any, li: any) => String(l?.produit || '') === nomShopify(li) && Number(l?.qte) === (Number(li?.quantity) || 1) && Number(l?.prixUnit) === (Number(li?.price) || 0);
+  if (lignes.length !== items.length || lignes.some((l, i) => !memeLigne(l, items[i]))) {
     return { lignes, reliees: [], restantes: restantes(lignes), modifie: false, raison: 'alignement impossible entre les lignes de l\'app et celles de Shopify' };
   }
   const reliees: string[] = [];
@@ -126,4 +128,26 @@ export async function ecrireAlerte(sb: any, cle: string, message: string, cmdId:
     const { error } = await sb.from('drop_alertes').upsert({ type: 'a_regulariser', cle, cmd_id: cmdId, message, cree_at: new Date().toISOString(), vue_par: null, vue_at: null }, { onConflict: 'type,cle' });
     return !error;
   } catch (_e) { return false; }
+}
+
+export type BilanExistante = { reliee: string | null; erreur: string | null; nonEligible: string | null; aReessayer: boolean };
+
+/**
+ * Traitement complet d'une commande DÉJÀ importée (re-liaison + alertes), base et alerteur passés en paramètres
+ * pour être testables. `aReessayer` vrai = le curseur de synchronisation ne doit pas avancer.
+ * Les alertes sont calculées sur les VARIANTES Shopify (jamais sur l'état des lignes de l'app).
+ */
+export async function traiterCommandeExistante(sb: any, enBase: any, o: any, corr: Correspondance, relire: () => Promise<any | null>,
+  alerter: (cle: string, message: string, cmdId: string | null) => Promise<boolean>, dryRun: boolean): Promise<BilanExistante> {
+  const b: BilanExistante = { reliee: null, erreur: null, nonEligible: null, aReessayer: false };
+  const lib = `${enBase.id} (site ${o.name})`;
+  const rl = await appliquerReliaison(sb, enBase, o.line_items || [], corr, relire, dryRun);
+  if (rl.etat === 'fait') b.reliee = `${lib} : ` + rl.reliees.join(' ; ');
+  else if (rl.etat === 'erreur') { b.erreur = `${o.name}: re-liaison : ${rl.message}`; b.aReessayer = true; }
+  else if (rl.etat === 'perdu') { b.aReessayer = true; b.nonEligible = `${lib} : modifiée entre-temps, re-liaison reportée au prochain passage`; }
+  else if (rl.message) b.nonEligible = `${lib} : ${rl.message}`;
+  for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) {
+    if (!(await alerter(v.cle, v.message, enBase.id))) b.aReessayer = true;
+  }
+  return b;
 }

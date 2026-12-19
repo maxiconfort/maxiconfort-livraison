@@ -5,9 +5,9 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
 (async () => {
   const L = await import(require('url').pathToFileURL(path.join(__dirname, '..', 'supabase', 'functions', '_shared', 'liaison-lignes.ts')).href);
   const corr = new Map([['111', 'pr11'], ['222', 'pr22']]);
-  const items = [{ variant_id: 111, title: 'Matelas 140x190 Hybrid Comfort 22 cm', variant_title: 'Default Title' }, { variant_id: 999, title: 'Sommier', variant_title: 'Noir' }];
+  const items = [{ variant_id: 111, title: 'Matelas 140x190 Hybrid Comfort 22 cm', variant_title: 'Default Title', quantity: 1, price: '169.00' }, { variant_id: 999, title: 'Sommier', variant_title: 'Noir', quantity: 1, price: '99.00' }];
   const nom = (li) => li.title + ' — ' + li.variant_title;
-  const cmd = (extra) => Object.assign({ id: '#1', statut: 'en-attente', stock_deduit: false, lignes: [{ produitId: null, produit: nom(items[0]), qte: 1 }, { produitId: null, produit: nom(items[1]), qte: 1 }] }, extra);
+  const cmd = (extra) => Object.assign({ id: '#1', statut: 'en-attente', stock_deduit: false, lignes: [{ produitId: null, produit: nom(items[0]), qte: 1, prixUnit: 169 }, { produitId: null, produit: nom(items[1]), qte: 1, prixUnit: 99 }] }, extra);
   let r = L.relierLignesExistantes(cmd(), items, corr);
   test('variante certaine : ligne reliée par identifiant de variante', r.modifie && r.lignes[0].produitId === 'pr11');
   test('variante inconnue : ligne laissée sans produit (aucune liaison par le nom)', r.lignes[1].produitId === null && r.restantes.length === 1 && r.restantes[0].variantId === '999');
@@ -41,9 +41,9 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
       b.limit = () => Promise.resolve(opts.lireAlerteErreur ? { data: null, error: { message: 'ko' } } : { data: log.alertes, error: null });
       return b; } };
     return { sb, log }; };
-  const dup = [{ variant_id: 111, title: 'M', variant_title: 'A' }, { variant_id: 222, title: 'M', variant_title: 'A' }];
+  const dup = [{ variant_id: 111, title: 'M', variant_title: 'A', quantity: 1, price: '10' }, { variant_id: 222, title: 'M', variant_title: 'A', quantity: 1, price: '10' }];
   test('libellés identiques de variantes différentes : alignement ambigu refusé', L.alignementAmbigu(dup) && !L.alignementAmbigu(items));
-  let f = fake(); const cd = { id: '#9', statut: 'en-attente', stock_deduit: false, updated_at: 'u', lignes: [{ produitId: null, produit: 'M — A' }, { produitId: null, produit: 'M — A' }] };
+  let f = fake(); const cd = { id: '#9', statut: 'en-attente', stock_deduit: false, updated_at: 'u', lignes: [{ produitId: null, produit: 'M — A', qte: 1, prixUnit: 10 }, { produitId: null, produit: 'M — A', qte: 1, prixUnit: 10 }] };
   r = await L.appliquerReliaison(f.sb, cd, dup, corr, async () => cd);
   test('lignes ambiguës : aucune écriture', r.etat === 'rien' && f.log.updates.length === 0 && /ambigu/.test(r.message));
   f = fake(); r = await L.appliquerReliaison(f.sb, cmd(), items, corr, async () => cmd());
@@ -79,6 +79,28 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   test('même variante, deux commandes : MÊME message (alerte stable, pas de réouverture par commande)', m1.message === m2.message && m1.cle === m2.cle);
   f = fake({ alertes: [{ message: m1.message }] }); await L.ecrireAlerte(f.sb, m2.cle, m2.message, '#1002');
   test('passages répétés sur plusieurs commandes : aucune réécriture', f.log.upserts.length === 0);
+
+  // ── avis 4 : identité de ligne, alertes sur les variantes, comportement du passage ──
+  const c6 = cmd(); c6.lignes[0].prixUnit = 150;
+  test('prix différent de Shopify : ligne remplacée/éditée, aucune liaison', !L.relierLignesExistantes(c6, items, corr).modifie);
+  const c7 = cmd(); c7.lignes[0].qte = 2;
+  test('quantité différente : aucune liaison', !L.relierLignesExistantes(c7, items, corr).modifie);
+  const alertes = []; const alerteur = async (c, m, id) => { alertes.push(c); return true; };
+  const oSh = { name: '#1500', id: 1, line_items: [items[0], items[1]] };
+  let bi = await L.traiterCommandeExistante(fake().sb, cmd({ lignes: [{ produitId: 'pr11', produit: nom(items[0]), qte: 1, prixUnit: 169 }, { produitId: 'prZ', produit: nom(items[1]), qte: 1, prixUnit: 99 }] }), oSh, corr, async () => null, alerteur, false);
+  test('lignes toutes reliées mais variante sans correspondance certaine : alerte quand même', alertes.includes('variante:999') && !bi.aReessayer);
+  alertes.length = 0; f = fake({ updateErreur: true }); bi = await L.traiterCommandeExistante(f.sb, cmd(), oSh, corr, async () => cmd(), alerteur, false);
+  test('passage : erreur d\'écriture = curseur retenu, erreur rapportée', bi.aReessayer && /re-liaison/.test(bi.erreur) && bi.reliee === null);
+  f = fake({ perdre: 9 }); bi = await L.traiterCommandeExistante(f.sb, cmd(), oSh, corr, async () => cmd(), alerteur, false);
+  test('passage : course perdue = curseur retenu, rapport nonEligibles', bi.aReessayer && /reportée/.test(bi.nonEligible));
+  f = fake(); bi = await L.traiterCommandeExistante(f.sb, cmd(), oSh, corr, async () => cmd(), alerteur, false);
+  test('passage : re-liaison réussie = curseur libre, rapport reliees', !bi.aReessayer && /pr11/.test(bi.reliee));
+  bi = await L.traiterCommandeExistante(fake().sb, cmd(), oSh, corr, async () => cmd(), async () => false, false);
+  test('passage : échec d\'alerte = curseur retenu', bi.aReessayer);
+  bi = await L.traiterCommandeExistante(fake().sb, cmd({ statut: 'livré' }), oSh, corr, async () => cmd(), alerteur, false);
+  test('passage : commande livrée = rapport nonEligibles, rien d\'écrit', /non éligible/.test(bi.nonEligible) && !bi.reliee);
+  f = fake(); bi = await L.traiterCommandeExistante(f.sb, cmd(), oSh, corr, async () => cmd(), alerteur, true);
+  test('passage dryRun : aucune écriture', f.log.updates.length === 0 && /pr11/.test(bi.reliee));
   // garde-fous dans le code de la fonction
   const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-sync', 'index.ts'), 'utf8');
   test('lecture de correspondance illisible : 503 et aucun import', /status: 503/.test(src) && src.indexOf('status: 503') < src.indexOf('commandesShopify(url)'));

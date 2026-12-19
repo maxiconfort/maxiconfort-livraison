@@ -50,7 +50,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appelInterne, refus } from '../_shared/controle-appelant.ts';
 import { mapLignes, decisionAnnulation, correspondanceCertaine, type Correspondance } from '../_shared/stock-logique.ts';
-import { appliquerReliaison, ecrireAlerte, variantesNonReliees } from '../_shared/liaison-lignes.ts';
+import { traiterCommandeExistante, ecrireAlerte, variantesNonReliees } from '../_shared/liaison-lignes.ts';
 
 const SHOPIFY_DOMAIN  = Deno.env.get('SHOPIFY_STORE_DOMAIN') || '';
 const SHOPIFY_TOKEN   = Deno.env.get('SHOPIFY_ACCESS_TOKEN') || '';
@@ -407,17 +407,11 @@ Deno.serve(async (req: Request) => {
         if (enBase) {
           result.skipped++;
           // v7.1 : re-liaison des lignes non reliées d'une commande existante (par variante certaine seulement)
-          const rl = await appliquerReliaison(dryRun ? null : sb, enBase, o.line_items || [], corr, () => commandeImportee(shopifyId), dryRun);
-          if (rl.etat === 'fait') result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rl.reliees.join(' ; '));
-          else if (rl.etat === 'erreur') { result.errors++; aReessayer = true; result.errorDetails.push(`${o.name}: re-liaison : ${rl.message}`); }
-          else if (rl.etat === 'perdu') { aReessayer = true; result.nonEligibles.push(`${enBase.id} (site ${o.name}) : modifiée entre-temps, re-liaison reportée au prochain passage`); }
-          else if (rl.message) result.nonEligibles.push(`${enBase.id} (site ${o.name}) : ${rl.message}`);
-          {
-            const lignesBase = Array.isArray(enBase.lignes) ? enBase.lignes : [];
-            if (lignesBase.some((l: any) => !l || !l.produitId || String(l.produitId).startsWith('_custom_'))) {
-              for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) { if (!(await alerter(v.cle, v.message, enBase.id, dryRun))) aReessayer = true; }
-            }
-          }
+          const bi = await traiterCommandeExistante(dryRun ? null : sb, enBase, o, corr, () => commandeImportee(shopifyId), (c, m, id) => alerter(c, m, id, dryRun), dryRun);
+          if (bi.reliee) result.reliees.push(bi.reliee);
+          if (bi.erreur) { result.errors++; result.errorDetails.push(bi.erreur); }
+          if (bi.nonEligible) result.nonEligibles.push(bi.nonEligible);
+          if (bi.aReessayer) aReessayer = true;
           continue;
         }
         const cmd = mapShopifyToCmd(o, '#' + (prochainNum++), corr);
