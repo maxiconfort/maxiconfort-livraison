@@ -121,7 +121,7 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   test('aucune liaison par le nom dans shopify-sync', !/l040_trouver_produit|ilike|\.like\(/.test(src));
   test('alertes en dryRun : rien n\'est écrit', /async function alerter[\s\S]{0,200}if \(dryRun\) return true;/.test(src));
   test('alerte écrite après l\'insertion de la commande', src.indexOf('await sb.from(\'commandes\').insert(cmd)') < src.indexOf('alerter(v.cle, v.message, cmd.id'));
-  test('erreur d\'insertion et exception : curseur retenu', /result\.errors\+\+; aReessayer = true; \/\/ v7\.1 : curseur retenu, la commande/.test(src) && /result\.errors\+\+; aReessayer = true; \/\/ v7\.1 : curseur retenu\n/.test(src));
+  test('erreur d\'insertion et exception : curseur retenu', /result\.errors\+\+; aReessayer = true; \/\/ v7\.1 : curseur retenu, la commande/.test(src) && /result\.errors\+\+; aReessayer = true; \/\/ v7\.1 : curseur retenu\r?\n/.test(src));
   test('alerte « correspondance illisible » en échec : signalée dans la réponse', /alerteCorrespondanceEchec = true/.test(src));
   test('erreur de re-liaison ou alerte en échec : curseur retenu', /aReessayer = true/.test(src) && /!jours && !aReessayer\) await setLastSync/.test(src));
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);

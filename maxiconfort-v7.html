@@ -1459,6 +1459,7 @@ html .nav-plus .ni{font-size:14.5px}
             <button id="sas-btn-demarrer" disabled style="width:100%;padding:18px;border-radius:14px;border:none;background:var(--t3);color:#fff;font-size:17px;font-weight:900;cursor:not-allowed;font-family:var(--font);box-shadow:0 4px 12px rgba(0,0,0,0.15);transition:all 0.2s">
               🔒 Charge tous les produits pour continuer
             </button>
+            <button id="sas-btn-fermer" onclick="sasFermerReouvert()" style="display:none;width:100%;margin-top:10px;padding:12px;border-radius:12px;border:1px solid var(--brd2);background:var(--card);color:var(--text);font-size:14px;font-weight:700;cursor:pointer;font-family:var(--font)">Fermer (je chargerai plus tard)</button>
             <div style="text-align:center;margin-top:10px">
               <button onclick="sasDeblocageAdmin()" style="background:transparent;border:none;color:var(--t3);font-size:11px;text-decoration:underline;cursor:pointer;padding:6px;font-family:var(--font)">🔓 Déblocage admin urgence</button>
             </div>
@@ -2944,7 +2945,20 @@ Maxiconfort — {TEL_CONTACT}</textarea>
           <div>Remboursement</div>
           <div style="font-size:10px;font-weight:500;color:var(--t3);margin-top:2px">Reprend + rembourse le client</div>
         </button>
+        <!-- v7.5.237 : 5e type SAV PIÈCES / DÉPANNAGE (livrer des pièces, ex. lattes) : les pièces entrent dans la liste de chargement du livreur -->
+        <button type="button" class="sav-type-btn" data-type="pieces" onclick="savSelectType('pieces')" style="padding:14px 10px;border-radius:12px;border:2px solid var(--brd);background:var(--card);font-family:var(--font);font-size:13px;font-weight:700;cursor:pointer;text-align:center;color:var(--text)">
+          <div style="font-size:22px;margin-bottom:4px">🔩</div>
+          <div>Pièces / dépannage</div>
+          <div style="font-size:10px;font-weight:500;color:var(--t3);margin-top:2px">Livrer des pièces (lattes…) à charger</div>
+        </button>
       </div>
+    </div>
+
+    <!-- v7.5.237 : pièces à charger (type « Pièces / dépannage ») -->
+    <div id="sav-pieces-wrap" style="display:none;margin-bottom:16px">
+      <label style="font-size:12px;font-weight:800;color:var(--t2);text-transform:uppercase;letter-spacing:.4px;display:block;margin-bottom:6px">Pièces à charger (une par ligne)</label>
+      <textarea id="sav-pieces-liste" rows="3" placeholder="Ex : Lattes sommier 90x190 ×2" style="width:100%;padding:10px 12px;border:1px solid var(--brd2);border-radius:10px;font-size:14px;background:var(--card);color:var(--text);font-family:var(--font);resize:vertical"></textarea>
+      <div style="font-size:11px;color:var(--t3);margin-top:4px">Ces pièces apparaîtront dans la liste de chargement du livreur (aucun stock n'est déduit).</div>
     </div>
 
     <!-- Produit à livrer (echange ou oubli) -->
@@ -8427,7 +8441,9 @@ function calculerProgressionChargement(t) {
   (t.stops||[]).forEach(function(s) {
     var cmd = findCmdForStop(s); // v7.5.70 : repli homonyme sûr
     if (!cmd) return;
-    var lignes = cmd.lignes || [{produit: cmd.produit, qte: cmd.qte || 1}];
+    // v7.5.237 : repli (libellé) compté aussi pour un SAV « Pièces » sans lignes (logique en ligne : extraite telle quelle par les bancs)
+    var _piecesSav = String(cmd.id || '').indexOf('#SAV') === 0 && (String(cmd.origine || '').indexOf('SAV - Pièces') === 0 || String(cmd.produit || '').indexOf('PIÈCES SAV') === 0);
+    var lignes = (cmd.lignes && cmd.lignes.length) ? cmd.lignes : ((!cmd.lignes || _piecesSav) ? [{produit: cmd.produit, qte: cmd.qte || 1}] : cmd.lignes);
     lignes.forEach(function(ligne, idx) {
       total++;
       var ch = chargements[cmd.id] && chargements[cmd.id][idx];
@@ -14952,6 +14968,8 @@ function savOuvrir(cmdOrigineId) {
   document.getElementById('sav-livre-wrap').style.display = 'none';
   document.getElementById('sav-repris-wrap').style.display = 'none';
   document.getElementById('sav-produit-repris').value = '';
+  var _spl = document.getElementById('sav-pieces-liste'); if (_spl) _spl.value = '';
+  var _spw = document.getElementById('sav-pieces-wrap'); if (_spw) _spw.style.display = 'none';
   document.getElementById('sav-motif').value = '';
   document.getElementById('sav-frais').value = 0;
   document.getElementById('sav-date').value = new Date().toISOString().split('T')[0];
@@ -14994,7 +15012,11 @@ function savSelectType(type) {
   var reprisWrap = document.getElementById('sav-repris-wrap');
   var fraisWrap = document.getElementById('sav-frais-wrap');
   var rembWrap = document.getElementById('sav-rembourse-wrap');
-  if (type === 'echange') {
+  var piecesWrap = document.getElementById('sav-pieces-wrap'); if (piecesWrap) piecesWrap.style.display = (type === 'pieces') ? 'block' : 'none';
+  if (type === 'pieces') {
+    livreWrap.style.display = 'none'; reprisWrap.style.display = 'none';
+    if (fraisWrap) fraisWrap.style.display = ''; if (rembWrap) rembWrap.style.display = 'none';
+  } else if (type === 'echange') {
     livreWrap.style.display = 'block'; reprisWrap.style.display = 'block';
     if (fraisWrap) fraisWrap.style.display = ''; if (rembWrap) rembWrap.style.display = 'none';
   } else if (type === 'reprise') {
@@ -15011,6 +15033,11 @@ function savSelectType(type) {
   }
 }
 
+// v7.5.237 : le produit à REPRENDRE n'est lu que pour les types qui reprennent (échange, reprise, remboursement) : un champ masqué mais rempli
+// n'entre jamais dans les instructions d'une livraison de pièces ou d'un oubli (avis chatgpt-review sur 3442d25)
+function savReprisPourType(type, saisie) {
+  return (type === 'echange' || type === 'reprise' || type === 'remboursement') ? String(saisie || '').trim() : '';
+}
 async function savCreer() {
   if (!_savOrigineCmdId) { toast('Aucune commande d\'origine', 'err'); return; }
   if (!_savTypeSelected) { toast('Choisis un type d\'intervention', 'err'); return; }
@@ -15018,7 +15045,7 @@ async function savCreer() {
   if (!cmdOrigine) { toast('Commande origine introuvable', 'err'); return; }
 
   var type = _savTypeSelected;
-  var produitReprisInput = document.getElementById('sav-produit-repris').value.trim();
+  var produitReprisInput = savReprisPourType(_savTypeSelected, document.getElementById('sav-produit-repris').value);
   var motif = document.getElementById('sav-motif').value.trim();
   var _savDateSaisie = !!document.getElementById('sav-date').value; // avis chatgpt-review PR 50 sur d095ac7 (point 2) : « date saisie ou non » est décidé ICI, avant toute attente (le champ peut changer ensuite)
   var dateSav = document.getElementById('sav-date').value || new Date().toISOString().split('T')[0];
@@ -15044,6 +15071,13 @@ async function savCreer() {
     produitLabel = prod.nom;
   }
 
+  // v7.5.237 : pièces / dépannage — pièces saisies une par ligne ; AUCUNE ligne de commande (pas de déduction de stock), le libellé les porte
+  var piecesListe = [];
+  if (type === 'pieces') {
+    piecesListe = String((document.getElementById('sav-pieces-liste') || {}).value || '').split('\n').map(function(x){ return x.trim(); }).filter(Boolean);
+    if (!piecesListe.length) { toast('Indique les pièces à charger (une par ligne)', 'err'); return; }
+    produitLabel = piecesListe.join(' ; ');
+  }
   if ((type === 'echange' || type === 'reprise' || type === 'remboursement') && !produitReprisInput) {
     toast('Décris le produit à reprendre', 'err'); return;
   }
@@ -15059,12 +15093,13 @@ async function savCreer() {
   var typeLabel = type === 'echange' ? 'Échange'
     : (type === 'reprise' ? 'Reprise'
     : (type === 'oubli' ? 'Livraison oubli'
-    : 'Reprise + Remboursement'));
+    : (type === 'pieces' ? 'Pièces / dépannage'
+    : 'Reprise + Remboursement')));
   var origineLabel = 'SAV - ' + typeLabel;
 
   // Construire instr lisible par le livreur
   var instrLignes = ['🔧 SAV ' + typeLabel.toUpperCase() + ' (cmd origine ' + cmdOrigine.id + ')'];
-  if (produitLabel) instrLignes.push('À LIVRER : ' + produitLabel);
+  if (produitLabel) instrLignes.push((type === 'pieces' ? 'PIÈCES À CHARGER ET LIVRER : ' : 'À LIVRER : ') + produitLabel);
   if (produitReprisInput) instrLignes.push('À REPRENDRE : ' + produitReprisInput);
   if (motif) instrLignes.push('Motif : ' + motif);
   if (frais > 0) instrLignes.push('Frais à encaisser : ' + frais + ' €');
@@ -15090,7 +15125,7 @@ async function savCreer() {
     paieCmd = frais > 0 ? 'Espèces' : 'Déjà payé';
     stpaieCmd = frais > 0 ? 'Non payé' : 'Payé';
     montantEncCmd = 0;
-    produitFinalLabel = produitLabel || (typeLabel + ' — ' + (produitReprisInput || ''));
+    produitFinalLabel = (type === 'pieces') ? ('PIÈCES SAV — ' + produitLabel) : (produitLabel || (typeLabel + ' — ' + (produitReprisInput || '')));
   }
 
   // v7.5.155 (revue Codex PR 26 sur cf58971) : même contrôle que la base — produit à livrer, ou produit principal d'un SAV sans lignes
@@ -16903,6 +16938,12 @@ function mettreAJourCompteurGlobalChargement() {
     banner.style.border = '2px solid var(--green)';
     banner.innerHTML = '✅ Camion prêt — ' + prog.total + '/' + prog.total + ' produits chargés';
   } else {
+    // v7.5.237 : chargement DÉJÀ validé le matin mais il reste des produits non cochés (SAV / commande ajoutés après) : alerte ROUGE nommant ce qui manque
+    if (typeof sasEstDeverrouille === 'function' && sasEstDeverrouille(t.id) && prog.manquants.length) {
+      banner.style.background = '#FFE9E2'; banner.style.color = '#7A1F1F'; banner.style.border = '3px solid #A32D2D';
+      banner.innerHTML = '🚨 <strong>NOUVEAU À CHARGER</strong> — ' + prog.manquants.slice(0, 4).map(function(m){ return (m.qte > 1 ? '×' + m.qte + ' ' : '') + arrEsc(m.produit); }).join(' ; ') + (prog.manquants.length > 4 ? ' …' : '') + ' · touche pour cocher';
+      return;
+    }
     banner.style.background = '#FFF4E5';
     banner.style.color = '#A65A00';
     banner.style.border = '2px dashed var(--orange)';
@@ -16919,6 +16960,8 @@ function afficherDetailChargement() {
     toast('✅ Tous les produits sont chargés !', 'ok');
     return;
   }
+  // v7.5.237 : livreur, chargement déjà validé : la liste de chargement se rouvre pour cocher le nouveau (se ferme sans blocage)
+  if (typeof role !== 'undefined' && role === 'livreur' && !LV_APERCU_ACTIF && typeof sasEstDeverrouille === 'function' && sasEstDeverrouille(t.id)) { sasAfficher(t, true); return; }
   var msg = '⚠️ Produits non chargés (' + prog.manquants.length + ') :\n\n';
   prog.manquants.forEach(function(m, i) {
     msg += (i+1) + '. ' + (m.qte>1 ? '×'+m.qte+' ' : '') + m.produit + ' — ' + m.client + '\n';
@@ -16984,12 +17027,19 @@ function sasDoitAfficher(t) {
 }
 
 // Afficher le SAS plein écran
-function sasAfficher(t) {
+function sasAfficher(t, reouvert) {
   var sas = document.getElementById('lv-sas-chargement');
   if (!sas) return;
   sasGenererListe(t);
+  var _fer = document.getElementById('sas-btn-fermer'); if (_fer) _fer.style.display = reouvert ? 'block' : 'none'; // jamais de blocage une fois la tournée déverrouillée
   sas.style.display = 'block';
   document.body.style.overflow = 'hidden'; // Empêcher scroll en arrière-plan
+}
+
+// v7.5.237 : fermeture de la liste rouverte : le bandeau est recalculé (jamais une alerte sur des pièces déjà cochées) — avis natif sur 98d7e6b
+function sasFermerReouvert() {
+  sasCacher();
+  try { mettreAJourCompteurGlobalChargement(); } catch (e) { console.warn('[chargement]', e); }
 }
 
 // Cacher le SAS
