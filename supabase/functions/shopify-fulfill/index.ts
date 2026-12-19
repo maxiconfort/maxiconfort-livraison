@@ -23,7 +23,7 @@
 
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { evenementLivreActif, expeditionsAMarquerLivrees, prendreVerrou, rendreVerrou, resultatGlobal, limiterAuxIdentifiants, expeditionsDeLaCommande } from '../_shared/shopify-livre.ts';
+import { evenementLivreActif, expeditionsAMarquerLivrees, resultatGlobal, expeditionsDeLaCommande, marquerLivreeAvec } from '../_shared/shopify-livre.ts';
 import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
@@ -37,32 +37,12 @@ const APP_BASE = 'https://livraison.maxiconfort.fr';
 
 const sb = createClient(SB_URL, SB_SR_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
 
-// Poste l'événement « delivered » sur les expéditions de la commande qui ne l'ont pas encore (commande livrée dans l'appli).
-async function marquerLivree(base: string, headers: any, shopId: string, cmd: any, seulement: string[] | null = null): Promise<any> {
-  if (cmd?.statut !== 'livré') return { id: cmd?.id, shopId, skip: 'deja traitee' };
-  // GLS : « livré » seulement si le suivi GLS l'a confirmé (pas pour un retour, un colis partiel ou une livraison non contrôlée)
-  if ((cmd.transporteur || 'RANOU') === 'GLS' && cmd.gls_livraison_etat !== 'livre') return { id: cmd.id, shopId, skip: 'gls non confirme livre' };
-  const r = await fetch(`${base}/orders/${shopId}/fulfillments.json`, { headers });
-  if (!r.ok) return { id: cmd.id, shopId, error: `GET fulfillments HTTP ${r.status}` };
-  const a = limiterAuxIdentifiants(expeditionsAMarquerLivrees(expeditionsDeLaCommande((await r.json().catch(() => ({}))).fulfillments, cmd)), seulement);
-  if (!a.length) return { id: cmd.id, shopId, skip: 'deja traitee' };
-  if (!EVENEMENT_LIVRE) return { id: cmd.id, shopId, skip: 'evenement livre eteint', a_marquer: a.length };
-  if (!prendreVerrou(cmd.id)) return { id: cmd.id, shopId, skip: 'deja en cours' };
-  const faits: string[] = [];
-  try {
-  for (const fid of a) {
-    // relecture juste avant l'envoi : une autre exécution a pu poster entre-temps
-    const rr = await fetch(`${base}/orders/${shopId}/fulfillments.json`, { headers });
-    if (rr.ok && !expeditionsAMarquerLivrees(expeditionsDeLaCommande((await rr.json().catch(() => ({}))).fulfillments, cmd)).includes(fid)) continue;
-    const e = await fetch(`${base}/orders/${shopId}/fulfillments/${fid}/events.json`, { method: 'POST', headers, body: JSON.stringify({ event: { status: 'delivered' } }) });
-    if (!e.ok) return { id: cmd.id, shopId, error: `POST event HTTP ${e.status}`, detail: (await e.text()).slice(0, 200), faits };
-    faits.push(fid);
-  }
-  } finally { rendreVerrou(cmd.id); }
-  return { id: cmd.id, shopId, ok: true, evenement_livre: faits };
+// Poste l'événement « delivered » : logique dans _shared/shopify-livre.ts (testée avec des réponses simulées).
+function marquerLivree(avecEvenement: boolean, base: string, headers: any, shopId: string, cmd: any, seulement: string[] | null = null): Promise<any> {
+  return marquerLivreeAvec({ fetch, actif: EVENEMENT_LIVRE, avecEvenement }, base, headers, shopId, cmd, seulement);
 }
 
-async function fulfillUne(cmd: any): Promise<any> {
+async function fulfillUne(cmd: any, avecEvenement: boolean): Promise<any> {
   const shopId = String(cmd?.ref_marketplace || '').trim();
   if (!shopId || !/^\d+$/.test(shopId)) return { id: cmd?.id, skip: 'pas commande site' };
   if (!SHOPIFY_DOMAIN || !SHOPIFY_TOKEN) return { id: cmd?.id, error: 'secrets Shopify absents' };
@@ -72,11 +52,12 @@ async function fulfillUne(cmd: any): Promise<any> {
     const foResp = await fetch(`${base}/orders/${shopId}/fulfillment_orders.json`, { headers });
     if (!foResp.ok) return { id: cmd.id, error: `GET fo HTTP ${foResp.status}`, detail: (await foResp.text()).slice(0, 200) };
     const foData = await foResp.json();
-    const fos = (foData.fulfillment_orders || []).filter((f: any) =>
+    if (!foData || !Array.isArray(foData.fulfillment_orders)) return { id: cmd.id, shopId, error: 'GET fo : reponse Shopify inattendue (a retenter)' };
+    const fos = (foData.fulfillment_orders).filter((f: any) =>
       f.status === 'open' || f.status === 'in_progress' || f.status === 'scheduled');
     if (!fos.length) {
       // Expédition déjà créée (GLS à l'étiquette, ou passage précédent) : la commande est LIVRÉE dans l'appli -> événement « livré » si autorisé.
-      return await marquerLivree(base, headers, shopId, cmd);
+      return await marquerLivree(avecEvenement, base, headers, shopId, cmd);
     }
 
     const estGLS = (cmd.transporteur || 'RANOU') === 'GLS' && cmd.tracking_transporteur;
@@ -107,7 +88,7 @@ async function fulfillUne(cmd: any): Promise<any> {
     if (!fResp.ok) return { id: cmd.id, shopId, error: `POST fulfillment HTTP ${fResp.status}`, detail: JSON.stringify(fJson).slice(0, 250) };
     // seule l'expédition qu'on vient de créer est marquée (jamais les autres expéditions de la commande)
     const nouvelleId = fJson?.fulfillment?.id ? String(fJson.fulfillment.id) : null;
-    const livre = nouvelleId ? await marquerLivree(base, headers, shopId, cmd, [nouvelleId]) : { skip: 'expedition creee sans identifiant' };
+    const livre = nouvelleId ? await marquerLivree(avecEvenement, base, headers, shopId, cmd, [nouvelleId]) : { error: 'expedition creee mais reponse Shopify sans identifiant : a verifier' };
     const g = resultatGlobal(true, livre);
     return { id: cmd.id, shopId, ok: g.ok, ...(g.avertissement ? { error: g.avertissement } : {}), transporteur: cmd.transporteur || 'RANOU', notify, fulfillment_id: nouvelleId, evenement_livre: livre };
   } catch (e: any) {
@@ -122,6 +103,7 @@ Deno.serve(async (req: Request) => {
   let body: any; try { body = await req.json(); } catch { body = {}; }
   const dryRun = !!body.dryRun;
   const cmdId = body.cmdId || null;
+  const avecEvenement = !cmdId; // l'événement « livré » n'est posté que par le balayage planifié, jamais par un appel manuel
   const fenetreHeures = Number(body.fenetreHeures) > 0 ? Number(body.fenetreHeures) : 72;
 
   let cmds: any[] = [];
@@ -144,7 +126,7 @@ Deno.serve(async (req: Request) => {
   const resultats: any[] = [];
   for (const c of cmds) {
     if (dryRun) { resultats.push({ id: c.id, client: c.client, ref: c.ref_marketplace, would_fulfill: true }); continue; }
-    resultats.push(await fulfillUne(c));
+    resultats.push(await fulfillUne(c, avecEvenement));
   }
   const ok = resultats.filter(r => r.ok).length;
   return new Response(JSON.stringify({ ok: true, dryRun, scannees: cmds.length, traitees: ok, resultats }),

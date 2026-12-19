@@ -21,17 +21,58 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   const FA = { id: 1, status: 'success', tracking_numbers: ['6101'], tracking_urls: ['https://gls-group.eu/x?match=6101'] };
   const FB = { id: 2, status: 'success', tracking_numbers: ['9999'], tracking_urls: ['https://autre.example/9999'] };
   const FR = { id: 3, status: 'success', tracking_urls: ['https://livraison.maxiconfort.fr/track.html?t=tok123'] };
-  test('passage suivant : seule l\'expédition de CETTE livraison (colis GLS de la commande) est retrouvée, pas l\'autre', JSON.stringify(m.expeditionsDeLaCommande([FA, FB], { tracking_transporteur: '6101,6102' }).map((f) => f.id)) === '[1]');
   test('Ranou : retrouvée par le jeton de suivi dans le lien', JSON.stringify(m.expeditionsDeLaCommande([FB, FR], { tracking_token: 'tok123' }).map((f) => f.id)) === '[3]');
   test('aucun identifiant connu sur la commande : aucune expédition marquée (prudence)', m.expeditionsDeLaCommande([FA, FB, FR], {}).length === 0);
   test('deux passages successifs : l\'autre expédition en transit n\'est jamais marquée', (() => { const cmd = { tracking_transporteur: '6101' }; const p1 = m.expeditionsAMarquerLivrees(m.expeditionsDeLaCommande([FA, FB], cmd)); const p2 = m.expeditionsAMarquerLivrees(m.expeditionsDeLaCommande([{ ...FA, shipment_status: 'delivered' }, FB], cmd)); return JSON.stringify(p1) === '["1"]' && p2.length === 0; })());
+  test('passage suivant : seule l\'expédition de CETTE livraison est retrouvée', JSON.stringify(m.expeditionsDeLaCommande([FA, FB], { tracking_transporteur: '6101,6102' }).map((f) => f.id)) === '[1]');
+  test('expédition mêlant un colis étranger : JAMAIS retenue', m.expeditionsDeLaCommande([{ id: 9, status: 'success', tracking_numbers: ['6101', '7777'] }], { tracking_transporteur: '6101' }).length === 0);
+  test('jeton seulement « quelque part » dans l\'adresse : JAMAIS retenu', m.expeditionsDeLaCommande([{ id: 8, status: 'success', tracking_urls: ['https://x.example/a/tok123/b'] }], { tracking_token: 'tok123' }).length === 0);
+  // Réseau simulé
+  const mk = (reponses, journal) => async (url, opt) => { journal.push((opt && opt.method || 'GET') + ' ' + url); const r = reponses.shift(); return typeof r === 'function' ? r() : r; };
+  const rep = (corps, ok = true, status = 200) => ({ ok, status, json: async () => { if (corps === 'ILLISIBLE') throw new Error('x'); return corps; } });
+  const CMD = { id: '#1', statut: 'livré', transporteur: 'GLS', gls_livraison_etat: 'livre', tracking_transporteur: '6101' };
+  const F1 = { id: 1, status: 'success', tracking_numbers: ['6101'] };
+  const dep = (reponses, j, o = {}) => ({ fetch: mk(reponses, j), actif: true, avecEvenement: true, ...o });
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep({ fulfillments: [F1] }), rep({ fulfillments: [F1] }), rep({}, true, 201)], j), 'B', {}, '55', CMD);
+    test('chemin heureux : un seul événement posté', r.ok === true && j.filter((x) => x.startsWith('POST')).length === 1, j);
+  }
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep({ fulfillments: [F1] }), rep({}, false, 500)], j), 'B', {}, '55', CMD);
+    test('relecture en échec : AUCUN événement envoyé, erreur remontée', !!r.error && j.filter((x) => x.startsWith('POST')).length === 0, [r, j]);
+  }
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep('ILLISIBLE')], j), 'B', {}, '55', CMD);
+    test('réponse Shopify illisible : erreur à retenter (pas « déjà traitée »)', !!r.error && !r.skip, r);
+  }
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep({ nope: 1 })], j), 'B', {}, '55', CMD);
+    test('réponse sans liste d\'expéditions : erreur à retenter', !!r.error, r);
+  }
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep({ fulfillments: [F1] })], j, { actif: false }), 'B', {}, '55', CMD);
+    test('interrupteur éteint : aucun POST', r.skip === 'evenement livre eteint' && j.filter((x) => x.startsWith('POST')).length === 0);
+  }
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep({ fulfillments: [F1] })], j, { avecEvenement: false }), 'B', {}, '55', CMD);
+    test('appel manuel par commande : jamais d\'événement (pas de concurrence avec la tâche planifiée)', /appel manuel/.test(r.skip) && j.filter((x) => x.startsWith('POST')).length === 0);
+  }
+  {
+    const j = []; const [p1, p2] = await Promise.all([
+      m.marquerLivreeAvec(dep([rep({ fulfillments: [F1] }), rep({ fulfillments: [F1] }), () => new Promise((ok) => setTimeout(() => ok(rep({}, true, 201)), 30))], j), 'B', {}, '55', CMD),
+      m.marquerLivreeAvec(dep([rep({ fulfillments: [F1] }), rep({ fulfillments: [F1] }), rep({}, true, 201)], j), 'B', {}, '55', CMD)]);
+    test('deux passages simultanés, même commande : un seul événement', j.filter((x) => x.startsWith('POST')).length === 1 && [p1, p2].some((x) => x.skip === 'deja en cours'), j);
+  }
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep({ fulfillments: [{ ...F1, shipment_status: 'delivered' }] })], j), 'B', {}, '55', CMD);
+    test('déjà delivered : aucun POST', r.skip === 'deja traitee' && j.filter((x) => x.startsWith('POST')).length === 0);
+  }
+  {
+    const j = []; const r = await m.marquerLivreeAvec(dep([rep({ fulfillments: [F1] }), rep({ fulfillments: [F1] }), rep({}, false, 500)], j), 'B', {}, '55', CMD);
+    test('événement en échec : erreur remontée', !!r.error && /POST event/.test(r.error), r);
+  }
   const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-fulfill', 'index.ts'), 'utf8').replace(/\r\n/g, '\n');
-  test('la fonction ne poste l\'événement que si le secret l\'autorise', /if \(!EVENEMENT_LIVRE\) return \{[^}]*skip: 'evenement livre eteint'/.test(src));
-  test('la fonction ne marque « livré » que pour une commande livrée dans l\'appli', /if \(cmd\?\.statut !== 'livré'\) return/.test(src));
   test('RANOU : toujours notify_customer faux (le SMS suffit), pas de mail doublon à la création', /notify = false;/.test(src));
-  test('GLS : événement seulement si le suivi GLS confirme « livre »', /gls_livraison_etat !== 'livre'\) return/.test(src));
-  test('événement posté via fulfillments/{id}/events.json avec status delivered', /fulfillments\/\$\{fid\}\/events\.json/.test(src) && /status: 'delivered'/.test(src));
-  test('relecture des expéditions juste avant chaque envoi', (src.match(/fulfillments\.json/g) || []).length >= 2 && /relecture juste avant l'envoi/.test(src));
   test('création d\'expédition : existait déjà et n\'est PAS gouvernée par l\'interrupteur (seul l\'événement l\'est)', /POST fulfillment HTTP/.test(src) && !/EVENEMENT_LIVRE[^\n]*fulfillments\.json/.test(src));
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
 })();
