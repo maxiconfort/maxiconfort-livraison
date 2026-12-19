@@ -6764,6 +6764,7 @@ function encStockBarresHtml(liste, categorie) {
   var max = vis.reduce(function(m, b) { return Math.max(m, b.stock || 0); }, 0) || 1;
   var coul = { rupture: '#FF3B30', bas: '#FF9500', ok: '#34C759', inconnu: '#C7C7CC' };
   var nbR = vis.filter(function(b) { return b.etat === 'rupture'; }).length, nbB = vis.filter(function(b) { return b.etat === 'bas'; }).length;
+  var nbI = vis.filter(function(b) { return b.etat === 'inconnu'; }).length;   // stock jamais compté : jamais présenté comme « en stock »
   var h = '<div class="card enc-stock" style="padding:20px 18px;border-radius:22px">' +
     '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
     '<div style="font-size:22px;font-weight:700;letter-spacing:-.3px;color:var(--text)">Stock</div>' +
@@ -6771,7 +6772,8 @@ function encStockBarresHtml(liste, categorie) {
     d.cats.map(function(c) { return '<option value="' + dropEchap(c) + '"' + (c === cat ? ' selected' : '') + '>' + dropEchap(c) + '</option>'; }).join('') + '</select></div>' +
     '<div style="font-size:16px;color:var(--t2);margin:6px 0 18px;line-height:1.5">' + vis.length + ' produit' + (vis.length > 1 ? 's' : '') + (cat ? ' · ' + dropEchap(cat) : '') +
     (nbR ? ' · <span style="color:#FF3B30;font-weight:600">' + nbR + ' en rupture</span>' : '') + (nbB ? ' · <span style="color:#FF9500;font-weight:600">' + nbB + ' sous le seuil</span>' : '') +
-    (!nbR && !nbB && vis.length ? ' · <span style="color:#34C759;font-weight:600">tout est en stock</span>' : '') + '</div>';
+    (nbI ? ' · <span style="color:#8E8E93;font-weight:600">' + nbI + ' à compter</span>' : '') +
+    (!nbR && !nbB && !nbI && vis.length ? ' · <span style="color:#34C759;font-weight:600">tout est en stock</span>' : '') + '</div>';
   var pied = '<div style="font-size:14px;color:var(--t3);margin-top:14px">Lecture seule · <a href="#" onclick="tdbAller(\'stock\');return false" style="color:#007AFF;text-decoration:none">Ouvrir l\'inventaire</a></div></div>';
   if (!vis.length) return h + '<div style="font-size:16px;color:var(--t3)">Aucun produit à afficher.</div>' + pied;
   h += '<div style="display:flex;align-items:flex-start;gap:14px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch">';

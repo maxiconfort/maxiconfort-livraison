@@ -59,4 +59,11 @@ test('texte lisible : dimension 17 px, désignation 14 px, nombre 28 px', /font-
 test('couleurs système (vert / orange / rouge) conservées pour les états', /#34C759/.test(h) && /#FF9500/.test(h) && /#FF3B30/.test(h));
 test('plus longue dimension (9 car.) tient dans la colonne de 92 px à 17 px gras (≈ 9 × 10 px)', F.lib('Lit 9999x9999').dim.length * 10 <= 92 && F.lib('Lit 9999x9999').dim.length === 9);
 test('nom : désignation sans dimension ni détail après « — », « + » ou « , »', F.lib('Lit Coffre 140x190 Cuir PU Noir + Sommier à Lattes').nom === 'Lit Coffre Cuir PU Noir' && F.lib('Sommier Tapissier 160x200 Beige').nom === 'Sommier Tapissier Beige', [F.lib('Lit Coffre 140x190 Cuir PU Noir + Sommier à Lattes').nom, F.lib('Sommier Tapissier 160x200 Beige').nom]);
+// avis Codex natif (P2) : un stock inconnu n'affiche jamais « tout est en stock »
+const hi = F.html([{ id: 'i', nom: 'Lit 140x190 Blanc', cat: 'Lit', stock: null, seuil: 1 }], '');
+test('stock inconnu seul : pas de « tout est en stock », « 1 à compter » affiché', !/tout est en stock/.test(hi) && /1 à compter/.test(hi), hi.match(/produit[^]*?<\/div>/)[0].slice(0, 200));
+const hm2 = F.html([{ id: 'i', nom: 'Lit 140x190 Blanc', cat: 'Lit', stock: null, seuil: 1 }, { id: 'o', nom: 'Lit 90x190 Blanc', cat: 'Lit', stock: 5, seuil: 1 }], '');
+test('un produit ok + un inconnu : pas de « tout est en stock »', !/tout est en stock/.test(hm2) && /1 à compter/.test(hm2));
+const hok = F.html([{ id: 'o', nom: 'Lit 90x190 Blanc', cat: 'Lit', stock: 5, seuil: 1 }], '');
+test('tous ok : « tout est en stock » affiché, pas de « à compter »', /tout est en stock/.test(hok) && !/à compter/.test(hok));
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
