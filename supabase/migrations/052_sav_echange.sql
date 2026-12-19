@@ -77,8 +77,9 @@ begin
   if coalesce(length(btrim(p_repris_libelle)), 0) not between 1 and 300 then return json_build_object('ok', false, 'erreur', 'libelle_requis'); end if;
   if p_credit is null or p_credit < 0 or p_prix_livre is null or p_prix_livre < 0 or coalesce(p_frais, 0) < 0
      or coalesce(p_qte, 1) not between 1 and 100 then return json_build_object('ok', false, 'erreur', 'montant_invalide'); end if;
-  if v_retour = 'a_remettre' and coalesce(p_repris_produit, '') = '' then return json_build_object('ok', false, 'erreur', 'produit_repris_requis'); end if;
+  if v_retour in ('a_remettre', 'a_controler') and coalesce(p_repris_produit, '') = '' then return json_build_object('ok', false, 'erreur', 'produit_repris_requis'); end if;
   perform pg_advisory_xact_lock(hashtext('l052|' || p_cmd_sav));
+  perform pg_advisory_xact_lock(hashtext('l052o|' || coalesce(p_cmd_origine, '')));
   select id, prix, statut, ref_marketplace, lignes into s from public.commandes where id = p_cmd_sav;
   if not found then return json_build_object('ok', false, 'erreur', 'sav_introuvable'); end if;
   -- le produit livré transmis doit être UNE DES LIGNES de la commande SAV, et son prix celui de la ligne ou de la fiche (à 0,01 près)
@@ -92,6 +93,9 @@ begin
   if not found then return json_build_object('ok', false, 'erreur', 'origine_introuvable'); end if;
   if s.ref_marketplace is distinct from p_cmd_origine then return json_build_object('ok', false, 'erreur', 'origine_differente'); end if;
   if p_credit > coalesce(o.prix, 0) then return json_build_object('ok', false, 'erreur', 'credit_superieur_commande'); end if;
+  -- CUMUL : tous les échanges d'une même commande d'origine ensemble ne peuvent pas créditer plus que son prix
+  if p_credit + coalesce((select sum(x.credit_ttc) from public.sav_echanges x where x.cmd_origine = p_cmd_origine and x.cmd_sav <> p_cmd_sav), 0) > coalesce(o.prix, 0) + 0.005 then
+    return json_build_object('ok', false, 'erreur', 'credit_cumule_superieur_commande'); end if;
   if abs(coalesce(s.prix, 0) - (p_prix_livre + coalesce(p_frais, 0) - p_credit)) > 0.01 then
     return json_build_object('ok', false, 'erreur', 'montant_incoherent',
       'detail', jsonb_build_object('prix_commande', s.prix, 'attendu', round(p_prix_livre + coalesce(p_frais, 0) - p_credit, 2)));
@@ -175,7 +179,7 @@ begin
   select * into e from public.sav_echanges where cmd_sav = p_cmd_sav for update;
   if not found then return json_build_object('ok', false, 'erreur', 'echange_introuvable'); end if;
   if e.retour_stock = 'remis' then return json_build_object('ok', false, 'erreur', 'retour_deja_remis'); end if;
-  if p_etat = 'a_remettre' and e.produit_repris_id is null then return json_build_object('ok', false, 'erreur', 'produit_repris_requis'); end if;
+  if p_etat in ('a_remettre', 'a_controler') and e.produit_repris_id is null then return json_build_object('ok', false, 'erreur', 'produit_repris_requis'); end if;
   insert into public.sav_echanges_journal (cmd_sav, par, avant, apres) values (p_cmd_sav, v_role, jsonb_build_object('retour_stock', e.retour_stock), jsonb_build_object('retour_stock', p_etat));
   update public.sav_echanges set retour_stock = p_etat where cmd_sav = p_cmd_sav;
   return json_build_object('ok', true, 'cmd_sav', p_cmd_sav, 'retour_stock', p_etat);

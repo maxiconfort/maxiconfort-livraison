@@ -15000,7 +15000,14 @@ function savOuvrir(cmdOrigineId) {
   openModal('m-sav');
 }
 
+var _savFraisAvantEchange = null;
 function savSelectType(type) {
+  // Frais propres à l'intervention : mis de côté en entrant dans « Échange » (où ils sont CALCULÉS), rétablis en le quittant
+  var _fe = document.getElementById('sav-frais');
+  if (_fe) {
+    if (type === 'echange' && _savTypeSelected !== 'echange') _savFraisAvantEchange = _fe.value;
+    else if (type !== 'echange' && _savTypeSelected === 'echange') { _fe.value = (_savFraisAvantEchange !== null && _savFraisAvantEchange !== undefined) ? _savFraisAvantEchange : 0; _savFraisAvantEchange = null; }
+  }
   _savTypeSelected = type;
   // Visuel : marquer le bouton actif (rouge pour remboursement, orange pour le reste)
   var isRembType = type === 'remboursement';
@@ -15155,7 +15162,7 @@ async function savCreer() {
       _echMontants = savEchangeMontants(prod.prix, _echCredit, _echPort);
       if (!_echMontants.valide) { toast('Le crédit dépasse le produit livré + les frais : utilise « Remboursement »', 'err'); return; }
       if (_echCredit > (Number(cmdOrigine.prix) || 0) + 0.005) { toast('Le crédit (' + _echCredit + ' €) dépasse le prix de la commande d\'origine (' + cmdOrigine.prix + ' €) : corrige la saisie', 'err'); return; }
-      if (_echRetour === 'a_remettre' && !_echFiche) { toast('Choisis la fiche du produit repris, ou indique « À contrôler » / « Non repris »', 'err'); return; }
+      if (_echRetour !== 'non_repris' && !_echFiche) { toast('Choisis la fiche du produit repris (même « À contrôler » : sans fiche il ne pourrait jamais être remis en stock), ou indique « Non repris »', 'err'); return; }
       frais = _echMontants.net; // prix de la commande SAV = net à encaisser
       lignes[0].prixUnit = prod.prix; lignes[0].prixBrut = prod.prix; lignes[0].sousTotal = prod.prix; // la ligne livrée porte son vrai prix ; le crédit et les frais sont dans l'échange structuré
     }
