@@ -1,0 +1,159 @@
+-- 053 (19/12/2026) : RÉGULARISATION SÛRE DES COÛTS « INCONNUS » des commandes livrées par nos livreurs (Ranou).
+-- Problème : à la livraison, une pièce dont le produit n'était pas relié au catalogue (ou sans prix de revient) a un coût FIGÉ vide
+-- (pieces_couts, source « inconnu »). La table est « ajout seul » (déclencheur de la 041) : le coût restait inconnu pour toujours,
+-- la commande « incomplète » dans le bénéfice du jour, même une fois la fiche reliée et son prix de revient connu.
+--
+-- Cette migration (ADMINISTRATEUR SEUL) ajoute UNE fonction et RELÂCHE le déclencheur d'UN seul cas :
+--   * public.liv_regulariser_couts(p_depuis text, p_appliquer boolean default false) :
+--       - APERÇU par défaut (p_appliquer = false) : n'écrit RIEN, renvoie commande par commande ce qui serait fait ;
+--       - p_appliquer = true : complète, et ne complète QUE les pièces livrées dont le coût figé est « inconnu » (coût vide) ;
+--         jamais un coût connu ; jamais avant le 08/12/2026 (inventaire de départ) ; jamais GLS (son bouton « Régulariser ») ;
+--         coût = interne.l041_cout_piece (même règle que la 041 : prix de revient de la fiche reliée, achat payé, camion) ;
+--         un coût « tampon » (lot du moment, pas celui de la livraison), un produit non relié, une fiche sans prix : laissés
+--         tels quels et listés (« à vérifier ») ;
+--       - IDEMPOTENTE : une pièce complétée n'est plus « inconnue », un second passage ne change rien ;
+--       - JOURNAL avant/après pour chaque pièce (drop_journal, action « regularisation_cout ») + une ligne de lot.
+--   * déclencheur pieces_couts_fige : mêmes interdictions (ni suppression, ni modification) SAUF la modification faite par cette
+--     fonction (marqueur l053.regul posé le temps de l'écriture) d'un coût VIDE « inconnu » vers un coût connu. Aucune autre
+--     colonne ne bouge ; un coût connu ne peut JAMAIS être changé, même par la fonction.
+-- Rien n'est appliqué par ce fichier : il ne crée que la fonction et le déclencheur. Aucune donnée n'est touchée à l'installation.
+--
+-- RETOUR ARRIÈRE : supabase/retours/053_regularisation_couts_retour.sql (supprime la fonction, remet le déclencheur d'origine).
+-- Les coûts déjà complétés sont dans drop_journal (action « regularisation_cout », details.avant / details.apres) : les remettre
+-- à « inconnu » est une opération de maintenance (déclencheur désactivé le temps de l'opération), jamais automatique.
+
+do $$ begin
+  if to_regclass('public.pieces_couts') is null or to_regclass('public.produits_revient') is null
+     or to_regprocedure('interne.l041_cout_piece(bigint)') is null or to_regprocedure('interne.l041_marge(text)') is null
+     or to_regprocedure('interne.l041_journal(text, text, bigint, bigint, numeric, jsonb)') is null
+     or to_regprocedure('interne.l041_reglage(text)') is null or to_regprocedure('interne.l041_tva()') is null then
+    raise exception '053 : la 041 (et la 044) doivent être appliquées d''abord';
+  end if;
+end $$;
+
+create or replace function interne.l053_pieces_couts_garde() returns trigger
+language plpgsql set search_path = pg_catalog as $$
+begin
+  if tg_op = 'UPDATE' and current_setting('l053.regul', true) = '1'
+     and old.cout_ht is null and old.source = 'inconnu'
+     and new.cout_ht is not null and new.source in ('revient', 'revient_camion', 'achat', 'achat_camion')
+     and new.piece_id = old.piece_id and new.cycle = old.cycle and new.cmd_id = old.cmd_id
+     and new.lot_id is not distinct from old.lot_id and new.fige_at = old.fige_at then
+    return new;
+  end if;
+  raise exception '% : ajout seul (ni modification ni suppression)', tg_table_name;
+end $$;
+revoke all on function interne.l053_pieces_couts_garde() from public, anon, authenticated;
+drop trigger if exists pieces_couts_fige on public.pieces_couts;
+create trigger pieces_couts_fige before update or delete on public.pieces_couts
+  for each row execute function interne.l053_pieces_couts_garde();
+
+create or replace function public.liv_regulariser_couts(p_depuis text, p_appliquer boolean default false) returns json
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare
+  v_taux numeric := interne.l041_reglage('benefice_taux_charges_pct');
+  c record; rp record; k record; m jsonb;
+  v_pieces jsonb; v_cmds jsonb := '[]'::jsonb; v_sans jsonb := '[]'::jsonb;
+  v_ajout numeric; v_adj numeric; v_res integer; v_rest integer; v_inc integer; v_st text; v_b numeric;
+  v_t_pieces integer := 0; v_t_rest integer := 0; v_t_cout numeric := 0; v_t_ecrites integer := 0; v_t_b numeric := 0; v_t_bn integer := 0;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  if p_depuis is null or p_depuis !~ '^\d{4}-\d{2}-\d{2}$' then return json_build_object('ok', false, 'erreur', 'date_invalide'); end if;
+  if p_depuis < '2026-12-08' then return json_build_object('ok', false, 'erreur', 'avant_inventaire', 'detail', 'inventaire de départ : 08/12/2026'); end if;
+  if v_taux is not null and (v_taux < 0 or v_taux >= 100) then v_taux := null; end if;
+
+  -- écriture : verrou des coûts concernés, dans l'ordre (deux passages simultanés s'attendent, le second ne trouve plus rien)
+  if p_appliquer then
+    perform 1 from public.pieces_couts pc
+     where pc.cout_ht is null and pc.source = 'inconnu'
+       and exists (select 1 from public.commande_pieces q join public.commandes cc on cc.id = q.cmd_id
+                    where q.id = pc.piece_id and q.cycle = pc.cycle and coalesce(q.livraison, 'livree') = 'livree'
+                      and cc.date_livraison >= p_depuis and coalesce(cc.statut, '') in ('livré', 'livre') and cc.id not like '#TEST%'
+                      and upper(coalesce(nullif(btrim(cc.transporteur), ''), 'RANOU')) = 'RANOU')
+     order by pc.piece_id for update;
+  end if;
+
+  for c in select cc.id, cc.client, cc.date_livraison, cc.prix from public.commandes cc
+            where cc.date_livraison >= p_depuis and coalesce(cc.statut, '') in ('livré', 'livre') and cc.id not like '#TEST%'
+              and upper(coalesce(nullif(btrim(cc.transporteur), ''), 'RANOU')) = 'RANOU'
+              and exists (select 1 from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle
+                           where q.cmd_id = cc.id and coalesce(q.livraison, 'livree') = 'livree' and pc.cout_ht is null and pc.source = 'inconnu')
+            order by cc.date_livraison, cc.id loop
+    m := interne.l041_marge(c.id);
+    -- achat automatique corrigé ou annulé par l'administrateur : même ajustement que liv_benefice_jour
+    select coalesce(sum(case when a.statut = 'paye' then a.montant_paye_ht - pc.cout_ht else -pc.cout_ht end), 0) into v_adj
+      from public.commande_pieces q join public.pieces_couts pc on pc.piece_id = q.id and pc.cycle = q.cycle
+      join public.achats_fournisseur a on a.id = pc.achat_id
+     where q.cmd_id = c.id and coalesce(q.livraison, 'livree') = 'livree' and pc.source in ('achat', 'achat_camion') and pc.cout_ht is not null
+       and (a.statut <> 'paye' or a.montant_paye_ht is distinct from pc.cout_ht);
+    v_pieces := '[]'::jsonb; v_ajout := 0; v_res := 0; v_rest := 0;
+    for rp in select x.id, x.libelle, x.produit_id, x.provenance, x.cycle from public.commande_pieces x
+               join public.pieces_couts pc on pc.piece_id = x.id and pc.cycle = x.cycle
+              where x.cmd_id = c.id and coalesce(x.livraison, 'livree') = 'livree' and pc.cout_ht is null and pc.source = 'inconnu'
+              order by x.ligne_idx, x.piece_idx loop
+      select null::numeric as cout, null::text as source, null::bigint as achat into k;
+      if rp.produit_id is null then v_st := 'produit_non_relie';
+      else
+        select * into k from interne.l041_cout_piece(rp.id);
+        if k.cout is null then v_st := 'toujours_inconnu';
+        elsif k.source not in ('revient', 'revient_camion', 'achat', 'achat_camion') then v_st := 'a_verifier_' || coalesce(k.source, 'inconnu');
+        else v_st := 'regularisable'; end if;
+      end if;
+      if v_st = 'regularisable' then
+        v_res := v_res + 1; v_ajout := v_ajout + k.cout;
+        if p_appliquer then
+          perform set_config('l053.regul', '1', true);
+          update public.pieces_couts set cout_ht = k.cout, source = k.source, achat_id = coalesce(k.achat, achat_id)
+           where piece_id = rp.id and cycle = rp.cycle and cout_ht is null and source = 'inconnu';
+          perform set_config('l053.regul', '', true);
+          perform interne.l041_journal('regularisation_cout', c.id, rp.id, k.achat, k.cout,
+            jsonb_build_object('depuis', p_depuis, 'cycle', rp.cycle, 'libelle', rp.libelle, 'produit_id', rp.produit_id,
+              'avant', jsonb_build_object('cout_ht', null, 'source', 'inconnu'),
+              'apres', jsonb_build_object('cout_ht', k.cout, 'source', k.source)));
+          v_t_ecrites := v_t_ecrites + 1;
+        end if;
+      else v_rest := v_rest + 1; end if;
+      v_pieces := v_pieces || jsonb_build_array(jsonb_build_object('piece_id', rp.id, 'libelle', rp.libelle, 'produit_id', rp.produit_id,
+        'provenance', rp.provenance, 'avant', jsonb_build_object('cout_ht', null, 'source', 'inconnu'),
+        'apres', case when v_st = 'regularisable' then jsonb_build_object('cout_ht', k.cout, 'source', k.source) end, 'statut', v_st));
+    end loop;
+    v_inc := coalesce((m ->> 'cout_inconnu')::integer, 0) - v_res;
+    v_b := case when v_inc = 0 and v_taux is not null
+                then round((m ->> 'vente_ht')::numeric * (1 - v_taux / 100) - ((m ->> 'cout_ht')::numeric + v_adj + v_ajout), 2) end;
+    v_t_pieces := v_t_pieces + v_res; v_t_rest := v_t_rest + v_rest; v_t_cout := v_t_cout + v_ajout;
+    if v_b is not null then v_t_b := v_t_b + v_b; v_t_bn := v_t_bn + 1; end if;
+    v_cmds := v_cmds || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'date_livraison', c.date_livraison,
+      'vente_ttc', coalesce(c.prix, 0), 'vente_ht', (m ->> 'vente_ht')::numeric, 'cout_connu_ht', round((m ->> 'cout_ht')::numeric + v_adj, 2),
+      'cout_inconnu_avant', (m ->> 'cout_inconnu')::integer, 'cout_ajoute_ht', round(v_ajout, 2), 'cout_inconnu_apres', v_inc,
+      'benefice_avant', null, 'benefice_apres', v_b,
+      'etat_apres', case when v_inc > 0 then 'toujours_incomplet' when v_taux is null then 'reglage_manquant' else 'complet' end,
+      'pieces', v_pieces));
+  end loop;
+
+  -- information seule : commandes SANS pièces découpées au coût encore inconnu (estimé au prix de revient ACTUEL : il se
+  -- complète tout seul dès que la fiche est reliée et son prix connu ; rien à régulariser ici)
+  for c in select cc.id, cc.client from public.commandes cc
+            where cc.date_livraison >= p_depuis and coalesce(cc.statut, '') in ('livré', 'livre') and cc.id not like '#TEST%'
+              and upper(coalesce(nullif(btrim(cc.transporteur), ''), 'RANOU')) = 'RANOU'
+              and not exists (select 1 from public.commande_pieces q where q.cmd_id = cc.id) order by cc.id loop
+    m := interne.l041_marge(c.id);
+    if coalesce((m ->> 'cout_inconnu')::integer, 0) > 0 then
+      v_sans := v_sans || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'cout_inconnu', (m ->> 'cout_inconnu')::integer));
+    end if;
+  end loop;
+
+  if p_appliquer then
+    perform interne.l041_journal('regularisation_couts_lot', null, null, null, v_t_cout,
+      jsonb_build_object('depuis', p_depuis, 'pieces_completees', v_t_ecrites, 'pieces_restantes', v_t_rest, 'commandes', jsonb_array_length(v_cmds)));
+  end if;
+  return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'depuis', p_depuis,
+    'taux_charges_pct', v_taux, 'commandes', v_cmds::json, 'commandes_sans_pieces_incompletes', v_sans::json,
+    'pieces_regularisables', v_t_pieces, 'pieces_ecrites', v_t_ecrites, 'pieces_restantes', v_t_rest, 'cout_ajoute_ht', round(v_t_cout, 2),
+    'commandes_completes_apres', v_t_bn, 'benefice_apres_total', case when v_t_bn > 0 then round(v_t_b, 2) end);
+end $$;
+revoke all on function public.liv_regulariser_couts(text, boolean) from public, anon, authenticated;
+grant execute on function public.liv_regulariser_couts(text, boolean) to anon;   -- rôle administrateur vérifié dans la fonction
+
+do $$ begin
+  if to_regprocedure('public.liv_regulariser_couts(text, boolean)') is null then raise exception '053 : fonction absente'; end if;
+end $$;
