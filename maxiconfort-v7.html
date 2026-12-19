@@ -15056,6 +15056,17 @@ function savEchFileAjouter(params) { var l = savEchFileLire().filter(function(x)
 function savEchFileRetirer(cmd) { return savEchFileEcrire(savEchFileLire().filter(function(x){ return x.p_cmd_sav !== cmd; })); }
 function savEchFileMarquerRefus(cmd, motif) { return savEchFileEcrire(savEchFileLire().map(function(x){ if (x.p_cmd_sav === cmd) { var y = Object.assign({}, x); y.refus = String(motif || 'refusé'); return y; } return x; })); }
 function savEchFileReprendre(cmd) { savEchFileEcrire(savEchFileLire().map(function(x){ if (x.p_cmd_sav === cmd) { var y = Object.assign({}, x); delete y.refus; return y; } return x; })); savEchangesRejouer(true); var p = finGetRange(); finAjustementSav(p.du, p.au); }
+// Correction d'un détail refusé : crédit, frais et état du retour sont ressaisissables ; la base revérifie tout (total = prix de la commande SAV)
+function savEchFileCorriger(cmd) {
+  var l = savEchFileLire(), x = l.filter(function(y){ return y.p_cmd_sav === cmd; })[0]; if (!x) return;
+  var c = prompt('Crédit de la reprise (€ TTC) pour ' + cmd + ' :', x.p_credit); if (c === null) return;
+  var f = prompt('Frais de retour / livraison (€ TTC) :', x.p_frais); if (f === null) return;
+  var e = prompt('Produit repris : a_remettre (revendable), a_controler ou non_repris :', x.p_retour); if (e === null) return;
+  c = parseFloat(String(c).replace(',', '.')); f = parseFloat(String(f).replace(',', '.')); e = String(e).trim();
+  if (!(c >= 0) || !(f >= 0) || ['a_remettre', 'a_controler', 'non_repris'].indexOf(e) < 0) { toast('Valeurs invalides : rien changé', 'err'); return; }
+  savEchFileEcrire(l.map(function(y){ if (y.p_cmd_sav !== cmd) return y; var z = Object.assign({}, y, { p_credit: c, p_frais: f, p_retour: e }); delete z.refus; return z; }));
+  savEchangesRejouer(true); var p = finGetRange(); finAjustementSav(p.du, p.au);
+}
 function savEchFileAbandonner(cmd) { if (!confirm('Abandonner le détail de l\'échange ' + cmd + ' ? (la commande SAV reste ; crédit, frais et retour en stock ne seront pas enregistrés)')) return; savEchFileRetirer(cmd); var p = finGetRange(); finAjustementSav(p.du, p.au); }
 // Verdict d'une réponse de la base : 'ok' (enregistré), 'attente' (réessayer : réseau, commande pas encore arrivée, migration pas appliquée, panne), 'refus' (définitif)
 function savEchVerdict(r) {
@@ -15064,10 +15075,14 @@ function savEchVerdict(r) {
   if (r.httpOk && r.corps && r.corps.ok === true) return 'ok';
   if (!r.httpOk && (r.statut >= 500 || r.statut === 408 || r.statut === 429)) return 'attente';
   var e = r.corps && r.corps.erreur;
-  if (e === 'sav_introuvable' || e === 'session_requise') return 'attente';
+  if (e === 'sav_introuvable' || e === 'session_requise' || e === 'droits_insuffisants') return 'attente';
   return 'refus';
 }
+// Seuls les paramètres de la fonction de la base partent (jamais le marquage local « refus »)
+function savEchParams(x) { var p = {}; ['p_cmd_sav','p_cmd_origine','p_repris_produit','p_repris_libelle','p_qte','p_credit','p_livre_produit','p_prix_livre','p_frais','p_retour'].forEach(function(k){ p[k] = x[k]; }); return p; }
 async function savEchangesRejouer(avecMessage) {
+  // Rejeu suspendu sous un rôle non autorisé (livreur connecté sur le même navigateur) : la file attend, rien n'est marqué refusé
+  if (typeof role === 'undefined' || (role !== 'admin' && role !== 'collab')) return;
   if (_savEchEnCours) return; _savEchEnCours = true;
   try {
     var essayes = {}, refus = [], absente = false, reste = 0;
@@ -15076,7 +15091,7 @@ async function savEchangesRejouer(avecMessage) {
       var cible = savEchFileLire().filter(function(x){ return !x.refus && !essayes[x.p_cmd_sav]; })[0];
       if (!cible) break;
       essayes[cible.p_cmd_sav] = true;
-      var params = Object.assign({}, cible), r = await dropRpc('liv_sav_echange_enregistrer', params), v = savEchVerdict(r);
+      var params = savEchParams(cible), r = await dropRpc('liv_sav_echange_enregistrer', params), v = savEchVerdict(r);
       if (v === 'ok') savEchFileRetirer(cible.p_cmd_sav);
       else if (v === 'refus') { var m = (r.corps && r.corps.erreur) || 'refusé'; savEchFileMarquerRefus(cible.p_cmd_sav, m); refus.push(cible.p_cmd_sav + ' : ' + m); }
       else { reste++; if (r && r.absente) absente = true; }
@@ -15139,6 +15154,7 @@ async function savCreer() {
     if (_echStruct) {
       _echMontants = savEchangeMontants(prod.prix, _echCredit, _echPort);
       if (!_echMontants.valide) { toast('Le crédit dépasse le produit livré + les frais : utilise « Remboursement »', 'err'); return; }
+      if (_echCredit > (Number(cmdOrigine.prix) || 0) + 0.005) { toast('Le crédit (' + _echCredit + ' €) dépasse le prix de la commande d\'origine (' + cmdOrigine.prix + ' €) : corrige la saisie', 'err'); return; }
       if (_echRetour === 'a_remettre' && !_echFiche) { toast('Choisis la fiche du produit repris, ou indique « À contrôler » / « Non repris »', 'err'); return; }
       frais = _echMontants.net; // prix de la commande SAV = net à encaisser
       lignes[0].prixUnit = prod.prix; lignes[0].prixBrut = prod.prix; lignes[0].sousTotal = prod.prix; // la ligne livrée porte son vrai prix ; le crédit et les frais sont dans l'échange structuré
@@ -15228,17 +15244,20 @@ async function savCreer() {
     trackingTransporteur: ''
   };
 
+  // Détail de l'échange mis en attente DURABLEMENT avant tout appel réseau : une fermeture pendant l'envoi ne le perd pas
+  var _echParams = null;
+  if (_echMontants) {
+    _echParams = { p_cmd_sav: savId, p_cmd_origine: cmdOrigine.id, p_repris_produit: _echFiche || null,
+      p_repris_libelle: produitReprisInput, p_qte: 1, p_credit: _echCredit, p_livre_produit: lignes[0].produitId, p_prix_livre: lignes[0].prixUnit, p_frais: _echPort, p_retour: _echRetour };
+    if (!savEchFileAjouter(_echParams)) { alert('⚠️ Le stockage de cet appareil est plein ou refusé : le détail de l\'échange ne peut pas être gardé. SAV non créé ; à NOTER ET À RESAISIR : ' + JSON.stringify(_echParams)); return; }
+  }
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
   var _rSav = await sbSaveCommande(newCmd);
   // v7.5.236 : échange structuré enregistré par la base (migration 052) ; si la migration n'est pas encore appliquée, la commande reste valable (comportement d'avant)
-  if (_echMontants && !(_rSav && _rSav.definitif)) {
-    // Le détail de l'échange est GARDÉ sur l'appareil jusqu'à confirmation par la base (coupure réseau, commande encore en file d'attente) :
-    // il est renvoyé tout seul (au retour du réseau, toutes les minutes) et ne se perd jamais à la fermeture de la fenêtre.
-    var _echParams = { p_cmd_sav: savId, p_cmd_origine: cmdOrigine.id, p_repris_produit: _echFiche || null,
-      p_repris_libelle: produitReprisInput, p_qte: 1, p_credit: _echCredit, p_livre_produit: lignes[0].produitId, p_prix_livre: lignes[0].prixUnit, p_frais: _echPort, p_retour: _echRetour };
-    if (!savEchFileAjouter(_echParams)) alert('⚠️ Le stockage de cet appareil est plein ou refusé : le détail de l\'échange n\'a pas pu être gardé. À NOTER ET À RESAISIR : ' + JSON.stringify(_echParams));
-    savEchangesRejouer(true);
+  if (_echMontants) {
+    // Le détail est gardé sur l'appareil jusqu'à confirmation par la base ; si la base a refusé DÉFINITIVEMENT la commande, il est retiré (pas d'orphelin)
+    if (_rSav && _rSav.definitif) savEchFileRetirer(savId); else savEchangesRejouer(true);
   }
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
   // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
@@ -18431,10 +18450,12 @@ async function finAjustementSav(du, au) {
   var el = document.getElementById('fin-sav-ajust'); if (!el) return;
   if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; return; }
   var _att = savEchFileLire(), _attHtml = _att.length ? '<div class="card" style="padding:12px;margin-bottom:10px;border:1.5px solid #BA7517"><div style="font-size:13px;font-weight:800;margin-bottom:6px">⏳ Détails d\'échange SAV pas encore enregistrés (' + _att.length + ')</div>' + _att.map(function(x){
-      return '<div style="font-size:12px;padding:4px 0;border-top:1px solid var(--brd)">' + arrEsc(x.p_cmd_sav) + ' · crédit ' + arrEsc(x.p_credit) + ' € · frais ' + arrEsc(x.p_frais) + ' € · ' + (x.refus ? '<strong style="color:#A32D2D">refusé par la base : ' + arrEsc(x.refus) + '</strong> <button class="btn btn-sm" onclick="savEchFileReprendre(\'' + arrEsc(x.p_cmd_sav) + '\')">Réessayer</button> <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>' : 'en attente d\'envoi (réessai automatique)') + '</div>'; }).join('') + '</div>' : '';
+      return '<div style="font-size:12px;padding:4px 0;border-top:1px solid var(--brd)">' + arrEsc(x.p_cmd_sav) + ' · crédit ' + arrEsc(x.p_credit) + ' € · frais ' + arrEsc(x.p_frais) + ' € · ' + (x.refus ? '<strong style="color:#A32D2D">refusé par la base : ' + arrEsc(x.refus) + '</strong> <button class="btn btn-sm" onclick="savEchFileCorriger(\'' + arrEsc(x.p_cmd_sav) + '\')">Corriger</button> <button class="btn btn-sm" onclick="savEchFileReprendre(\'' + arrEsc(x.p_cmd_sav) + '\')">Réessayer</button> <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>' : 'en attente d\'envoi (réessai automatique)') + '</div>'; }).join('') + '</div>' : '';
   el.innerHTML = _attHtml;
   var r = await dropRpc('liv_sav_ajustement', { p_du: du, p_au: au });
-  if (!r || r.absente || !r.httpOk || !r.corps || r.corps.ok !== true || !(r.corps.lignes || []).length) { el.innerHTML = _attHtml; return; }
+  if (r && r.absente) { el.innerHTML = _attHtml; return; } // migration 052 pas encore appliquée : rien à lire
+  if (!r || !r.httpOk || !r.corps || r.corps.ok !== true) { el.innerHTML = _attHtml + '<div class="card" style="padding:12px;margin-bottom:10px;border:1.5px solid #A32D2D;font-size:12px">⚠️ Ajustement SAV d\'échange ILLISIBLE (' + arrEsc((r && r.corps && r.corps.erreur) || 'réseau') + ') : ne pas conclure qu\'il n\'y en a pas. Rechargez l\'écran.</div>'; return; }
+  if (!(r.corps.lignes || []).length && !Number(r.corps.cout_repris_recupere_ht) && !r.corps.cout_repris_inconnu) { el.innerHTML = _attHtml; return; }
   var c = r.corps, f = function(n){ return (Number(n) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
   var lignes = c.lignes.map(function(l){
     var etat = { remis: '✅ remis en stock', a_remettre: '🟡 à remettre en stock', a_controler: '🟠 à contrôler', non_repris: '⚪ non repris' }[l.retour_stock] || l.retour_stock;

@@ -152,7 +152,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   r = (await un('admin', "select public.liv_sav_ajustement('2026-12-01', '2026-12-20') as r")).r;
   test('ajustement de CA : produit 80,37 TTC, frais 39,90 à part ; CA de la commande d\'origine non touché', r.ok === true && r.ca_produit_ttc === 80.37 && r.frais_ttc === 39.9 && r.lignes.length === 1
     && (await un(P, "select prix from public.commandes where id = '#2264'")).prix == 400, r);
-  test('coût du repris récupéré (remis en stock, revient 80 HT)', r.cout_repris_recupere_ht === 80 && r.cout_repris_inconnu === 0, r);
+  test('coût du repris récupéré (remis en stock, revient 80 HT ; l ensemble repris sans revient connu = 1 inconnu, compté à la date du retour)', r.cout_repris_recupere_ht === 80 && r.cout_repris_inconnu === 1, r);
   r = (await un('admin', "select public.liv_sav_ajustement('2026-11-01', '2026-11-30') as r")).r;
   test('hors période : rien', r.ok === true && r.lignes.length === 0 && r.ca_produit_ttc === 0, r);
   r = (await un('admin', "select public.liv_sav_ajustement('xx', '2026-11-30') as r")).r;
@@ -166,6 +166,16 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   const ap = (await un('admin', "select (public.liv_sav_ajustement('2026-12-01', '2026-12-20')::jsonb ->> 'cout_repris_recupere_ht')::numeric as c")).c;
   test('coût récupéré STABLE après changement du prix de revient (figé au retour)', Number(av) === Number(ap) && Number(av) >= 80, { av, ap });
   await q(P, "update public.produits_revient set prix_revient_ht = 80 where produit_id = 'pm90'");
+  // avis chatgpt-review sur 426f65a : coût compté à la date du RETOUR (deux périodes) et journal des modifications
+  const auj = (await un(P, "select (now() at time zone 'Europe/Paris')::date::text as d")).d;
+  const avant = (await un('admin', "select (public.liv_sav_ajustement('2026-01-01', '2026-01-31')::jsonb ->> 'cout_repris_recupere_ht')::numeric as c")).c;
+  const pendant = (await un('admin', "select (public.liv_sav_ajustement('" + auj + "', '" + auj + "')::jsonb ->> 'cout_repris_recupere_ht')::numeric as c")).c;
+  test('coût du repris compté à la date du RETOUR : 0 avant, ≥ 80 le jour du retour (jamais rattaché à la livraison du SAV)', Number(avant) === 0 && Number(pendant) >= 80, { avant, pendant });
+  const jr = (await un(P, "select count(*)::int n from public.sav_echanges_journal where cmd_sav = '#SAV1234567'")).n;
+  test('journal : les ré-enregistrements AVANT remise en stock sont conservés (ancien contenu + auteur)', jr >= 1, jr);
+  r = await enr('admin', '#SAV5555555', '#2264', 'pc1', 'Matelas', 1, 110, 'pe140', 150, 10, 'a_remettre');
+  const jr2 = await un(P, "select count(*)::int n, bool_or((avant ->> 'credit_ttc')::numeric = 100 and (apres ->> 'credit_ttc')::numeric = 110 and par is not null) as ok from public.sav_echanges_journal where cmd_sav = '#SAV5555555'");
+  test('journal : le changement de crédit 100 → 110 est tracé avec son auteur', r.ok === true && jr2.n === 1 && jr2.ok === true, { r, jr2 });
   console.log('\n6. RETOUR ARRIÈRE puis nouvelle application');
   const sql = lireMigration('052_sav_echange.sql');
   const debut = sql.indexOf('--   begin;'), fin = sql.indexOf('--   commit;', debut);

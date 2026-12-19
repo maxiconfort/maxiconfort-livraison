@@ -28,9 +28,15 @@ test('file d\'attente : réseau coupé, 5xx, commande pas encore arrivée, migra
 test('file d\'attente : enregistré = ok ; refus définitif (montant incohérent…) = refus', verdict({ httpOk: true, corps: { ok: true } }) === 'ok' && verdict({ httpOk: true, corps: { ok: false, erreur: 'montant_incoherent' } }) === 'refus');
 test('un échange sans crédit ni frais est aussi enregistré (structuré pour tout échange)', /var _echStruct = \(type === 'echange'\);/.test(html));
 test('le détail est gardé sur l\'appareil avant l\'envoi et rejoué (réseau, minuterie)', /savEchFileAjouter\(_echParams\)/.test(html) && /addEventListener\('online'/.test(html) && /setInterval\(function\(\)\{ if \(savEchFileLire\(\)\.length\)/.test(html));
-test('file : ajout relit la file courante, stockage refusé détecté (alerte avec les chiffres à noter)', /function savEchFileAjouter\(params\) \{ var l = savEchFileLire\(\)/.test(html) && /return true; \} catch \(e\) \{ return false; \}/.test(html) && /À NOTER ET À RESAISIR/.test(html));
+test('file : ajout relit la file courante, stockage refusé détecté (alerte avec les chiffres à noter)', /function savEchFileAjouter\(params\) \{ var l = savEchFileLire\(\)/.test(html) && /return true; \} catch \(e\) \{ return false; \}/.test(html) && /NOTER ET À RESAISIR/.test(html));
 test('file : retrait CIBLÉ (jamais d\'écrasement par un ancien instantané), boucle jusqu\'à épuisement', /function savEchFileRetirer\(cmd\)/.test(html) && /for \(var tour = 0; tour < 50; tour\+\+\)/.test(html) && !/savEchFileEcrire\(reste\)/.test(html));
 test('file : refus définitif GARDÉ et marqué, avec « Réessayer » / « Abandonner » dans les finances', /savEchFileMarquerRefus\(cible\.p_cmd_sav, m\)/.test(html) && /savEchFileReprendre\(/.test(html) && /savEchFileAbandonner\(/.test(html));
 test('calcul d\'échange limité au type échange (livraison oubliée : frais saisis intacts)', /_savTypeSelected !== 'echange'\) return;/.test(html));
 test('état du retour réinitialisé à l\'ouverture de la fenêtre', /_sr\.value = 'a_remettre'/.test(html));
+test('détail mis en attente AVANT tout appel réseau (avant sbSaveCommande)', html.indexOf('savEchFileAjouter(_echParams)') > 0 && html.indexOf('savEchFileAjouter(_echParams)') < html.indexOf('var _rSav = await sbSaveCommande(newCmd);'));
+test('détail refusé : « Corriger » (crédit, frais, état) + réessai + abandon', /function savEchFileCorriger\(cmd\)/.test(html) && /onclick="savEchFileCorriger/.test(html));
+test('lecture de l\'ajustement en échec : avertissement visible, jamais un encart vide', /Ajustement SAV d\\'échange ILLISIBLE/.test(html));
+test('rejeu suspendu pour un rôle non autorisé ; « droits insuffisants » = temporaire', /role !== 'admin' && role !== 'collab'\)\) return;/.test(html) && /e === 'droits_insuffisants'\) return 'attente'/.test(html));
+test('plafond du crédit (prix de la commande d\'origine) vérifié AVANT de créer la commande', /_echCredit > \(Number\(cmdOrigine\.prix\) \|\| 0\) \+ 0\.005/.test(html));
+test('seuls les paramètres de la base partent (jamais le marquage local)', /function savEchParams\(x\)/.test(html) && /savEchParams\(cible\)/.test(html));
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);

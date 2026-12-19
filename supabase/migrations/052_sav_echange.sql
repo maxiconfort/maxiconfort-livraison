@@ -26,6 +26,7 @@
 --   drop function if exists public.liv_sav_retour_etat(text, text);
 --   drop function if exists public.liv_sav_retour_stock(text);
 --   drop function if exists public.liv_sav_echange_enregistrer(text, text, text, text, integer, numeric, text, numeric, numeric, text);
+--   drop table if exists public.sav_echanges_journal;
 --   drop table if exists public.sav_echanges;
 --   commit;
 --   -- (un retour déjà remis en stock reste dans le stock et dans stock_operations : on le corrige par un mouvement manuel.)
@@ -51,6 +52,18 @@ create table if not exists public.sav_echanges (
 );
 alter table public.sav_echanges enable row level security;
 revoke all on public.sav_echanges from public, anon, authenticated;
+
+-- Journal des modifications d'un échange avant sa remise en stock (ancien contenu + auteur) : rien ne change en silence
+create table if not exists public.sav_echanges_journal (
+  id bigserial primary key,
+  cmd_sav text not null,
+  at timestamptz not null default now(),
+  par text,
+  avant jsonb not null,
+  apres jsonb not null
+);
+alter table public.sav_echanges_journal enable row level security;
+revoke all on public.sav_echanges_journal from public, anon, authenticated;
 
 create or replace function public.liv_sav_echange_enregistrer(p_cmd_sav text, p_cmd_origine text, p_repris_produit text, p_repris_libelle text,
   p_qte integer, p_credit numeric, p_livre_produit text, p_prix_livre numeric, p_frais numeric, p_retour text default 'a_remettre') returns json
@@ -87,6 +100,11 @@ begin
     return json_build_object('ok', false, 'erreur', 'produit_repris_introuvable'); end if;
   select * into e from public.sav_echanges where cmd_sav = p_cmd_sav for update;
   if found and e.retour_stock = 'remis' then return json_build_object('ok', false, 'erreur', 'retour_deja_remis'); end if;
+  if found then
+    insert into public.sav_echanges_journal (cmd_sav, par, avant, apres) values (p_cmd_sav, v_role, to_jsonb(e),
+      jsonb_build_object('cmd_origine', p_cmd_origine, 'produit_repris_id', nullif(p_repris_produit, ''), 'libelle_repris', btrim(p_repris_libelle), 'qte_repris', coalesce(p_qte, 1),
+        'credit_ttc', round(p_credit, 2), 'produit_livre_id', nullif(p_livre_produit, ''), 'prix_livre_ttc', round(p_prix_livre, 2), 'frais_ttc', round(coalesce(p_frais, 0), 2), 'retour_stock', v_retour));
+  end if;
   insert into public.sav_echanges (cmd_sav, cmd_origine, produit_repris_id, libelle_repris, qte_repris, credit_ttc, produit_livre_id, prix_livre_ttc, frais_ttc, retour_stock, cree_par)
   values (p_cmd_sav, p_cmd_origine, nullif(p_repris_produit, ''), btrim(p_repris_libelle), coalesce(p_qte, 1), round(p_credit, 2), nullif(p_livre_produit, ''),
           round(p_prix_livre, 2), round(coalesce(p_frais, 0), 2), v_retour, v_role)
@@ -174,15 +192,15 @@ begin
   for r in select e.*, c.date_livraison from public.sav_echanges e join public.commandes c on c.id = e.cmd_sav
             where coalesce(c.statut, '') in ('livré', 'livre') and c.date_livraison between p_du and p_au order by c.date_livraison, e.cmd_sav loop
     v_rev := null;
-    if r.retour_stock = 'remis' then
-      v_rev := r.cout_repris_ht;   -- coût figé au retour : stable dans le temps
-      if v_rev is null then v_inconnu := v_inconnu + 1; else v_comp := v_comp + v_rev; end if;
-    end if;
     v_ca_ttc := v_ca_ttc + (r.prix_livre_ttc - r.credit_ttc); v_frais_ttc := v_frais_ttc + r.frais_ttc;
     v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_sav', r.cmd_sav, 'cmd_origine', r.cmd_origine, 'date_livraison', r.date_livraison,
       'ca_produit_ttc', round(r.prix_livre_ttc - r.credit_ttc, 2), 'frais_ttc', r.frais_ttc, 'retour_stock', r.retour_stock,
-      'cout_repris_recupere_ht', v_rev,
-      'cout_repris_inconnu', r.retour_stock = 'remis' and v_rev is null));
+      'retour_at', r.retour_at));
+  end loop;
+  -- Coût du repris : compté à la date du RETOUR EN STOCK (jamais rattaché rétroactivement à la période de livraison du SAV) ; coût figé au retour
+  for r in select e.cout_repris_ht from public.sav_echanges e
+            where e.retour_stock = 'remis' and (e.retour_at at time zone 'Europe/Paris')::date between p_du::date and p_au::date loop
+    if r.cout_repris_ht is null then v_inconnu := v_inconnu + 1; else v_comp := v_comp + r.cout_repris_ht; end if;
   end loop;
   return json_build_object('ok', true, 'du', p_du, 'au', p_au, 'ca_produit_ttc', round(v_ca_ttc, 2), 'ca_produit_ht', round(interne.l041_ht(v_ca_ttc, v_tva), 2),
     'frais_ttc', round(v_frais_ttc, 2), 'cout_repris_recupere_ht', round(v_comp, 2), 'cout_repris_inconnu', v_inconnu, 'lignes', v_lignes);
