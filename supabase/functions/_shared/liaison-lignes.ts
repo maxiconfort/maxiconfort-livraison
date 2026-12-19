@@ -74,3 +74,54 @@ export function variantesNonReliees(lineItems: any[], corr: Correspondance, nume
   }
   return sortie;
 }
+
+/** Deux lignes Shopify de même libellé mais de variantes différentes : l'alignement par position est ambigu. */
+export function alignementAmbigu(lineItems: any[]): boolean {
+  const vu = new Map<string, string>();
+  for (const li of Array.isArray(lineItems) ? lineItems : []) {
+    const n = nomShopify(li), v = String(li?.variant_id ?? '');
+    if (vu.has(n) && vu.get(n) !== v) return true;
+    vu.set(n, v);
+  }
+  return false;
+}
+
+export type EtatReliaison = { etat: 'rien' | 'fait' | 'perdu' | 'erreur'; reliees: string[]; message?: string };
+
+/**
+ * Écrit la re-liaison d'une commande existante (client base passé en paramètre : testable avec une base simulée).
+ * Une modification de l'appli entre lecture et écriture fait perdre la course : relecture + 3 essais, puis « perdu »
+ * (l'appelant ne fait PAS avancer le curseur). Erreur de base : « erreur » (même consigne).
+ */
+export async function appliquerReliaison(sb: any, enBase: any, lineItems: any[], corr: Correspondance, relire: () => Promise<any | null>, dryRun = false): Promise<EtatReliaison> {
+  let cible = enBase;
+  let rl = relierLignesExistantes(cible, lineItems, corr);
+  if (!rl.modifie) return { etat: 'rien', reliees: [] };
+  if (alignementAmbigu(lineItems)) return { etat: 'rien', reliees: [], message: 'alignement ambigu (libellés identiques, variantes différentes) : non relié' };
+  if (dryRun) return { etat: 'fait', reliees: rl.reliees };
+  for (let essai = 0; essai < 3; essai++) {
+    const { data, error } = await sb.from('commandes').update({ lignes: rl.lignes, updated_at: new Date().toISOString() })
+      .eq('id', cible.id).eq('updated_at', cible.updated_at).or('stock_deduit.is.null,stock_deduit.eq.false')
+      .not('statut', 'in', '("livré","annulé")').select('id');
+    if (error) return { etat: 'erreur', reliees: [], message: String(error.message || error) };
+    if (data && data.length) return { etat: 'fait', reliees: rl.reliees };
+    let relu: any = null;
+    try { relu = await relire(); } catch (e: any) { return { etat: 'erreur', reliees: [], message: String(e?.message || e) }; }
+    if (!relu) return { etat: 'perdu', reliees: [] };
+    cible = relu;
+    rl = relierLignesExistantes(cible, lineItems, corr);
+    if (!rl.modifie) return { etat: 'rien', reliees: [] };
+  }
+  return { etat: 'perdu', reliees: [] };
+}
+
+/** Alerte « À régulariser » : même clé et même message = rien ; message nouveau = alerte (ré)ouverte. true si écrite ou déjà à jour. */
+export async function ecrireAlerte(sb: any, cle: string, message: string, cmdId: string | null): Promise<boolean> {
+  try {
+    const { data: ex, error: e1 } = await sb.from('drop_alertes').select('message').eq('type', 'a_regulariser').eq('cle', cle).limit(1);
+    if (e1) return false;
+    if (ex && ex.length && ex[0].message === message) return true;
+    const { error } = await sb.from('drop_alertes').upsert({ type: 'a_regulariser', cle, cmd_id: cmdId, message, cree_at: new Date().toISOString(), vue_par: null, vue_at: null }, { onConflict: 'type,cle' });
+    return !error;
+  } catch (_e) { return false; }
+}

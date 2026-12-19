@@ -50,7 +50,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appelInterne, refus } from '../_shared/controle-appelant.ts';
 import { mapLignes, decisionAnnulation, correspondanceCertaine, type Correspondance } from '../_shared/stock-logique.ts';
-import { relierLignesExistantes, variantesNonReliees } from '../_shared/liaison-lignes.ts';
+import { appliquerReliaison, ecrireAlerte, variantesNonReliees } from '../_shared/liaison-lignes.ts';
 
 const SHOPIFY_DOMAIN  = Deno.env.get('SHOPIFY_STORE_DOMAIN') || '';
 const SHOPIFY_TOKEN   = Deno.env.get('SHOPIFY_ACCESS_TOKEN') || '';
@@ -206,16 +206,9 @@ function mapShopifyToCmd(o: any, appId: string, corr: Correspondance) {
 
 // v7.1 : alerte « À régulariser » (table drop_alertes, une par clé : mise à jour du message, jamais de doublon). Meilleur effort :
 // une alerte qui échoue ne bloque jamais l'import. dryRun : rien n'est écrit.
-async function alerter(cle: string, message: string, cmdId: string | null, dryRun: boolean): Promise<void> {
-  if (dryRun) return;
-  try {
-    // Même clé ET même message : rien à faire (une alerte déjà vue le reste). Message nouveau (autre commande, autre jour) :
-    // l'alerte est mise à jour et ROUVERTE (vue_at remis à vide) pour qu'une récidive ne passe jamais inaperçue.
-    const { data: ex } = await sb.from('drop_alertes').select('message').eq('type', 'a_regulariser').eq('cle', cle).limit(1);
-    if (ex && ex.length && ex[0].message === message) return;
-    const { error } = await sb.from('drop_alertes').upsert({ type: 'a_regulariser', cle, cmd_id: cmdId, message, cree_at: new Date().toISOString(), vue_par: null, vue_at: null }, { onConflict: 'type,cle' });
-    if (error) console.error('alerte non écrite', cle, error.message);
-  } catch (e: any) { console.error('alerte non écrite', cle, e?.message || e); }
+async function alerter(cle: string, message: string, cmdId: string | null, dryRun: boolean): Promise<boolean> {
+  if (dryRun) return true;
+  return await ecrireAlerte(sb, cle, message, cmdId);
 }
 
 // v7 : renvoie la commande de l'app (ou null) — sert au dédoublonnage ET aux annulations
@@ -412,39 +405,20 @@ Deno.serve(async (req: Request) => {
         if (enBase) {
           result.skipped++;
           // v7.1 : re-liaison des lignes non reliées d'une commande existante (par variante certaine seulement)
-          const rl = relierLignesExistantes(enBase, o.line_items || [], corr);
-          if (rl.modifie) {
-            if (!dryRun) {
-              // Une modification de l'appli entre la lecture et l'écriture fait perdre la course : on relit et on réessaie (3 fois) ;
-              // si elle reste perdue, le curseur n'avance PAS (la commande sera revue au passage suivant : Shopify ne la rappellerait pas).
-              let cible = enBase, rlc = rl, fait = false, err: any = null;
-              for (let essai = 0; essai < 3 && !fait && !err; essai++) {
-                const { data: maj, error } = await sb.from('commandes').update({ lignes: rlc.lignes, updated_at: new Date().toISOString() })
-                  .eq('id', cible.id).eq('updated_at', cible.updated_at).or('stock_deduit.is.null,stock_deduit.eq.false')
-                  .not('statut', 'in', '("livré","annulé")').select('id');
-                if (error) { err = error; break; }
-                if (maj && maj.length) { fait = true; break; }
-                const relu = await commandeImportee(shopifyId);
-                if (!relu) break;
-                cible = relu; rlc = relierLignesExistantes(relu, o.line_items || [], corr);
-                if (!rlc.modifie) { fait = true; break; } // devenue non éligible ou déjà reliée : rien à faire
-              }
-              if (err) { result.errors++; result.errorDetails.push(`${o.name}: re-liaison : ${err.message}`); }
-              else if (fait) { if (rlc.modifie) result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rlc.reliees.join(' ; ')); }
-              else { aReessayer = true; result.nonEligibles.push(`${enBase.id} (site ${o.name}) : modifiée entre-temps, re-liaison reportée au prochain passage`); }
-            } else {
-              result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rl.reliees.join(' ; '));
+          const rl = await appliquerReliaison(dryRun ? null : sb, enBase, o.line_items || [], corr, () => commandeImportee(shopifyId), dryRun);
+          if (rl.etat === 'fait') result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rl.reliees.join(' ; '));
+          else if (rl.etat === 'erreur') { result.errors++; aReessayer = true; result.errorDetails.push(`${o.name}: re-liaison : ${rl.message}`); }
+          else if (rl.etat === 'perdu') { aReessayer = true; result.nonEligibles.push(`${enBase.id} (site ${o.name}) : modifiée entre-temps, re-liaison reportée au prochain passage`); }
+          else if (rl.message) result.nonEligibles.push(`${enBase.id} (site ${o.name}) : ${rl.message}`);
+          {
+            const lignesBase = Array.isArray(enBase.lignes) ? enBase.lignes : [];
+            if (lignesBase.some((l: any) => !l || !l.produitId || String(l.produitId).startsWith('_custom_'))) {
+              for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) { if (!(await alerter(v.cle, v.message, enBase.id, dryRun))) aReessayer = true; }
             }
-          } else if (rl.restantes.length) {
-            result.nonEligibles.push(`${enBase.id} (site ${o.name}) : ` + (rl.raison || 'variante sans correspondance certaine') + ' — ' + rl.restantes.map((x) => x.produit).join(' ; '));
-          }
-          for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) {
-            if (rl.restantes.length) { await alerter(v.cle, v.message, enBase.id, dryRun); }
           }
           continue;
         }
         const cmd = mapShopifyToCmd(o, '#' + (prochainNum++), corr);
-        for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) await alerter(v.cle, v.message, cmd.id, dryRun);
         for (const l of cmd.lignes) {
           result.lignesImportees++;
           if (l.produitId) result.lignesAvecProduitId++;
@@ -466,6 +440,8 @@ Deno.serve(async (req: Request) => {
           result.errorDetails.push(`${o.name}: ${error.message}`);
         } else {
           result.imported++;
+          // v7.1 : alertes APRÈS l'insertion ; un échec d'alerte empêche d'avancer le curseur (la commande, alors en base, repassera par le chemin « existante » qui réémet l'alerte)
+          for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) { if (!(await alerter(v.cle, v.message, cmd.id, dryRun))) aReessayer = true; }
         }
       } catch (e: any) {
         result.errors++;
