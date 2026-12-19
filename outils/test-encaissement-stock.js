@@ -48,4 +48,8 @@ test('nom sans dimension : désignation seule (≤ 28 car.)', F.lib('Lit sans ta
 test('nom vide / nul : aucune erreur', F.lib('').court === '' && F.lib(null).dim === '');
 const hl = F.html([{ id: 'z', nom: 'Matelas 140x190 Mémoire de Forme 20cm — Soutien Ferme', cat: 'Matelas', stock: 3, seuil: 1 }], '');
 test('le HTML contient la dimension en gras sur sa propre ligne', />140x190<\/span>/.test(hl) && /font-weight:800;color:var\(--text\)">140x190/.test(hl));
+const hz = F.html([{ id: 'z', nom: 'Lit 200x200 Blanc', cat: 'Lit', stock: 1, seuil: 1 }], '');
+const lab = (hz.match(/writing-mode:vertical-rl[^"]*"/) || [''])[0];
+test('libellé : aucune coupure (pas de overflow:hidden), hauteur minimale ≥ plus longue dimension', !/overflow:hidden/.test(lab) && /overflow:visible/.test(lab) && /min-height:118px/.test(lab), lab);
+test('plus longue dimension possible (200x200 = 7 car. × 12 px = 84 px) tient dans 118 px', F.lib('Lit 999x999').dim.length * 12 <= 118);
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
