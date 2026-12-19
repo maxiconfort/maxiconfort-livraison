@@ -31,7 +31,9 @@ test('compteurs du filtre calculés sur la SÉLECTION (Sommier : 1 produit, 1 ru
 const hm = F.html(L, 'Matelas');
 test('Matelas : 2 produits, 0 rupture, 1 sous le seuil', /2 produits \(Matelas\)/.test(hm) && />0 en rupture</.test(hm) && />1 sous le seuil</.test(hm));
 test('sans filtre : 5 produits, 1 rupture, 1 sous le seuil', /5 produits/.test(h) && />1 en rupture</.test(h) && />1 sous le seuil</.test(h));
-test('liste vide : message, pas d\'erreur', /Aucun produit à afficher/.test(F.html([], '')));
+test('liste vide : message ET lien vers l\'inventaire', /Aucun produit à afficher/.test(F.html([], '')) && /Ouvrir l'inventaire/.test(F.html([], '')));
+test('catégorie sans produit : message ET lien vers l\'inventaire', /Aucun produit à afficher/.test(F.html(L, 'Canapé')) && /Ouvrir l'inventaire/.test(F.html(L, 'Canapé')));
+test('lien présent aussi avec des barres', /Ouvrir l'inventaire/.test(h));
 test('lecture seule : aucune écriture (pas de fetch, sbSave, stkAjuster, localStorage dans le bloc)', !/fetch\(|sbSave|stkAjust|localStorage|ouvrirAjustement|\.stock\s*=[^=]/.test(src));
 test('la liste d\'entrée n\'est pas modifiée', JSON.stringify(L) === JSON.stringify(JSON.parse(JSON.stringify(L))) && L[0].stock === 5 && L.length === 8);
 test('branché sur la page Encaissements (administrateur) sous les blocs', /encSimpleHtmlDe\(dropBenef\.corps, blocs, jour, archive\) \+ \(function\(\) \{ try \{ return encStockBarresHtml/.test(html));
