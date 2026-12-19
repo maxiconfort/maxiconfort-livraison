@@ -67,4 +67,6 @@ const hm2 = F.html([{ id: 'i', nom: 'Lit 140x190 Blanc', cat: 'Lit', stock: null
 test('un produit ok + un inconnu : pas de « tout est en stock »', !/tout est en stock/.test(hm2) && /1 à compter/.test(hm2));
 const hok = F.html([{ id: 'o', nom: 'Lit 90x190 Blanc', cat: 'Lit', stock: 5, seuil: 1 }], '');
 test('tous ok : « tout est en stock » affiché, pas de « à compter »', /tout est en stock/.test(hok) && !/à compter/.test(hok));
+// avis chatgpt-review (23:26) : les signes + - – — du nom du produit sont conservés, même en début ou en fin
+[['Pack + 140x190', 'Pack +'], ['140x190 - Pack', '- Pack'], ['Matelas 140x190 –', 'Matelas –'], ['— Edition 140x190 —', '— Edition —'], ['+ Lit 140x190', '+ Lit'], ['Lit 140x190 +', 'Lit +']].forEach(([n, att]) => { const r = F.lib(n); test('signes conservés : « ' + n + ' » → « ' + r.nom + ' »', r.nom === att, r.nom); });
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
