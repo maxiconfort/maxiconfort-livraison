@@ -24620,8 +24620,8 @@ function dossierPreuveHtml(c, extra) {
           ligne('Détail GLS', gls ? gls.gls_livraison_detail || '' : '') +
           ligne('Dernier contrôle du suivi', gls && gls.gls_livraison_verif_at ? new Date(gls.gls_livraison_verif_at).toLocaleString('fr-FR') : '')) : '') + '</table>' +
     '<h2>Livraison</h2><table>' + ligne('Date de livraison prévue', c.date || '') +
-      (extra.arretVerif === 'impossible' || extra.arretVerif === 'absent'
-        ? ligne('Heure et signataire', extra.arretVerif === 'impossible' ? 'VÉRIFICATION IMPOSSIBLE : les tournées ne sont pas chargées dans l\'appli, ce n\'est PAS une absence de signature. Recharger l\'appli puis rouvrir le dossier.' : 'NON VÉRIFIÉ : cette commande ne figure dans aucune tournée chargée (arrêt non trouvé), ce n\'est pas la preuve d\'une absence de signature.')
+      (extra.arretVerif === 'impossible' || extra.arretVerif === 'absent' || extra.arretVerif === 'incomplet'
+        ? ligne('Heure et signataire', extra.arretVerif === 'incomplet' ? 'VÉRIFICATION INCOMPLÈTE : un arrêt existe mais n\'est pas marqué livré dans les tournées chargées ; d\'autres tournées peuvent ne pas être chargées. Ce n\'est pas la preuve d\'une absence de signature : recharger l\'appli puis rouvrir le dossier.' : extra.arretVerif === 'impossible' ? 'VÉRIFICATION IMPOSSIBLE : les tournées ne sont pas chargées dans l\'appli, ce n\'est PAS une absence de signature. Recharger l\'appli puis rouvrir le dossier.' : 'NON VÉRIFIÉ : cette commande ne figure dans aucune tournée chargée (arrêt non trouvé), ce n\'est pas la preuve d\'une absence de signature.')
         : ligne('Heure de livraison (saisie à la signature)', arret && arret.heure ? arret.heure : '') +
           ligne('Nom du signataire', arret && arret.signataire ? arret.signataire : '')) +
       ligne('Image de la signature', '') + ligne('Photo de livraison', '') + ligne('Position GPS à la livraison', '') + '</table>' +
@@ -24647,7 +24647,7 @@ async function dossierPreuveOuvrir(cmdId) {
     if (typeof tournees === 'undefined' || !Array.isArray(tournees) || !tournees.length) arretVerif = 'impossible';
     else {
       tournees.forEach(function(t) { (t.stops || []).forEach(function(s) { if (s && s.cmdId === cmdId) { arretVu = true; if (s.statut === 'livré') arret = s; } }); });
-      if (!arretVu) arretVerif = 'absent';
+      if (!arretVu) arretVerif = 'absent'; else if (!arret) arretVerif = 'incomplet';
     }
   } catch (er) { arretVerif = 'impossible'; }
   try {

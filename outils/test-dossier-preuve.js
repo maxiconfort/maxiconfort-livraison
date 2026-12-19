@@ -33,6 +33,7 @@ const hi = F(gls, { arretVerif: 'impossible' });
 test('tournées non chargées : « VÉRIFICATION IMPOSSIBLE », jamais « non enregistré » pour le signataire', /VÉRIFICATION IMPOSSIBLE/.test(hi) && /PAS une absence de signature/.test(hi) && !/Nom du signataire/.test(hi));
 const ha = F(gls, { arretVerif: 'absent' });
 test('commande absente des tournées chargées : « NON VÉRIFIÉ »', /NON VÉRIFIÉ/.test(ha) && !/Nom du signataire/.test(ha));
+test('arrêt trouvé mais aucun livré : « VÉRIFICATION INCOMPLÈTE »', /VÉRIFICATION INCOMPLÈTE/.test(F(gls, { arretVerif: 'incomplet' })) && !/Nom du signataire/.test(F(gls, { arretVerif: 'incomplet' })));
 test('liste SMS coupée : alerte « LISTE INCOMPLÈTE »', /LISTE INCOMPLÈTE/.test(F(gls, { smsCoupe: true, sms: [{ date_sms: '2026-12-01', heure: '10:00', type: 'x' }] })));
 test('liste SMS non coupée : pas d\'alerte', !/LISTE INCOMPLÈTE/.test(F(gls, { sms: [] })));
 // Logique d'ouverture, avec des réseaux simulés
@@ -51,6 +52,8 @@ async function ouvrir(tourn, smsN, r2ok) {
   test('tournées vides : vérification impossible', r.sortie.arretVerif === 'impossible');
   r = await ouvrir([{ stops: [{ cmdId: '#1', statut: 'livré' }] }], 3);
   test('commande absente des tournées : « absent »', r.sortie.arretVerif === 'absent');
+  r = await ouvrir([{ stops: [{ cmdId: '#9', statut: 'en-route' }] }], 3);
+  test('arrêt présent mais non livré : « incomplet »', r.sortie.arretVerif === 'incomplet');
   r = await ouvrir([{ stops: [{ cmdId: '#9', statut: 'livré', signataire: 'A' }] }], 3);
   test('arrêt livré trouvé : ok + signataire', r.sortie.arretVerif === 'ok' && r.sortie.arret.signataire === 'A' && r.sortie.smsCoupe === false);
   r = await ouvrir([{ stops: [{ cmdId: '#9', statut: 'livré' }] }], 51);

@@ -86,9 +86,10 @@ async function fulfillUne(cmd: any, avecEvenement: boolean): Promise<any> {
     });
     const fJson = await fResp.json().catch(() => ({}));
     if (!fResp.ok) return { id: cmd.id, shopId, error: `POST fulfillment HTTP ${fResp.status}`, detail: JSON.stringify(fJson).slice(0, 250) };
-    // seule l'expédition qu'on vient de créer est marquée (jamais les autres expéditions de la commande)
+    // la nouvelle expédition ET les expéditions déjà existantes qui correspondent STRICTEMENT à cette commande (mêmes colis ou même lien de suivi,
+    // cf. expeditionsDeLaCommande) sont marquées ; jamais une expédition qui ne correspond pas (livraison partielle comprise)
     const nouvelleId = fJson?.fulfillment?.id ? String(fJson.fulfillment.id) : null;
-    const livre = nouvelleId ? await marquerLivree(avecEvenement, base, headers, shopId, cmd, [nouvelleId]) : { error: 'expedition creee mais reponse Shopify sans identifiant : a verifier' };
+    const livre = nouvelleId ? await marquerLivree(avecEvenement, base, headers, shopId, cmd) : { error: 'expedition creee mais reponse Shopify sans identifiant : a verifier' };
     const g = resultatGlobal(true, livre);
     return { id: cmd.id, shopId, ok: g.ok, ...(g.avertissement ? { error: g.avertissement } : {}), transporteur: cmd.transporteur || 'RANOU', notify, fulfillment_id: nouvelleId, evenement_livre: livre };
   } catch (e: any) {
