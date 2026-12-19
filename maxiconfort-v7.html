@@ -6728,12 +6728,35 @@ function encStockBarresDe(liste) {
   return { barres: barres, ruptures: barres.filter(function(b) { return b.etat === 'rupture'; }).length, bas: barres.filter(function(b) { return b.etat === 'bas'; }).length,
            cats: barres.map(function(b) { return b.cat; }).filter(function(c, i, a) { return c && a.indexOf(c) === i; }) };
 }
+// v7.5.239 (retour de Borhen, 19/12 : « je ne vois pas les dimensions ») : le libellé sous la barre est coupé en DEUX lignes — la DIMENSION
+// (ex. 140x190) toujours entière, en gras, puis la désignation abrégée. Pure : { dim, court }.
+function encStockLibelle(nom) {
+  var n = String(nom == null ? '' : nom).replace(/\s+/g, ' ').trim();
+  // nombres délimités (1000x200 reste 1000x200), 1 à 4 chiffres par côté ; si plusieurs candidats (« 2 x 140x190 »), on garde le premier dont les deux côtés ont au moins 2 chiffres
+  var re = /(?<![\d.,])(\d{1,4})\s*[x×*]\s*(\d{1,4})(?![\d.,]\d|\d)(?:\s*cm)?/gi, m = null, premier = null, c;
+  for (var i = 0; i <= n.length; i++) {
+    re.lastIndex = i; c = re.exec(n);
+    if (!c) break;
+    if (c.index !== i) { i = c.index; }
+    if (!premier) premier = c;
+    if (c[1].length >= 2 && c[2].length >= 2) { m = c; break; }
+  }
+  m = m || premier;
+  var dim = m ? m[1] + 'x' + m[2] : '';   // 1 à 4 chiffres par côté : au plus 9 caractères (≈ 108 px en gras 12 px, sous les 118 px du libellé), jamais coupée (aucun overflow:hidden sur le libellé)
+  var reste = m ? (n.slice(0, m.index) + ' ' + n.slice(m.index + m[0].length)) : n;
+  reste = reste.split(/\s[—–-]\s|\s\+\s|,/)[0].replace(/\s+/g, ' ').trim();
+  if (m && !reste) reste = n.slice(0, m.index).trim();
+  var abr = [[/Mémoire de Forme/i, 'MF'], [/Matelas/i, 'Mat.'], [/Sommier/i, 'Somm.'], [/Tapissier/i, 'Tap.'], [/Superposés?/i, 'Sup.'], [/Convertible/i, 'Conv.'], [/Cuir PU/i, 'PU'], [/Couchage/i, '']];
+  abr.forEach(function(a) { reste = reste.replace(a[0], a[1]); });
+  reste = reste.replace(/\s+/g, ' ').trim();
+  var max = dim ? 18 : 28;
+  return { dim: dim, court: reste.length > max ? reste.slice(0, max - 1) + '…' : reste };
+}
 function encStockBarresHtml(liste, categorie) {
   var d = encStockBarresDe(liste), cat = categorie || '';
   var vis = d.barres.filter(function(b) { return !cat || b.cat === cat; });
   var max = vis.reduce(function(m, b) { return Math.max(m, b.stock || 0); }, 0) || 1;
   var coul = { rupture: 'var(--red)', bas: 'var(--orange)', ok: 'var(--green)', inconnu: 'var(--t3)' };
-  var court = function(n) { n = n.replace(/\s+/g, ' ').trim(); return n.length > 34 ? n.slice(0, 33) + '…' : n; };
   var h = '<div class="card enc-stock" style="padding:16px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
     '<div style="font-size:13px;font-weight:800;color:var(--t2);text-transform:uppercase">📦 Stock d\'un coup d\'œil</div>' +
     '<select aria-label="Catégorie" onchange="encStockCat=this.value;encSimpleRendre()" style="padding:6px;border-radius:8px;border:1px solid var(--brd);background:var(--card);color:var(--text);font-family:var(--font)"><option value="">Toutes les catégories</option>' +
@@ -6744,10 +6767,12 @@ function encStockBarresHtml(liste, categorie) {
   h += '<div style="display:flex;align-items:flex-end;gap:6px;overflow-x:auto;padding:4px 2px 8px;min-height:230px">';
   vis.forEach(function(b) {
     var hauteur = b.stock == null ? 4 : Math.max(b.stock > 0 ? 6 : 3, Math.round(120 * b.stock / max));
-    h += '<div title="' + dropEchap(b.nom + ' — ' + (b.stock == null ? 'stock inconnu' : b.stock + ' pièce' + (b.stock > 1 ? 's' : '') + ' (seuil ' + b.seuil + ')')) + '" style="flex:0 0 38px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end">' +
+    h += '<div title="' + dropEchap(b.nom + ' — ' + (b.stock == null ? 'stock inconnu' : b.stock + ' pièce' + (b.stock > 1 ? 's' : '') + ' (seuil ' + b.seuil + ')')) + '" style="flex:0 0 52px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end">' +
       '<div style="font-size:13px;font-weight:800;color:' + coul[b.etat] + '">' + (b.stock == null ? '?' : b.stock) + '</div>' +
       '<div style="width:26px;height:' + hauteur + 'px;background:' + coul[b.etat] + ';border-radius:6px 6px 0 0;margin-top:2px"></div>' +
-      '<div style="writing-mode:vertical-rl;transform:rotate(180deg);font-size:11px;color:var(--t2);height:110px;margin-top:4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + dropEchap(court(b.nom)) + '</div></div>';
+      (function() { var l = encStockLibelle(b.nom); return '<div style="writing-mode:vertical-rl;transform:rotate(180deg);min-height:118px;margin-top:4px;overflow:visible;white-space:nowrap;line-height:1.25;text-align:left">' +
+        (l.dim ? '<span style="display:block;font-size:12px;font-weight:800;color:var(--text)">' + dropEchap(l.dim) + '</span>' : '') +
+        '<span style="display:block;font-size:11px;color:var(--t2)">' + dropEchap(l.court) + '</span></div>'; })() + '</div>';
   });
   return h + '</div>' + pied;
 }
