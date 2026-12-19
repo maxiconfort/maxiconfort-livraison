@@ -16,7 +16,7 @@
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { appelInterne, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
-import { jourParis, minutesParis, resultatNominatimPrecis, resultatNominatimCommune, resultatBanPrecis, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
+import { jourParis, minutesParis, resultatNominatimPrecis, resultatNominatimCommune, resultatBanPrecis, adressePourBan, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
 import { traiterTournee } from '../_shared/ordre-tournee-service.mjs';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
@@ -46,11 +46,14 @@ async function nominatim(q: string, adresse: string, commune = false): Promise<{
 // Adresse précise seulement (1 requête/seconde exigée par Nominatim). Jamais de repli sur le centre de la commune.
 // Secours (20/12/2026) : Base Adresse Nationale, tolérante aux compléments (bâtiment, étage, digicode…) qui font échouer Nominatim.
 async function ban(adresse: string): Promise<{ lat: number; lng: number } | null> {
+  // Données clients : seule l'adresse postale (numéro, rue, code postal, ville) part à la BAN, jamais téléphone ni complément ; sans code postal : rien n'est envoyé.
+  const q = adressePourBan(adresse);
+  if (!q) return null;
   try {
-    const r = await fetch('https://api-adresse.data.gouv.fr/search/?limit=1&q=' + encodeURIComponent(adresse), { signal: AbortSignal.timeout(15000) });
+    const r = await fetch('https://api-adresse.data.gouv.fr/search/?limit=1&q=' + encodeURIComponent(q), { signal: AbortSignal.timeout(15000) });
     const d = await r.json();
     const f = d && Array.isArray(d.features) ? d.features[0] : null;
-    if (f && resultatBanPrecis(f, adresse)) return { lat: Number(f.geometry.coordinates[1]), lng: Number(f.geometry.coordinates[0]) };
+    if (f && resultatBanPrecis(f, q)) return { lat: Number(f.geometry.coordinates[1]), lng: Number(f.geometry.coordinates[0]) };
   } catch (_e) { /* null */ }
   return null;
 }
