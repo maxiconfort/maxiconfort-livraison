@@ -15033,6 +15033,11 @@ function savSelectType(type) {
   }
 }
 
+// v7.5.237 : le produit à REPRENDRE n'est lu que pour les types qui reprennent (échange, reprise, remboursement) : un champ masqué mais rempli
+// n'entre jamais dans les instructions d'une livraison de pièces ou d'un oubli (avis chatgpt-review sur 3442d25)
+function savReprisPourType(type, saisie) {
+  return (type === 'echange' || type === 'reprise' || type === 'remboursement') ? String(saisie || '').trim() : '';
+}
 async function savCreer() {
   if (!_savOrigineCmdId) { toast('Aucune commande d\'origine', 'err'); return; }
   if (!_savTypeSelected) { toast('Choisis un type d\'intervention', 'err'); return; }
@@ -15040,7 +15045,7 @@ async function savCreer() {
   if (!cmdOrigine) { toast('Commande origine introuvable', 'err'); return; }
 
   var type = _savTypeSelected;
-  var produitReprisInput = document.getElementById('sav-produit-repris').value.trim();
+  var produitReprisInput = savReprisPourType(_savTypeSelected, document.getElementById('sav-produit-repris').value);
   var motif = document.getElementById('sav-motif').value.trim();
   var _savDateSaisie = !!document.getElementById('sav-date').value; // avis chatgpt-review PR 50 sur d095ac7 (point 2) : « date saisie ou non » est décidé ICI, avant toute attente (le champ peut changer ensuite)
   var dateSav = document.getElementById('sav-date').value || new Date().toISOString().split('T')[0];
