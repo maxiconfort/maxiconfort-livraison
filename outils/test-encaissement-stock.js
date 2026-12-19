@@ -6,7 +6,7 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
 function bloc(debut, fin) { const a = html.indexOf(debut), b = html.indexOf(fin, a); if (a < 0 || b < 0) throw new Error('bloc ' + debut); return html.slice(a, b); }
 const src = bloc('var encStockCat = \'\';', 'function encSimpleRendre() {');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const F = new Function('dropEchap', src + '\nreturn { de: encStockBarresDe, html: encStockBarresHtml };')(esc);
+const F = new Function('dropEchap', src + '\nreturn { de: encStockBarresDe, html: encStockBarresHtml, lib: encStockLibelle };')(esc);
 const L = [
   { id: 'a', nom: 'Matelas fictif 140', cat: 'Matelas', stock: 5, seuil: 2 },
   { id: 'b', nom: 'Matelas fictif 90', cat: 'Matelas', stock: 2, seuil: 2 },     // au seuil : bas
@@ -25,7 +25,7 @@ test('tri : matelas, sommiers, lits', d.barres.map((b) => b.cat).join(',') === '
 const h = F.html(L, '');
 test('le nombre de pièces et la référence sont affichés ; « ? » pour un stock jamais compté', />5<\/div>/.test(h) && />0<\/div>/.test(h) && />\?<\/div>/.test(h) && /Matelas fictif 140/.test(h));
 test('nom malveillant échappé (aucune balise injectée)', !/<img src=x/.test(h) && /&lt;img/.test(h));
-test('filtre par catégorie : « Sommier » = 1 barre', (F.html(L, 'Sommier').match(/flex:0 0 38px/g) || []).length === 1);
+test('filtre par catégorie : « Sommier » = 1 barre', (F.html(L, 'Sommier').match(/flex:0 0 52px/g) || []).length === 1);
 const hs = F.html(L, 'Sommier');
 test('compteurs du filtre calculés sur la SÉLECTION (Sommier : 1 produit, 1 rupture, 0 sous le seuil)', /1 produit \(Sommier\)/.test(hs) && />1 en rupture</.test(hs) && />0 sous le seuil</.test(hs), hs.match(/\d+ produit[^<]*<span[^>]*>[^<]*/));
 const hm = F.html(L, 'Matelas');
@@ -40,4 +40,12 @@ F.de(L); F.html(L, ''); F.html(L, 'Matelas'); F.html([], '');
 test('la liste d\'entrée n\'est pas modifiée (copie prise AVANT les appels)', JSON.stringify(L) === avant && L.length === 8);
 test('erreur de construction : message « Stock indisponible » affiché et erreur journalisée (jamais une chaîne vide)', /catch \(e\) \{ console\.error\('Stock d\\'un coup d\\'œil : erreur', e\); return '<div class="card enc-stock"[^]*?Stock indisponible pour le moment/.test(html));
 test('branché sur la page Encaissements (administrateur) sous les blocs', /encSimpleHtmlDe\(dropBenef\.corps, blocs, jour, archive\) \+ \(function\(\) \{ try \{ return encStockBarresHtml/.test(html));
+// v7.5.239 : la dimension reste toujours visible
+const noms = ['Matelas 90x190 Mémoire de Forme 20cm — Soutien Ferme OEKO-TEX', 'Sommier Tapissier 160x200 Beige', 'Lit NICO 140x190 Blanc', 'Lit Coffre 140x190 Cuir PU Noir + Sommier à Lattes', "Canapé d'Angle Convertible 5 Places Gris - Couchage 140x200", 'Matelas 90 X 200 cm', 'Ensemble 160×200 Hybrid'];
+const dims = ['90x190', '160x200', '140x190', '140x190', '140x200', '90x200', '160x200'];
+noms.forEach((n, i) => { const l = F.lib(n); test('dimension gardée entière : ' + n.slice(0, 30) + ' → ' + l.dim + ' / ' + l.court, l.dim === dims[i] && l.court.length <= 18 && l.court.length > 0, l); });
+test('nom sans dimension : désignation seule (≤ 28 car.)', F.lib('Lit sans taille indiquée dans le nom du produit').dim === '' && F.lib('Lit sans taille indiquée dans le nom du produit').court.length <= 28);
+test('nom vide / nul : aucune erreur', F.lib('').court === '' && F.lib(null).dim === '');
+const hl = F.html([{ id: 'z', nom: 'Matelas 140x190 Mémoire de Forme 20cm — Soutien Ferme', cat: 'Matelas', stock: 3, seuil: 1 }], '');
+test('le HTML contient la dimension en gras sur sa propre ligne', />140x190<\/span>/.test(hl) && /font-weight:800;color:var\(--text\)">140x190/.test(hl));
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
