@@ -59,7 +59,7 @@ declare
   v_taux numeric := interne.l041_reglage('benefice_taux_charges_pct');
   c record; rp record; k record; m jsonb;
   v_pieces jsonb; v_cmds jsonb := '[]'::jsonb; v_sans jsonb := '[]'::jsonb;
-  v_ajout numeric; v_adj numeric; v_ann integer; v_res integer; v_rest integer; v_inc integer; v_st text; v_b numeric;
+  v_ajout numeric; v_adj numeric; v_ann integer; v_w integer; v_res integer; v_rest integer; v_inc integer; v_st text; v_b numeric;
   v_t_pieces integer := 0; v_t_rest integer := 0; v_t_cout numeric := 0; v_t_ecrites integer := 0; v_t_b numeric := 0; v_t_bn integer := 0;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
@@ -105,19 +105,22 @@ begin
         elsif k.source not in ('revient', 'revient_camion', 'achat', 'achat_camion') then v_st := 'a_verifier_' || coalesce(k.source, 'inconnu');
         else v_st := 'regularisable'; end if;
       end if;
-      if v_st = 'regularisable' then
-        v_res := v_res + 1; v_ajout := v_ajout + k.cout;
-        if p_appliquer then
-          perform set_config('l053.regul', '1', true);
-          update public.pieces_couts set cout_ht = k.cout, source = k.source, achat_id = coalesce(k.achat, achat_id)
-           where piece_id = rp.id and cycle = rp.cycle and cout_ht is null and source = 'inconnu';
-          perform set_config('l053.regul', '', true);
+      if v_st = 'regularisable' and p_appliquer then
+        perform set_config('l053.regul', '1', true);
+        update public.pieces_couts set cout_ht = k.cout, source = k.source, achat_id = coalesce(k.achat, achat_id)
+         where piece_id = rp.id and cycle = rp.cycle and cout_ht is null and source = 'inconnu';
+        get diagnostics v_w = row_count;
+        perform set_config('l053.regul', '', true);
+        if v_w = 1 then
           perform interne.l041_journal('regularisation_cout', c.id, rp.id, k.achat, k.cout,
             jsonb_build_object('depuis', p_depuis, 'cycle', rp.cycle, 'libelle', rp.libelle, 'produit_id', rp.produit_id,
               'avant', jsonb_build_object('cout_ht', null, 'source', 'inconnu'),
               'apres', jsonb_build_object('cout_ht', k.cout, 'source', k.source)));
           v_t_ecrites := v_t_ecrites + 1;
-        end if;
+        else v_st := 'deja_complete'; end if;   -- rempli entre-temps par une autre session : rien n'est compté ni journalisé
+      end if;
+      if v_st = 'regularisable' then
+        v_res := v_res + 1; v_ajout := v_ajout + k.cout;
       else v_rest := v_rest + 1; end if;
       v_pieces := v_pieces || jsonb_build_array(jsonb_build_object('piece_id', rp.id, 'libelle', rp.libelle, 'produit_id', rp.produit_id,
         'provenance', rp.provenance, 'avant', jsonb_build_object('cout_ht', null, 'source', 'inconnu'),
@@ -229,6 +232,13 @@ begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if p_piece is null or p_cout_ht is null or p_cout_ht < 0 or p_cout_ht > 100000 or length(btrim(coalesce(p_motif, ''))) < 5 then
     return json_build_object('ok', false, 'erreur', 'parametres_invalides', 'detail', 'pièce, coût HT (≥ 0) et motif (5 caractères au moins) obligatoires'); end if;
+  -- écriture : la pièce, son coût figé et le prix de revient de sa fiche sont VERROUILLÉS avant de relire la règle automatique : une liaison
+  -- ou un prix qui arriverait entre la vérification et l'écriture attend, puis la règle est revérifiée sur l'état à jour
+  if p_appliquer then
+    perform 1 from public.commande_pieces where id = p_piece for update;
+    perform 1 from public.pieces_couts where piece_id = p_piece for update;
+    perform 1 from public.produits_revient r where r.produit_id = (select produit_id from public.commande_pieces where id = p_piece) for share;
+  end if;
   select qq.id, qq.cmd_id, qq.libelle, qq.cycle, qq.livraison, c.statut, c.date_livraison, c.transporteur, pc.cout_ht, pc.source into q
     from public.commande_pieces qq join public.commandes c on c.id = qq.cmd_id
     left join public.pieces_couts pc on pc.piece_id = qq.id and pc.cycle = qq.cycle where qq.id = p_piece;
