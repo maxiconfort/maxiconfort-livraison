@@ -1,0 +1,24 @@
+// Dossier preuve de livraison (v7.5.235) : la fiche imprimable ne dit que ce qui est enregistré, n'invente rien, échappe le HTML.
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+let ok = 0, ko = 0;
+const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' ' + JSON.stringify(d) : '')); } };
+const deb = html.indexOf('function dossierPreuveHtml('), fin = html.indexOf('async function dossierPreuveOuvrir(');
+const src = html.slice(deb, fin);
+const ctx = { litigeEsc: (s) => (s == null ? '' : String(s)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'), result: null };
+vm.createContext(ctx); vm.runInContext(src + '\nresult = dossierPreuveHtml;', ctx);
+const F = ctx.result;
+const gls = { id: '#2001', client: 'Client <b>Test</b>', produit: 'Matelas 140x190', qte: 1, transporteur: 'GLS', tracking_transporteur: '6101234567,6107654321', adresse: '1 rue A, 75001 Paris', ref_marketplace: '1234567890' };
+const h1 = F(gls, { arret: { heure: '14:32', signataire: 'M. Dupont' }, gls: { gls_livraison_etat: 'livre', gls_livraison_detail: '2 colis livrés', gls_livraison_verif_at: '2026-12-18T15:00:00Z' }, sms: [{ date: '2026-12-17', heure: '19:00', type: 'veille', statut: 'envoyé' }] });
+test('adresse, suivi, état GLS confirmé, heure et signataire présents', /rue A/.test(h1) && /6101234567/.test(h1) && /livré \(confirmé par le suivi GLS\)/.test(h1) && /14:32/.test(h1) && /M\. Dupont/.test(h1));
+test('lien de suivi GLS construit sur le 1er colis', /suivi-colis\.html\?match=6101234567/.test(h1));
+test('photo, image de signature et position GPS : « non enregistré », jamais inventés', ['Image de la signature','Photo de livraison','Position GPS à la livraison'].every((k) => new RegExp(k + '</th><td><em[^>]*>non enregistré').test(h1)));
+test('HTML du client échappé (pas de balise injectée)', !/<b>Test<\/b>/.test(h1) && /&lt;b>Test/.test(h1));
+test('message envoyé listé avec sa date', /2026-12-17 19:00/.test(h1) && /veille/.test(h1));
+const idf = { id: '#2002', client: 'Client B', produit: 'Lit', transporteur: 'RANOU', tracking_token: 'abc123' };
+const h2 = F(idf, {});
+test('Île-de-France : lien de suivi de l\'appli, pas de ligne GLS', /track\.html\?t=abc123/.test(h2) && !/État du suivi GLS/.test(h2));
+test('sans livraison enregistrée : heure et signataire « non enregistré » (5 champs)', (h2.match(/non enregistré/g) || []).length >= 5);
+test('aucun message : phrase claire', /Aucun message trouvé/.test(h2));
+test('le dossier ne contient aucune écriture (pas de POST/PATCH/DELETE dans le code ajouté)', !/method: '(POST|PATCH|DELETE|PUT)'/.test(html.slice(deb, html.indexOf('// FACTURE CLIENT (BMS'))));
+console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);

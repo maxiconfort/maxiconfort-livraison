@@ -23,6 +23,7 @@
 
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { evenementLivreActif, expeditionsAMarquerLivrees } from '../_shared/shopify-livre.ts';
 import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
@@ -30,9 +31,30 @@ const SB_SR_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
 const SHOPIFY_DOMAIN  = Deno.env.get('SHOPIFY_STORE_DOMAIN') || '';
 const SHOPIFY_TOKEN   = Deno.env.get('SHOPIFY_ACCESS_TOKEN') || '';
 const SHOPIFY_VERSION = Deno.env.get('SHOPIFY_API_VERSION') || '2026-04';
+// Éteint par défaut : tant que SHOPIFY_EVENEMENT_LIVRE n'est pas « oui », aucun événement « livré » (donc aucun mail client) n'est posté.
+const EVENEMENT_LIVRE = evenementLivreActif(Deno.env.get('SHOPIFY_EVENEMENT_LIVRE'));
 const APP_BASE = 'https://livraison.maxiconfort.fr';
 
 const sb = createClient(SB_URL, SB_SR_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
+
+// Poste l'événement « delivered » sur les expéditions de la commande qui ne l'ont pas encore (commande livrée dans l'appli).
+async function marquerLivree(base: string, headers: any, shopId: string, cmd: any): Promise<any> {
+  if (cmd?.statut !== 'livré') return { id: cmd?.id, shopId, skip: 'deja traitee' };
+  // GLS : « livré » seulement si le suivi GLS l'a confirmé (pas pour un retour, un colis partiel ou une livraison non contrôlée)
+  if ((cmd.transporteur || 'RANOU') === 'GLS' && cmd.gls_livraison_etat !== 'livre') return { id: cmd.id, shopId, skip: 'gls non confirme livre' };
+  const r = await fetch(`${base}/orders/${shopId}/fulfillments.json`, { headers });
+  if (!r.ok) return { id: cmd.id, shopId, error: `GET fulfillments HTTP ${r.status}` };
+  const a = expeditionsAMarquerLivrees((await r.json().catch(() => ({}))).fulfillments);
+  if (!a.length) return { id: cmd.id, shopId, skip: 'deja traitee' };
+  if (!EVENEMENT_LIVRE) return { id: cmd.id, shopId, skip: 'evenement livre eteint', a_marquer: a.length };
+  const faits: string[] = [];
+  for (const fid of a) {
+    const e = await fetch(`${base}/orders/${shopId}/fulfillments/${fid}/events.json`, { method: 'POST', headers, body: JSON.stringify({ event: { status: 'delivered' } }) });
+    if (!e.ok) return { id: cmd.id, shopId, error: `POST event HTTP ${e.status}`, detail: (await e.text()).slice(0, 200), faits };
+    faits.push(fid);
+  }
+  return { id: cmd.id, shopId, ok: true, evenement_livre: faits };
+}
 
 async function fulfillUne(cmd: any): Promise<any> {
   const shopId = String(cmd?.ref_marketplace || '').trim();
@@ -46,7 +68,10 @@ async function fulfillUne(cmd: any): Promise<any> {
     const foData = await foResp.json();
     const fos = (foData.fulfillment_orders || []).filter((f: any) =>
       f.status === 'open' || f.status === 'in_progress' || f.status === 'scheduled');
-    if (!fos.length) return { id: cmd.id, shopId, skip: 'deja traitee' };
+    if (!fos.length) {
+      // Expédition déjà créée (GLS à l'étiquette, ou passage précédent) : la commande est LIVRÉE dans l'appli -> événement « livré » si autorisé.
+      return await marquerLivree(base, headers, shopId, cmd);
+    }
 
     const estGLS = (cmd.transporteur || 'RANOU') === 'GLS' && cmd.tracking_transporteur;
     let tracking_info: any;
@@ -74,7 +99,8 @@ async function fulfillUne(cmd: any): Promise<any> {
     });
     const fJson = await fResp.json().catch(() => ({}));
     if (!fResp.ok) return { id: cmd.id, shopId, error: `POST fulfillment HTTP ${fResp.status}`, detail: JSON.stringify(fJson).slice(0, 250) };
-    return { id: cmd.id, shopId, ok: true, transporteur: cmd.transporteur || 'RANOU', notify, fulfillment_id: fJson?.fulfillment?.id || null };
+    const livre = await marquerLivree(base, headers, shopId, cmd);
+    return { id: cmd.id, shopId, ok: true, transporteur: cmd.transporteur || 'RANOU', notify, fulfillment_id: fJson?.fulfillment?.id || null, evenement_livre: livre };
   } catch (e: any) {
     return { id: cmd.id, error: e?.message || String(e) };
   }
@@ -92,14 +118,14 @@ Deno.serve(async (req: Request) => {
   let cmds: any[] = [];
   if (cmdId) {
     const { data } = await sb.from('commandes')
-      .select('id, client, statut, transporteur, ref_marketplace, tracking_token, tracking_transporteur')
+      .select('id, client, statut, transporteur, ref_marketplace, tracking_token, tracking_transporteur, gls_livraison_etat')
       .eq('id', cmdId).maybeSingle();
     if (data) cmds = [data];
   } else {
     // Scan : commandes SITE livrées récemment (ref_marketplace numérique)
     const since = new Date(Date.now() - fenetreHeures * 3600 * 1000).toISOString();
     const { data } = await sb.from('commandes')
-      .select('id, client, statut, transporteur, ref_marketplace, tracking_token, tracking_transporteur, updated_at')
+      .select('id, client, statut, transporteur, ref_marketplace, tracking_token, tracking_transporteur, gls_livraison_etat, updated_at')
       .eq('statut', 'livré')
       .not('ref_marketplace', 'is', null)
       .gte('updated_at', since);

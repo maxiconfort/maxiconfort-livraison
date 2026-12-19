@@ -14427,6 +14427,7 @@ function ouvrirCmd(id) {
     '</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap;width:100%">' +
       '<button onclick="genererBonLivraison(\'' + c.id + '\')" class="btn" style="'+btnStyleSm+';background:var(--blue);color:var(--sur-bleu)">🖨️ Bon</button>' +
+      '<button onclick="dossierPreuveOuvrir(\'' + c.id + '\')" class="btn" style="'+btnStyleSm+'">📁 Preuve</button>' +
       '<button onclick="genererRecuPaiement(\'' + c.id + '\')" class="btn" style="'+btnStyleSm+'">🧾 Reçu</button>' +
       '<button onclick="ouvrirFacture(\'' + c.id + '\')" class="btn" style="'+btnStyleSm+';background:#185FA5;color:#fff;font-weight:800" title="Générer la facture (BMS, TVA 20%) — envoi SMS/WhatsApp + téléchargement">📄 Facture</button>' +
       (role === 'admin' ? '<button onclick="supprimerCommande(\'' + c.id + '\')" class="btn" style="'+btnStyleSm+';background:var(--red);color:var(--sur-rouge)" title="Supprimer la commande">🗑️ Supprimer</button>' : '') +
@@ -24583,6 +24584,69 @@ function genererRecuPaiement(cmdId) {
   win.document.write(html);
   win.document.close();
   win.onload = function() { win.focus(); win.print(); };
+}
+
+// ════════════════════════════════════════
+// DOSSIER PREUVE DE LIVRAISON (v7.5.235) — fiche imprimable par commande, pour répondre à un litige (PayPal, banque, Shopify, GLS).
+// LECTURE SEULE : aucune écriture, aucun envoi. Réunit ce que l'appli garde déjà (adresse, suivi, état GLS, heure de livraison, signataire,
+// SMS envoyés). Ce qui n'est PAS gardé (photo, image de signature, position GPS) est écrit « non enregistré » : jamais inventé.
+// ════════════════════════════════════════
+function dossierPreuveHtml(c, extra) {
+  extra = extra || {};
+  var e = litigeEsc;
+  var ligne = function(k, v) { return '<tr><th>' + e(k) + '</th><td>' + (v === '' || v == null ? '<em style="color:#888">non enregistré</em>' : e(v)) + '</td></tr>'; };
+  var tracks = String(c.trackingTransporteur || c.tracking_transporteur || '').split(',').map(function(t){ return t.trim(); }).filter(Boolean);
+  var transp = c.transporteur || 'RANOU';
+  var lienSuivi = tracks.length && transp === 'GLS' ? 'https://gls-group.eu/FR/fr/suivi-colis.html?match=' + tracks[0]
+    : (c.tracking_token ? 'https://livraison.maxiconfort.fr/track.html?t=' + c.tracking_token : '');
+  var arret = extra.arret || null;
+  var gls = extra.gls || null;
+  var sms = Array.isArray(extra.sms) ? extra.sms : [];
+  var adresse = [c.adresse, c.etage ? 'étage ' + c.etage : '', c.ascenseur ? 'ascenseur : ' + c.ascenseur : '', c.code ? 'code : ' + c.code : ''].filter(Boolean).join(' · ');
+  var etatGls = { livre: 'livré (confirmé par le suivi GLS)', partiel: 'livraison partielle', retour: 'retour', transit: 'en transit', non_pris_en_charge: 'non pris en charge', erreur: 'erreur de suivi' };
+  var h = '<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>Dossier preuve ' + e(c.id) + '</title>' +
+    '<style>body{font-family:Arial,sans-serif;margin:32px;color:#1a1a18;font-size:13px}h1{font-size:20px;margin:0 0 4px}h2{font-size:14px;margin:22px 0 6px;color:#185FA5;text-transform:uppercase}' +
+    'table{width:100%;border-collapse:collapse}th{width:34%;text-align:left;background:#f3f6fa;padding:7px 9px;border:1px solid #ddd;font-size:12px}td{padding:7px 9px;border:1px solid #ddd}' +
+    '.note{margin-top:22px;font-size:11px;color:#666;border-top:1px solid #ddd;padding-top:8px}</style></head><body>' +
+    '<h1>Dossier preuve de livraison — ' + e(c.id) + '</h1><div style="color:#666">BMS / Maxiconfort.fr · édité le ' + new Date().toLocaleString('fr-FR') + '</div>' +
+    '<h2>Commande</h2><table>' + ligne('Client', c.client) + ligne('Produit', c.produit) + ligne('Quantité', c.qte) + ligne('Référence boutique', c.ref_marketplace || '') +
+      ligne('Origine', c.origine || '') + ligne('Date de commande', c.dateCmd || '') + ligne('Statut dans l\'appli', c.statut) + '</table>' +
+    '<h2>Adresse de livraison</h2><table>' + ligne('Adresse', adresse) + ligne('Téléphone', c.tel || '') + '</table>' +
+    '<h2>Transport et suivi</h2><table>' + ligne('Transporteur', transp === 'GLS' ? 'GLS' : 'Livraison Maxiconfort (Ranou)') +
+      ligne('N° de suivi', tracks.join(', ')) + ligne('Lien de suivi', lienSuivi) +
+      (transp === 'GLS' ? ligne('État du suivi GLS', gls ? (etatGls[gls.gls_livraison_etat] || gls.gls_livraison_etat || '') : '') +
+        ligne('Détail GLS', gls ? gls.gls_livraison_detail || '' : '') +
+        ligne('Dernier contrôle du suivi', gls && gls.gls_livraison_verif_at ? new Date(gls.gls_livraison_verif_at).toLocaleString('fr-FR') : '') : '') + '</table>' +
+    '<h2>Livraison</h2><table>' + ligne('Date de livraison prévue', c.date || '') +
+      ligne('Heure de livraison (saisie à la signature)', arret && arret.heure ? arret.heure : '') +
+      ligne('Nom du signataire', arret && arret.signataire ? arret.signataire : '') +
+      ligne('Image de la signature', '') + ligne('Photo de livraison', '') + ligne('Position GPS à la livraison', '') + '</table>' +
+    '<h2>Messages envoyés au client</h2>' +
+    (sms.length ? '<table>' + sms.map(function(s){ return ligne((s.date_sms || s.date || '') + ' ' + (s.heure || ''), (s.type || s.type_sms || 'SMS') + (s.statut ? ' — ' + s.statut : '')); }).join('') + '</table>' : '<div style="color:#888"><em>Aucun message trouvé pour cette commande.</em></div>') +
+    '<div class="note">Document généré par l\'appli Maxiconfort Livraison à partir des données enregistrées. Les champs « non enregistré » n\'existent pas dans l\'appli à ce jour : ils ne sont ni estimés ni complétés.</div>' +
+    '</body></html>';
+  return h;
+}
+
+async function dossierPreuveOuvrir(cmdId) {
+  var c = commandes.find(function(x){ return x.id === cmdId; });
+  if (!c) { toast('Commande introuvable', 'err'); return; }
+  var win = window.open('', '_blank', 'width=860,height=1000');
+  if (!win) { toast('Popup bloquée — autorise les popups', 'err'); return; }
+  win.document.write('<p style="font-family:Arial;padding:20px">Préparation du dossier…</p>');
+  var hd = { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY };
+  var gls = null, sms = [], arret = null;
+  try { (tournees || []).forEach(function(t) { (t.stops || []).forEach(function(s) { if (s && s.cmdId === cmdId && s.statut === 'livré') arret = s; }); }); } catch (er) {}
+  try {
+    var r1 = await fetch(SUPABASE_URL + '/rest/v1/commandes?select=gls_livraison_etat,gls_livraison_detail,gls_livraison_verif_at&id=eq.' + encodeURIComponent(cmdId), { headers: hd });
+    if (r1.ok) { var j1 = await r1.json(); gls = (j1 && j1[0]) || null; }
+  } catch (er) {}
+  try {
+    var r2 = await fetch(SUPABASE_URL + '/rest/v1/sms_historique?select=*&cmd_id=eq.' + encodeURIComponent(cmdId) + '&order=date_sms.asc,heure.asc&limit=50', { headers: hd });
+    if (r2.ok) sms = await r2.json();
+  } catch (er) {}
+  win.document.open(); win.document.write(dossierPreuveHtml(c, { arret: arret, gls: gls, sms: sms })); win.document.close();
+  win.onload = function() { win.focus(); };
 }
 
 // ════════════════════════════════════════
