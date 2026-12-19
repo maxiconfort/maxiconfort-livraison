@@ -23,7 +23,7 @@
 
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { evenementLivreActif, expeditionsAMarquerLivrees, prendreVerrou, rendreVerrou, resultatGlobal, limiterAuxIdentifiants } from '../_shared/shopify-livre.ts';
+import { evenementLivreActif, expeditionsAMarquerLivrees, prendreVerrou, rendreVerrou, resultatGlobal, limiterAuxIdentifiants, expeditionsDeLaCommande } from '../_shared/shopify-livre.ts';
 import { appelInterne, appelApp, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
 
 const SB_URL    = Deno.env.get('SUPABASE_URL') || '';
@@ -44,7 +44,7 @@ async function marquerLivree(base: string, headers: any, shopId: string, cmd: an
   if ((cmd.transporteur || 'RANOU') === 'GLS' && cmd.gls_livraison_etat !== 'livre') return { id: cmd.id, shopId, skip: 'gls non confirme livre' };
   const r = await fetch(`${base}/orders/${shopId}/fulfillments.json`, { headers });
   if (!r.ok) return { id: cmd.id, shopId, error: `GET fulfillments HTTP ${r.status}` };
-  const a = limiterAuxIdentifiants(expeditionsAMarquerLivrees((await r.json().catch(() => ({}))).fulfillments), seulement);
+  const a = limiterAuxIdentifiants(expeditionsAMarquerLivrees(expeditionsDeLaCommande((await r.json().catch(() => ({}))).fulfillments, cmd)), seulement);
   if (!a.length) return { id: cmd.id, shopId, skip: 'deja traitee' };
   if (!EVENEMENT_LIVRE) return { id: cmd.id, shopId, skip: 'evenement livre eteint', a_marquer: a.length };
   if (!prendreVerrou(cmd.id)) return { id: cmd.id, shopId, skip: 'deja en cours' };
@@ -53,7 +53,7 @@ async function marquerLivree(base: string, headers: any, shopId: string, cmd: an
   for (const fid of a) {
     // relecture juste avant l'envoi : une autre exécution a pu poster entre-temps
     const rr = await fetch(`${base}/orders/${shopId}/fulfillments.json`, { headers });
-    if (rr.ok && !expeditionsAMarquerLivrees((await rr.json().catch(() => ({}))).fulfillments).includes(fid)) continue;
+    if (rr.ok && !expeditionsAMarquerLivrees(expeditionsDeLaCommande((await rr.json().catch(() => ({}))).fulfillments, cmd)).includes(fid)) continue;
     const e = await fetch(`${base}/orders/${shopId}/fulfillments/${fid}/events.json`, { method: 'POST', headers, body: JSON.stringify({ event: { status: 'delivered' } }) });
     if (!e.ok) return { id: cmd.id, shopId, error: `POST event HTTP ${e.status}`, detail: (await e.text()).slice(0, 200), faits };
     faits.push(fid);

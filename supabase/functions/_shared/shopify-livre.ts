@@ -47,3 +47,20 @@ export function limiterAuxIdentifiants(ids: string[], permis: string[] | null): 
   const p = new Set(permis.map(String));
   return ids.filter((i) => p.has(String(i)));
 }
+
+// Reconstitue, à chaque passage, les expéditions Shopify QUI SONT CELLES DE CETTE LIVRAISON (pas une autre expédition de la même commande) :
+//  - GLS : le numéro de suivi de l'expédition figure parmi les colis de la commande ;
+//  - livraison Maxiconfort (Ranou) : le lien de suivi contient le jeton de suivi de la commande.
+// Toute autre expédition (autre transporteur, autre colis) n'est jamais marquée livrée par cette fonction.
+export function expeditionsDeLaCommande(fulfillments: any, cmd: any): any[] {
+  const liste = Array.isArray(fulfillments) ? fulfillments : [];
+  const colis = String(cmd?.tracking_transporteur ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const jeton = String(cmd?.tracking_token ?? '').trim();
+  return liste.filter((f) => {
+    if (!f) return false;
+    const nums = ([] as any[]).concat(f.tracking_numbers ?? [], f.tracking_number ?? []).map((x) => String(x).trim()).filter(Boolean);
+    if (colis.length && nums.some((n) => colis.includes(n))) return true;
+    const urls = ([] as any[]).concat(f.tracking_urls ?? [], f.tracking_url ?? []).map((x) => String(x));
+    return !!jeton && urls.some((u) => u.includes(jeton));
+  });
+}

@@ -18,6 +18,13 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   test('événement réussi ou éteint après création : ok', m.resultatGlobal(true, { ok: true }).ok === true && m.resultatGlobal(true, { skip: 'evenement livre eteint' }).ok === true);
   test('création échouée : jamais ok', m.resultatGlobal(false, null).ok === false);
   test('seule l\'expédition créée est marquée (livraison partielle : les autres restent)', JSON.stringify(m.limiterAuxIdentifiants(['1', '2', '3'], ['2'])) === '["2"]' && m.limiterAuxIdentifiants(['1', '2'], null).length === 2);
+  const FA = { id: 1, status: 'success', tracking_numbers: ['6101'], tracking_urls: ['https://gls-group.eu/x?match=6101'] };
+  const FB = { id: 2, status: 'success', tracking_numbers: ['9999'], tracking_urls: ['https://autre.example/9999'] };
+  const FR = { id: 3, status: 'success', tracking_urls: ['https://livraison.maxiconfort.fr/track.html?t=tok123'] };
+  test('passage suivant : seule l\'expédition de CETTE livraison (colis GLS de la commande) est retrouvée, pas l\'autre', JSON.stringify(m.expeditionsDeLaCommande([FA, FB], { tracking_transporteur: '6101,6102' }).map((f) => f.id)) === '[1]');
+  test('Ranou : retrouvée par le jeton de suivi dans le lien', JSON.stringify(m.expeditionsDeLaCommande([FB, FR], { tracking_token: 'tok123' }).map((f) => f.id)) === '[3]');
+  test('aucun identifiant connu sur la commande : aucune expédition marquée (prudence)', m.expeditionsDeLaCommande([FA, FB, FR], {}).length === 0);
+  test('deux passages successifs : l\'autre expédition en transit n\'est jamais marquée', (() => { const cmd = { tracking_transporteur: '6101' }; const p1 = m.expeditionsAMarquerLivrees(m.expeditionsDeLaCommande([FA, FB], cmd)); const p2 = m.expeditionsAMarquerLivrees(m.expeditionsDeLaCommande([{ ...FA, shipment_status: 'delivered' }, FB], cmd)); return JSON.stringify(p1) === '["1"]' && p2.length === 0; })());
   const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-fulfill', 'index.ts'), 'utf8').replace(/\r\n/g, '\n');
   test('la fonction ne poste l\'événement que si le secret l\'autorise', /if \(!EVENEMENT_LIVRE\) return \{[^}]*skip: 'evenement livre eteint'/.test(src));
   test('la fonction ne marque « livré » que pour une commande livrée dans l\'appli', /if \(cmd\?\.statut !== 'livré'\) return/.test(src));
