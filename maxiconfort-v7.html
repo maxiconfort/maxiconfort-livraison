@@ -18732,7 +18732,7 @@ var _shopifyARecevoir;                    // valeur brute de parametres.shopify_
 var ARGENT_SHOPIFY_STATUTS_EN_ROUTE = ['scheduled', 'in_transit', 'pending'];
 var ARGENT_SHOPIFY_AGE_MAX_H = 6;          // le cerveau remet le chiffre à jour toutes les heures : au-delà de 6 h il est signalé « ancien »
 function argentShopifyAnalyser(valeur, maintenantMs) {
-  var ev = { ok: false, absent: false, somme: 0, incoherent: false, enRetardIncoherent: false, enRetardBrut: 0, raison: '', releveAt: '', perime: false, solde: 0, negatif: false, enRetard: 0, versements: [], total: 0, aVerifier: [] };
+  var ev = { ok: false, absent: false, idAbsent: false, enRetardInvalide: false, somme: 0, incoherent: false, enRetardIncoherent: false, enRetardBrut: 0, raison: '', releveAt: '', perime: false, solde: 0, negatif: false, enRetard: 0, versements: [], total: 0, aVerifier: [] };
   if (valeur === undefined || valeur === null || valeur === '') { ev.absent = true; return ev; }
   var r = valeur;
   if (typeof r === 'string') { try { r = JSON.parse(r); } catch (e) { ev.raison = 'texte illisible'; return ev; } }
@@ -18746,7 +18746,7 @@ function argentShopifyAnalyser(valeur, maintenantMs) {
   ev.releveAt = r.releveAt; ev.perime = (maintenantMs - t) > ARGENT_SHOPIFY_AGE_MAX_H * 3600000;
   ev.solde = caisseR2(solde);
   ev.negatif = ev.solde < 0;
-  if (r.enRetard !== undefined && r.enRetard !== null) { var er = argentNombre(r.enRetard); if (isFinite(er) && er > 0) { if (er > Math.max(0, ev.solde) + 0.005) { ev.enRetardIncoherent = true; ev.enRetardBrut = caisseR2(er); } else ev.enRetard = caisseR2(er); } }   // (avis sur c76663e) un « en retard » plus grand que le solde n'est plus ramené au solde en silence : signalé, non affiché comme fiable
+  if (r.enRetard !== undefined && r.enRetard !== null) { var er = argentNombre(r.enRetard); if (!isFinite(er) || er < 0) { ev.aVerifier.push({ ref: 'enRetard', raisons: ['valeur « en retard » illisible ou négative (ignorée)'] }); ev.enRetardInvalide = true; } else if (er > 0) { if (er > Math.max(0, ev.solde) + 0.005) { ev.enRetardIncoherent = true; ev.enRetardBrut = caisseR2(er); } else ev.enRetard = caisseR2(er); } }   // (avis sur c76663e) un « en retard » plus grand que le solde n'est plus ramené au solde en silence : signalé, non affiché comme fiable
   var vus = {};
   r.versements.forEach(function(v, k) {
     var nom = 'versement ' + (k + 1);
@@ -18757,6 +18757,7 @@ function argentShopifyAnalyser(valeur, maintenantMs) {
     if (ARGENT_SHOPIFY_STATUTS_EN_ROUTE.indexOf(st) < 0) raisons.push('statut inconnu : ' + (st ? st.slice(0, 30) : 'vide'));
     if (!(m > 0)) raisons.push('montant absent ou illisible');
     var id = (v.id !== undefined && v.id !== null && v.id !== '') ? String(v.id) : '';
+    if (!id) { raisons.push('identifiant absent (doublon impossible à contrôler)'); ev.idAbsent = true; }
     if (id && vus[id]) raisons.push('versement en double (compté une fois)');
     if (raisons.length) { ev.aVerifier.push({ ref: nom, raisons: raisons }); return; }
     if (id) vus[id] = true;                                      // marqué « vu » seulement APRÈS validation (une ligne invalide n'écarte pas la bonne)
@@ -18779,7 +18780,7 @@ function argentShopifyHtml(valeur, maintenantMs) {
   var quand = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear() + ' à ' + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
   var jj = function(iso) { return iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) : ''; };
   return '<div style="margin-top:10px;border-top:1px solid var(--brd);padding-top:8px"><div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;font-size:14px;font-weight:800"><span>Boutique Shopify nous doit' + ((ev.incoherent || ev.enRetardIncoherent) ? ' (à vérifier)' : '') + '</span><span>' + ((ev.incoherent || ev.enRetardIncoherent) ? 'incertain : ' : '') + fr(ev.total) + '</span></div>' +
-    ligne('💳 Ventes payées par les clients, pas encore versées par Shopify', fr(ev.total)) +
+    ligne('💳 Ventes payées par les clients, pas encore versées par Shopify' + ((ev.incoherent || ev.enRetardIncoherent || ev.enRetardInvalide || ev.idAbsent) ? ' <span style="color:var(--ora)">(montant incertain, à vérifier)</span>' : ''), fr(ev.total)) +
     (ev.negatif ? ligne('⚠️ Solde négatif chez Shopify (' + fr(ev.solde) + ') : sera retenu sur les prochains versements', '', 'var(--ora)') : '') +
     (ev.enRetard > 0 ? ligne('⏳ dont date de versement prévue déjà passée, à vérifier chez Shopify', fr(ev.enRetard), 'var(--ora)') : '') +
     (ev.enRetardIncoherent ? ligne('⚠️ Incohérence : « en retard » (' + fr(ev.enRetardBrut) + ') dépasse le solde (' + fr(ev.solde) + ') : chiffres à vérifier, le montant dû ci-dessus est incertain', '', 'var(--ora)') : '') +

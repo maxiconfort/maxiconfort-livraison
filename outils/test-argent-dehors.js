@@ -119,6 +119,17 @@ test('incohérence (versements > solde, ou « en retard » > solde) : le dû est
     && e2.enRetardIncoherent === true && e2.enRetard === 0 && e2.enRetardBrut === 9000 && e2.total === 420.5 && /à vérifier\)/.test(h2) && /Incohérence : « en retard »/.test(h2) && /incertain : /.test(h2)
     && e3.enRetardIncoherent === false && e3.enRetard === 100 && !/incertain/.test(h3) && !/à vérifier\)/.test(h3);
 })());
+test('versement sans identifiant, « enRetard » illisible ou négatif : signalés « à vérifier », libellé du total « incertain » ; cas propre : rien (avis sur b24fdae)', (() => {
+  const sansId = { ...S0, versements: [ { date: '2026-12-18', statut: 'scheduled', montant: 100 }, { date: '2026-12-18', statut: 'scheduled', montant: 100 } ] };
+  const a = sh(sansId), ha = shHtml(sansId);
+  const b = sh({ ...S0, versements: [], enRetard: 'abc' }), hb = shHtml({ ...S0, versements: [], enRetard: 'abc' });
+  const c = sh({ ...S0, versements: [], enRetard: -5 });
+  const propre = { ...S0, versements: [ { id: 'a', date: '2026-12-18', statut: 'scheduled', montant: 100 } ], enRetard: 50 };
+  const d = sh(propre), hd = shHtml(propre);
+  return a.idAbsent === true && a.versements.length === 0 && a.aVerifier.length === 2 && a.total === 420.5 && /montant incertain/.test(ha)
+    && b.enRetardInvalide === true && b.aVerifier.length === 1 && /montant incertain/.test(hb) && c.enRetardInvalide === true && c.enRetard === 0
+    && d.idAbsent === false && d.enRetardInvalide === false && d.aVerifier.length === 0 && !/montant incertain/.test(hd);
+})());
 test('aucune ligne Shopify n\'est ajoutée au chiffre d\'affaires ni aux encaissements (le texte l\'indique)', /n\\'est pas compté dans le chiffre d\\'affaires ni dans les encaissements/.test(html));
 test('dû = « Paiement en attente » seulement : 199 + 1279,50 = 1478,50', C.ok && C.total === 1478.5 && C.nb === 2, C);
 test('un versement groupé par date (28/12 : 2 commandes)', C.versements.length === 1 && C.versements[0].date === '2026-12-28' && C.versements[0].nb === 2);
