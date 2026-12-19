@@ -17,6 +17,7 @@
 --     fonction (marqueur l053.regul posé le temps de l'écriture) d'un coût VIDE « inconnu » vers un coût connu. Aucune autre
 --     colonne ne bouge ; un coût connu ne peut JAMAIS être changé, même par la fonction.
 --   * public.liv_relier_pieces(p_liens jsonb, p_appliquer boolean default false) : liaison EXPLICITE (pièce par pièce, choisie par l'administrateur) d'une pièce livrée sans produit vers une fiche existante ; aperçu par défaut ; journal « liaison_piece ».
+--   * public.liv_regulariser_cout_manuel(p_piece, p_cout_ht, p_motif, p_appliquer default false) : coût saisi par l'administrateur (motif obligatoire) pour UNE pièce que la règle ne peut pas chiffrer ; mêmes gardes ; journal.
 -- Rien n'est appliqué par ce fichier : il ne crée que la fonction et le déclencheur. Aucune donnée n'est touchée à l'installation.
 --
 -- RETOUR ARRIÈRE : supabase/retours/053_regularisation_couts_retour.sql (supprime la fonction, remet le déclencheur d'origine).
@@ -205,6 +206,44 @@ end $$;
 revoke all on function public.liv_relier_pieces(jsonb, boolean) from public, anon, authenticated;
 grant execute on function public.liv_relier_pieces(jsonb, boolean) to anon;   -- rôle administrateur vérifié dans la fonction
 
+
+-- COÛT SAISI PAR L'ADMINISTRATEUR pour UNE pièce livrée au coût figé vide que la règle automatique ne peut pas chiffrer (ensemble
+-- matelas + sommier en une seule pièce, ligne de frais à 0, sommier acheté à la commande à prix de grille) : coût + MOTIF obligatoires,
+-- mêmes gardes que ci-dessus (coût vide « inconnu » seulement, Ranou, livrée, depuis le 08/12/2026), aperçu par défaut, journal
+-- (action « regularisation_cout_manuel », avec le motif). Source posée « revient » ; le motif au journal dit qu'il est saisi.
+create or replace function public.liv_regulariser_cout_manuel(p_piece bigint, p_cout_ht numeric, p_motif text, p_appliquer boolean default false) returns json
+language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
+declare q record; v_st text; v_n integer;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  if p_piece is null or p_cout_ht is null or p_cout_ht < 0 or p_cout_ht > 100000 or length(btrim(coalesce(p_motif, ''))) < 5 then
+    return json_build_object('ok', false, 'erreur', 'parametres_invalides', 'detail', 'pièce, coût HT (≥ 0) et motif (5 caractères au moins) obligatoires'); end if;
+  select qq.id, qq.cmd_id, qq.libelle, qq.cycle, qq.livraison, c.statut, c.date_livraison, c.transporteur, pc.cout_ht, pc.source into q
+    from public.commande_pieces qq join public.commandes c on c.id = qq.cmd_id
+    left join public.pieces_couts pc on pc.piece_id = qq.id and pc.cycle = qq.cycle where qq.id = p_piece;
+  v_st := case when q.id is null then 'piece_introuvable'
+               when q.source is null then 'sans_cout_fige'
+               when not (q.cout_ht is null and q.source = 'inconnu') then 'cout_deja_connu'
+               when coalesce(q.livraison, 'livree') <> 'livree' or coalesce(q.statut, '') not in ('livré', 'livre') or q.cmd_id like '#TEST%'
+                    or q.date_livraison < '2026-12-08' or upper(coalesce(nullif(btrim(q.transporteur), ''), 'RANOU')) <> 'RANOU' then 'hors_perimetre'
+               else 'saisissable' end;
+  if v_st = 'saisissable' and p_appliquer then
+    perform set_config('l053.regul', '1', true);
+    update public.pieces_couts set cout_ht = p_cout_ht, source = 'revient' where piece_id = q.id and cycle = q.cycle and cout_ht is null and source = 'inconnu';
+    get diagnostics v_n = row_count;
+    perform set_config('l053.regul', '', true);
+    if v_n = 1 then
+      perform interne.l041_journal('regularisation_cout_manuel', q.cmd_id, q.id, null, p_cout_ht,
+        jsonb_build_object('motif', btrim(p_motif), 'libelle', q.libelle, 'cycle', q.cycle,
+          'avant', jsonb_build_object('cout_ht', null, 'source', 'inconnu'), 'apres', jsonb_build_object('cout_ht', p_cout_ht, 'source', 'revient', 'saisi_par_admin', true)));
+    end if;
+  end if;
+  return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'piece_id', p_piece, 'cmd_id', q.cmd_id, 'libelle', q.libelle,
+    'statut', v_st, 'cout_ht_propose', case when v_st = 'saisissable' then p_cout_ht end, 'motif', btrim(p_motif));
+end $$;
+revoke all on function public.liv_regulariser_cout_manuel(bigint, numeric, text, boolean) from public, anon, authenticated;
+grant execute on function public.liv_regulariser_cout_manuel(bigint, numeric, text, boolean) to anon;   -- rôle administrateur vérifié dans la fonction
+
 do $$ begin
-  if to_regprocedure('public.liv_regulariser_couts(text, boolean)') is null or to_regprocedure('public.liv_relier_pieces(jsonb, boolean)') is null then raise exception '053 : fonction absente'; end if;
+  if to_regprocedure('public.liv_regulariser_couts(text, boolean)') is null or to_regprocedure('public.liv_relier_pieces(jsonb, boolean)') is null or to_regprocedure('public.liv_regulariser_cout_manuel(bigint, numeric, text, boolean)') is null then raise exception '053 : fonction absente'; end if;
 end $$;

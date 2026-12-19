@@ -170,11 +170,29 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   r = await rpc('admin', "public.liv_regulariser_couts('2026-12-10', true)");
   test('puis régularisation : le coût de #C3 devient 70 (prix de revient de la fiche reliée)', r.pieces_ecrites === 1 && n((await cout(p3)).cout_ht) === 70 && (await cout(p3)).source === 'revient', r);
 
+  console.log('\n6 ter. COÛT SAISI PAR L\'ADMINISTRATEUR (ensemble en une pièce, frais, sommier à prix de grille)');
+  const M = (qui, piece, cout, motif, app) => rpc(qui, 'public.liv_regulariser_cout_manuel($1, $2, $3, $4)', [piece, cout, motif, app]);
+  test('collaborateur refusé ; coût négatif, motif vide ou trop court refusés', (await M('collab', p8, 5, 'motif valable', false)).erreur === 'admin_requis'
+    && (await M('admin', p8, -1, 'motif valable', false)).erreur === 'parametres_invalides' && (await M('admin', p8, 5, '', false)).erreur === 'parametres_invalides' && (await M('admin', p8, 5, 'ok', false)).erreur === 'parametres_invalides');
+  const pE = await cmd('#C9', { produit: null });
+  r = await M('admin', pE, 110.4589, 'Ensemble en une pièce : matelas 55,4589 + sommier tapissier 55,00 (grille)', false);
+  test('aperçu : « saisissable », rien d\'écrit', r.statut === 'saisissable' && n(r.cout_ht_propose) === 110.4589 && (await cout(pE)).cout_ht === null);
+  test('refus : coût déjà connu (#C4), GLS (#C7), avant le 08/12 (#C8), pièce inconnue', (await M('admin', p4, 1, 'motif valable', true)).statut === 'cout_deja_connu' && (await M('admin', p7, 1, 'motif valable', true)).statut === 'hors_perimetre'
+    && (await M('admin', p8, 1, 'motif valable', true)).statut === 'hors_perimetre' && (await M('admin', 999999, 1, 'motif valable', true)).statut === 'piece_introuvable' && n((await cout(p4)).cout_ht) === 50);
+  r = await M('admin', pE, 110.4589, 'Ensemble en une pièce : matelas 55,4589 + sommier tapissier 55,00 (grille)', true);
+  const cE = await cout(pE);
+  test('application : coût 110,4589 posé, source « revient »', r.statut === 'saisissable' && n(cE.cout_ht) === 110.4589 && cE.source === 'revient', cE);
+  const jm = await q(P, "select details from public.drop_journal where action = 'regularisation_cout_manuel'");
+  test('journal : motif, avant (vide) et après, saisi par l\'administrateur', jm.length === 1 && /sommier tapissier/.test(jm[0].details.motif) && jm[0].details.avant.cout_ht === null && jm[0].details.apres.saisi_par_admin === true);
+  r = await M('admin', pE, 1, 'tentative de réécriture', true);
+  test('rejouée avec un autre coût : refusée (jamais d\'écrasement), coût inchangé', r.statut === 'cout_deja_connu' && n((await cout(pE)).cout_ht) === 110.4589);
+
   console.log('\n7. RETOUR ARRIÈRE PUIS 053 DE NOUVEAU');
   err = await appliquer('retour', lire('retours/053_regularisation_couts_retour.sql'));
   test('retour arrière appliqué', err === null, err);
   test('fonction supprimée ; déclencheur d\'origine rétabli (aucune modification, même de #C3)', (await q(P, "select 1 as x from pg_proc where proname = 'liv_regulariser_couts'")).length === 0
     && await q(P, "update public.pieces_couts set cout_ht = 5, source = 'revient' where piece_id = $1", [p3]).then(() => false, () => true));
+  test('liv_regulariser_cout_manuel supprimée aussi', (await q(P, "select 1 as x from pg_proc where proname = 'liv_regulariser_cout_manuel'")).length === 0);
   test('liv_relier_pieces supprimée aussi', (await q(P, "select 1 as x from pg_proc where proname = 'liv_relier_pieces'")).length === 0);
   test('les coûts déjà complétés restent (100 et 80)', n((await cout(p1)).cout_ht) === 100 && n((await cout(p2)).cout_ht) === 80);
   err = await appliquer('053 ter', lire('migrations/053_regularisation_couts.sql'));
