@@ -15,6 +15,7 @@
 -- 4. public.liv_sav_retour_etat(p_cmd_sav, p_etat) : « non_repris » ou « a_controler » (ex. sommier monté) ; jamais remis en stock automatiquement.
 -- 5. public.liv_sav_ajustement(p_du, p_au) : ADMINISTRATEUR, lecture : ajustement de CA (produit, frais séparés), coût du repris récupéré (si remis en stock
 --    et prix de revient connu), par SAV livré dans la période.
+--    Un ENSEMBLE repris est remis en stock par ses COMPOSANTS (comme la livraison les retire, 040), un mouvement idempotent par composant, tout ou rien.
 -- MARGE : la vente du SAV est déjà comptée par la base (liv_benefice_jour, prix de la commande = net) ; seule la COMPENSATION du coût du produit repris
 --    revendable manquait : elle est donnée ici (cout_repris_recupere_ht), sans modifier les fonctions de marge existantes.
 -- Aucune donnée réelle dans ce fichier (dépôt public).
@@ -90,7 +91,7 @@ grant execute on function public.liv_sav_echange_enregistrer(text, text, text, t
 
 create or replace function public.liv_sav_retour_stock(p_cmd_sav text) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare v_role text := public.session_role(); s record; e record; r json; v_ok boolean;
+declare v_role text := public.session_role(); s record; e record; r json; v_ok boolean; pr record; c record; v_mvts jsonb := '[]'::jsonb;
 begin
   if v_role is null then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
   if v_role not in ('admin', 'collab') then return json_build_object('ok', false, 'erreur', 'droits_insuffisants'); end if;
@@ -102,11 +103,29 @@ begin
   if e.retour_stock = 'remis' then return json_build_object('ok', true, 'deja', true, 'cmd_sav', p_cmd_sav); end if;
   if e.retour_stock <> 'a_remettre' then return json_build_object('ok', false, 'erreur', 'retour_non_remettable', 'etat', e.retour_stock); end if;
   if e.produit_repris_id is null then return json_build_object('ok', false, 'erreur', 'produit_repris_requis'); end if;
-  r := public.mouvement_stock_produit(e.produit_repris_id, 'retour', e.qte_repris, 'SAV ' || p_cmd_sav || ' : reprise ' || left(e.libelle_repris, 200), 'sav-' || p_cmd_sav || '-retour');
-  v_ok := coalesce((r::jsonb ->> 'ok')::boolean, false);
-  if not v_ok then return json_build_object('ok', false, 'erreur', 'mouvement_refuse', 'detail', r::jsonb); end if;
-  update public.sav_echanges set retour_stock = 'remis', retour_at = now(), retour_operation_id = nullif(r::jsonb ->> 'operation_id', '')::bigint where cmd_sav = p_cmd_sav;
-  return json_build_object('ok', true, 'deja', false, 'cmd_sav', p_cmd_sav, 'mouvement', r::jsonb);
+  select id, composants into pr from public.produits where id = e.produit_repris_id;
+  if not found then return json_build_object('ok', false, 'erreur', 'produit_repris_introuvable'); end if;
+  if jsonb_typeof(pr.composants) = 'array' and jsonb_array_length(pr.composants) > 0 then
+    -- ENSEMBLE repris : ce sont ses COMPOSANTS qui rentrent en stock (comme la livraison retire les composants, migration 040).
+    -- Un seul passage ; si un mouvement est refusé, TOUT est annulé (exception) : jamais de retour à moitié.
+    for c in select x.value, x.n from jsonb_array_elements(pr.composants) with ordinality as x(value, n) order by x.n loop
+      if coalesce(c.value ->> 'id', '') = '' then continue; end if;
+      r := public.mouvement_stock_produit(c.value ->> 'id', 'retour', interne.l040_qte(c.value -> 'qte') * e.qte_repris,
+             'SAV ' || p_cmd_sav || ' : reprise ' || left(e.libelle_repris, 150) || ' (composant)', 'sav-' || p_cmd_sav || '-retour-' || c.n);
+      if not coalesce((r::jsonb ->> 'ok')::boolean, false) then
+        raise exception 'sav_retour_composant_refuse % : %', c.value ->> 'id', r::jsonb::text;
+      end if;
+      v_mvts := v_mvts || jsonb_build_array(r::jsonb);
+    end loop;
+    if jsonb_array_length(v_mvts) = 0 then raise exception 'sav_retour_sans_composant'; end if;
+  else
+    r := public.mouvement_stock_produit(e.produit_repris_id, 'retour', e.qte_repris, 'SAV ' || p_cmd_sav || ' : reprise ' || left(e.libelle_repris, 200), 'sav-' || p_cmd_sav || '-retour');
+    v_ok := coalesce((r::jsonb ->> 'ok')::boolean, false);
+    if not v_ok then return json_build_object('ok', false, 'erreur', 'mouvement_refuse', 'detail', r::jsonb); end if;
+    v_mvts := jsonb_build_array(r::jsonb);
+  end if;
+  update public.sav_echanges set retour_stock = 'remis', retour_at = now(), retour_operation_id = nullif(v_mvts -> 0 ->> 'operation_id', '')::bigint where cmd_sav = p_cmd_sav;
+  return json_build_object('ok', true, 'deja', false, 'cmd_sav', p_cmd_sav, 'mouvements', v_mvts);
 end $$;
 revoke all on function public.liv_sav_retour_stock(text) from public, anon, authenticated;
 grant execute on function public.liv_sav_retour_stock(text) to anon;

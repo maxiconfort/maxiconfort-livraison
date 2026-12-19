@@ -17,8 +17,15 @@ m = savEchangeMontants(259, 0, 0);
 test('échange sans crédit ni frais : net = prix du produit', m.net === 259 && m.caProduit === 259, m);
 test('écran : bloc échange, calcul, enregistrement par la base, ajustement de CA', /id="sav-echange-wrap"/.test(html) && /savEchangeCalc\(\)/.test(html) && /liv_sav_echange_enregistrer/.test(html) && /liv_sav_ajustement/.test(html) && /liv_sav_retour_stock/.test(html));
 test('le net à encaisser est recalculé à la création (jamais pris tel quel)', /_echMontants = savEchangeMontants\(prod\.prix, _echCredit, _echPort\)/.test(html) && /frais = _echMontants\.net/.test(html));
-test('sans la migration 052 : la commande SAV reste créée, avertissement seulement', /_ech\.absente\) toast/.test(html));
+test('sans la migration 052 : la commande SAV reste créée, détail gardé en attente avec avertissement', /migration 052 pas encore appliquée/.test(html));
 test('caCompte inchangée : un SAV n\'entre jamais dans « CA période » (ajustement affiché à part)', /function caCompte\(c\) \{ return !!c && c\.statut === 'livré' && !caEstSAV\(c\); \}/.test(html) && /fin-sav-ajust/.test(html));
 test('ajustement visible de l\'administrateur seulement', /role !== 'admin'\) \{ el\.innerHTML = ''/.test(html));
 test('retour en stock : confirmation puis fonction de la base (une fois)', /confirm\('Remettre en stock le produit repris/.test(html) && /dropRpc\('liv_sav_retour_stock'/.test(html));
+const iv = html.indexOf('function savEchVerdict'), jv = html.indexOf('async function savEchangesRejouer', iv);
+const verdict = new Function(html.slice(iv, jv) + '\nreturn savEchVerdict;')();
+test('file d\'attente : réseau coupé, 5xx, commande pas encore arrivée, migration absente = on réessaie', verdict({ reseau: true }) === 'attente' && verdict({ statut: 503, httpOk: false }) === 'attente'
+  && verdict({ statut: 200, httpOk: true, corps: { ok: false, erreur: 'sav_introuvable' } }) === 'attente' && verdict({ absente: true }) === 'attente');
+test('file d\'attente : enregistré = ok ; refus définitif (montant incohérent…) = refus', verdict({ httpOk: true, corps: { ok: true } }) === 'ok' && verdict({ httpOk: true, corps: { ok: false, erreur: 'montant_incoherent' } }) === 'refus');
+test('un échange sans crédit ni frais est aussi enregistré (structuré pour tout échange)', /var _echStruct = \(type === 'echange'\);/.test(html));
+test('le détail est gardé sur l\'appareil avant l\'envoi et rejoué (réseau, minuterie)', /savEchFileAjouter\(\{ p_cmd_sav: savId/.test(html) && /addEventListener\('online'/.test(html) && /setInterval\(function\(\)\{ if \(savEchFileLire\(\)\.length\)/.test(html));
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);

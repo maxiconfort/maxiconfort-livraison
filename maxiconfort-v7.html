@@ -15045,6 +15045,37 @@ function savEchangeMontants(prixLivre, credit, fraisPort) {
   var net = p + f - c;
   return { net: net / 100, caProduit: (p - c) / 100, frais: f / 100, valide: p >= 0 && c >= 0 && f >= 0 && net >= 0 };
 }
+// ── file d'attente du détail des échanges SAV (v7.5.236, avis natif P1 sur 5bb29d2) ──
+var SAV_ECH_FILE = 'mx_sav_echanges_attente', _savEchEnCours = false;
+function savEchFileLire() { try { var l = JSON.parse(localStorage.getItem(SAV_ECH_FILE) || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; } }
+function savEchFileEcrire(l) { try { localStorage.setItem(SAV_ECH_FILE, JSON.stringify(l)); } catch (e) {} }
+function savEchFileAjouter(params) { var l = savEchFileLire().filter(function(x){ return x.p_cmd_sav !== params.p_cmd_sav; }); l.push(params); savEchFileEcrire(l); }
+// Verdict d'une réponse de la base : 'ok' (enregistré), 'attente' (réessayer : réseau, commande pas encore arrivée, migration pas appliquée, panne), 'refus' (définitif)
+function savEchVerdict(r) {
+  if (!r || r.reseau) return 'attente';
+  if (r.absente) return 'attente';
+  if (r.httpOk && r.corps && r.corps.ok === true) return 'ok';
+  if (!r.httpOk && (r.statut >= 500 || r.statut === 408 || r.statut === 429)) return 'attente';
+  var e = r.corps && r.corps.erreur;
+  if (e === 'sav_introuvable' || e === 'session_requise') return 'attente';
+  return 'refus';
+}
+async function savEchangesRejouer(avecMessage) {
+  if (_savEchEnCours) return; _savEchEnCours = true;
+  try {
+    var l = savEchFileLire(), reste = [], refus = [], absente = false;
+    for (var i = 0; i < l.length; i++) {
+      var r = await dropRpc('liv_sav_echange_enregistrer', l[i]), v = savEchVerdict(r);
+      if (v === 'attente') { reste.push(l[i]); if (r && r.absente) absente = true; }
+      else if (v === 'refus') refus.push(l[i].p_cmd_sav + ' : ' + ((r.corps && r.corps.erreur) || 'refusé'));
+    }
+    savEchFileEcrire(reste);
+    if (refus.length) toast('⚠️ Détail d\'échange SAV refusé par la base — ' + refus.join(' ; '), 'err');
+    else if (avecMessage && reste.length) toast(absente ? '⚠️ Échange créé ; migration 052 pas encore appliquée : le détail (crédit, retour en stock) reste en attente sur cet appareil' : 'Échange créé ; le détail sera enregistré dès que la connexion le permet', 'info');
+  } finally { _savEchEnCours = false; }
+}
+try { window.addEventListener('online', function(){ savEchangesRejouer(false); }); setInterval(function(){ if (savEchFileLire().length) savEchangesRejouer(false); }, 60000); setTimeout(function(){ if (savEchFileLire().length) savEchangesRejouer(false); }, 8000); } catch (e) {}
+
 function savEchangeCalc() {
   var sel = document.getElementById('sav-produit-livre'), out = document.getElementById('sav-echange-calc'); if (!out) return;
   var prod = sel && sel.value ? produits.find(function(p){ return p.id === sel.value; }) : null;
@@ -15070,7 +15101,7 @@ async function savCreer() {
   // v7.5.236 : échange structuré (crédit / frais de retour renseignés) : le net à encaisser est RECALCULÉ ici, jamais pris tel quel
   var _echCredit = parseFloat((document.getElementById('sav-credit') || {}).value) || 0;
   var _echPort = parseFloat((document.getElementById('sav-frais-port') || {}).value) || 0;
-  var _echStruct = (type === 'echange') && (_echCredit > 0 || _echPort > 0);
+  var _echStruct = (type === 'echange'); // toujours structuré : un échange sans crédit ni frais est enregistré aussi (retour en stock, ajustement de CA)
   var _echFiche = (document.getElementById('sav-repris-fiche') || {}).value || '';
   var _echRetour = (document.getElementById('sav-retour-etat') || {}).value || 'a_remettre';
   var _echMontants = null;
@@ -15190,10 +15221,11 @@ async function savCreer() {
   var _rSav = await sbSaveCommande(newCmd);
   // v7.5.236 : échange structuré enregistré par la base (migration 052) ; si la migration n'est pas encore appliquée, la commande reste valable (comportement d'avant)
   if (_echMontants && !(_rSav && _rSav.definitif)) {
-    var _ech = await dropRpc('liv_sav_echange_enregistrer', { p_cmd_sav: savId, p_cmd_origine: cmdOrigine.id, p_repris_produit: _echFiche || null,
+    // Le détail de l'échange est GARDÉ sur l'appareil jusqu'à confirmation par la base (coupure réseau, commande encore en file d'attente) :
+    // il est renvoyé tout seul (au retour du réseau, toutes les minutes) et ne se perd jamais à la fermeture de la fenêtre.
+    savEchFileAjouter({ p_cmd_sav: savId, p_cmd_origine: cmdOrigine.id, p_repris_produit: _echFiche || null,
       p_repris_libelle: produitReprisInput, p_qte: 1, p_credit: _echCredit, p_livre_produit: lignes[0].produitId, p_prix_livre: lignes[0].prixUnit, p_frais: _echPort, p_retour: _echRetour });
-    if (_ech.absente) toast('⚠️ Échange créé, mais la migration 052 n\'est pas appliquée : crédit et retour en stock non enregistrés', 'err');
-    else if (!_ech.httpOk || !_ech.corps || _ech.corps.ok !== true) toast('⚠️ Échange créé, mais le détail (crédit, frais, retour) n\'a pas été enregistré : ' + ((_ech.corps && _ech.corps.erreur) || 'réseau'), 'err');
+    savEchangesRejouer(true);
   }
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
   // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)

@@ -116,11 +116,28 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('état « à contrôler » : retour en stock refusé', r.ok === false && r.erreur === 'retour_non_remettable' && await stock('pm90') === 11, r);
   await q(P, "update public.sav_echanges set retour_stock = 'remis', retour_at = now() where cmd_sav = '#SAV1234567'");
 
+  console.log('\n4 bis. ENSEMBLE REPRIS : retour par les COMPOSANTS (avis natif P1 sur 5bb29d2)');
+  await q(P, `insert into public.produits (id, nom, cat, dim, prix, stock, composants) values ('pc1', 'Matelas composant fictif', 'matelas', '120x190', 150, 3, '[]'::jsonb), ('pc2', 'Sommier composant fictif', 'sommier', '120x190', 90, 4, '[]'::jsonb)`);
+  await q(P, `insert into public.produits (id, nom, cat, dim, prix, stock, composants) values ('pens', 'Ensemble fictif 120x190', 'ensemble', '120x190', 259, 0, '[{"id":"pc1","qte":1},{"id":"pc2","qte":1}]'::jsonb), ('pbad', 'Ensemble cassé fictif', 'ensemble', '120x190', 259, 0, '[{"id":"pc1","qte":1},{"id":"inexistant","qte":1}]'::jsonb)`);
+  await q(P, `insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, ref_marketplace, origine) values
+    ('#SAV3333333', 'Client fictif', '[]'::jsonb, 50, 'Livreur-A', 'RANOU', 'livré', '2026-12-21', '#2264', 'SAV - Échange'),
+    ('#SAV4444444', 'Client fictif', '[]'::jsonb, 50, 'Livreur-A', 'RANOU', 'livré', '2026-12-21', '#2264', 'SAV - Échange')`);
+  r = await enr('admin', '#SAV3333333', '#2264', 'pens', 'Ensemble 120x190 repris', 1, 100, 'pe140', 150, 0, 'a_remettre');
+  test('ensemble : échange enregistré', r.ok === true, r);
+  r = (await un('admin', "select public.liv_sav_retour_stock('#SAV3333333') as r")).r;
+  test('ensemble repris : les COMPOSANTS rentrent en stock (+1 chacun), pas la fiche ensemble', r.ok === true && await stock('pc1') === 4 && await stock('pc2') === 5 && await stock('pens') === 0, r);
+  r = (await un('admin', "select public.liv_sav_retour_stock('#SAV3333333') as r")).r;
+  test('rejeu : « deja », composants inchangés', r.ok === true && r.deja === true && await stock('pc1') === 4 && await stock('pc2') === 5, r);
+  r = await enr('admin', '#SAV4444444', '#2264', 'pbad', 'Ensemble cassé repris', 1, 100, 'pe140', 150, 0, 'a_remettre');
+  const eb = await echec('admin', "select public.liv_sav_retour_stock('#SAV4444444')");
+  test('composant introuvable : TOUT est annulé (exception), aucun composant remis, échange toujours « à remettre »', eb !== null && await stock('pc1') === 4
+    && (await un(P, "select retour_stock from public.sav_echanges where cmd_sav = '#SAV4444444'")).retour_stock === 'a_remettre', eb);
+
   console.log('\n5. AJUSTEMENT DE CA ET COÛT RÉCUPÉRÉ');
   await q(P, "update public.commandes set date_livraison = '2026-12-20' where id = '#SAV1234567'");
-  r = (await un('collab', "select public.liv_sav_ajustement('2026-12-01', '2026-12-31') as r")).r;
+  r = (await un('collab', "select public.liv_sav_ajustement('2026-12-01', '2026-12-20') as r")).r;
   test('ajustement réservé à l\'administrateur', r.ok === false && r.erreur === 'droits_insuffisants', r);
-  r = (await un('admin', "select public.liv_sav_ajustement('2026-12-01', '2026-12-31') as r")).r;
+  r = (await un('admin', "select public.liv_sav_ajustement('2026-12-01', '2026-12-20') as r")).r;
   test('ajustement de CA : produit 80,37 TTC, frais 39,90 à part ; CA de la commande d\'origine non touché', r.ok === true && r.ca_produit_ttc === 80.37 && r.frais_ttc === 39.9 && r.lignes.length === 1
     && (await un(P, "select prix from public.commandes where id = '#2264'")).prix == 400, r);
   test('coût du repris récupéré (remis en stock, revient 80 HT)', r.cout_repris_recupere_ht === 80 && r.cout_repris_inconnu === 0, r);
@@ -140,7 +157,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await db.exec('reset role');
   test('retour arrière exécuté tel quel', er === null, er);
   test('après retour arrière : table et fonctions absentes, commandes et stock intacts', (await un(P, "select (select count(*)::int from pg_proc where proname like 'liv_sav_%') as f, (select count(*)::int from pg_class where relname = 'sav_echanges') as t")).f === 0
-    && (await un(P, "select count(*)::int n from public.commandes where id like '#SAV%'")).n === 2 && await stock('pm90') === 11);
+    && (await un(P, "select count(*)::int n from public.commandes where id like '#SAV%'")).n === 4 && await stock('pm90') === 11);
   await db.exec('set role l41i_postgres'); er = null; try { await db.exec(sql); } catch (x) { er = x.message; } await db.exec('reset role');
   test('nouvelle application après le retour arrière : sans erreur', er === null, er);
 
