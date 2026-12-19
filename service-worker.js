@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
+// v7.5.234 - Argent dehors : ligne « Boutique Shopify nous doit » (ventes du site payees mais pas encore versees par Shopify Payments), a part du CA et des encaissements, eteinte tant que parametres.shopify_a_recevoir est absente (18/12/2026, demande de Borhen)
 // v7.5.233 - Ordre des tournees : un client « avant midi » (ou toute echeance matinale) n est mis en 1er que si l ordre logique ne tient pas son heure limite avec 30 min de marge (depart au depot jusqu a 10 h) ; plusieurs heures limites comparees ensemble ; Noisy avant Joinville depuis le depot de Noisy ; meme regle pour l ordre automatique du matin (module serveur regenere) (18/12/2026, demande de Borhen, tournee T-199)
 // v7.5.232 - Lisibilite seule du bloc « Provenance des pieces » (fiche commande et detail de tournee, administrateur) : chaque piece dans sa carte, provenance en pastille de couleur (vert declaree, bleu prevue, gris decidee plus tard, orange non declaree), cout vert (fige) ou orange (estime), marge verte ou rouge, en-tete de chaque commande avec son numero d arret ; aucun calcul ni texte de donnee modifie (18/12/2026, demande de Borhen)
 // v7.5.222 - Caisse generale : une tournee validee compte le montant REELLEMENT remis enregistre a la validation, negatif compris (remboursement au livreur = argent sorti de la caisse) ; avant, un remboursement de 50 EUR affichait 0 EUR au lieu de -50 EUR ; anciennes remises sans montant : calcul inchange (16/12/2026)
@@ -90,7 +91,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-233';
+const CACHE_VERSION = 'maxiconfort-v7-5-234';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)

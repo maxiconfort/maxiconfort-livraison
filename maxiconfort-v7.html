@@ -18720,6 +18720,75 @@ function argentLbcAnalyser(valeur, maintenantMs, auj) {
   ev.echus = ev.versements.filter(function(v) { return v.echu; });
   return ev;
 }
+// v7.5.234 (18/12/2026, demande de Borhen) : « Boutique Shopify nous doit » = ventes du site DÉJÀ PAYÉES par les clients mais pas encore versées par
+// Shopify Payments. Source : parametres.shopify_a_recevoir, un JSON posé par le cerveau (lecture seule de l'API Shopify Payments, balance + payouts) :
+//   { "releveAt":"2026-12-18T20:00:00Z", "solde":123.45, "enRetard":50, "versements":[ { "id":"p1", "date":"2026-12-19", "statut":"scheduled", "montant":500 }, ... ] }
+// RÈGLE (relevée dans l'admin Shopify le 18/12/2026, avis chatgpt-review sur eeed324) : le « solde en attente » de Shopify contient DÉJÀ tout ce qui n'est pas
+// encore versé (les versements déjà créés sont « Déposés », donc sortis du solde) : le dû = le solde SEUL, jamais solde + versements (double compte).
+// Les versements annoncés ne servent qu'au détail affiché. « enRetard » (facultatif) = part du solde dont la date de versement prévue est déjà passée.
+// Clé absente = ligne « à brancher » (éteint par défaut). Ce montant est un DÛ À PART : il n'entre ni dans le chiffre d'affaires ni dans les encaissements
+// (les commandes du site sont déjà « payées » dans l'appli) ; il baisse tout seul quand Shopify verse. Un versement « paid » est déjà arrivé : ignoré.
+var _shopifyARecevoir;                    // valeur brute de parametres.shopify_a_recevoir : undefined = pas chargée, null = absente
+var ARGENT_SHOPIFY_STATUTS_EN_ROUTE = ['scheduled', 'in_transit', 'pending'];
+var ARGENT_SHOPIFY_AGE_MAX_H = 6;          // le cerveau remet le chiffre à jour toutes les heures : au-delà de 6 h il est signalé « ancien »
+function argentShopifyAnalyser(valeur, maintenantMs) {
+  var ev = { ok: false, absent: false, idAbsent: false, enRetardInvalide: false, somme: 0, incoherent: false, enRetardIncoherent: false, enRetardBrut: 0, raison: '', releveAt: '', perime: false, solde: 0, negatif: false, enRetard: 0, versements: [], total: 0, aVerifier: [] };
+  if (valeur === undefined || valeur === null || valeur === '') { ev.absent = true; return ev; }
+  var r = valeur;
+  if (typeof r === 'string') { try { r = JSON.parse(r); } catch (e) { ev.raison = 'texte illisible'; return ev; } }
+  if (!r || typeof r !== 'object' || Array.isArray(r)) { ev.raison = 'format inattendu'; return ev; }
+  var t = typeof r.releveAt === 'string' ? Date.parse(r.releveAt) : NaN;
+  if (!isFinite(t)) { ev.raison = 'date du relevé absente ou illisible'; return ev; }
+  if (t > maintenantMs + 5 * 60000) { ev.raison = 'date du relevé dans le futur'; return ev; }
+  var solde = argentNombre(r.solde);
+  if (!isFinite(solde)) { ev.raison = 'solde absent ou illisible'; return ev; }
+  if (!Array.isArray(r.versements)) { ev.raison = 'liste des versements absente'; return ev; }
+  ev.releveAt = r.releveAt; ev.perime = (maintenantMs - t) > ARGENT_SHOPIFY_AGE_MAX_H * 3600000;
+  ev.solde = caisseR2(solde);
+  ev.negatif = ev.solde < 0;
+  if (r.enRetard !== undefined && r.enRetard !== null) { var er = argentNombre(r.enRetard); if (!isFinite(er) || er < 0) { ev.aVerifier.push({ ref: 'enRetard', raisons: ['valeur « en retard » illisible ou négative (ignorée)'] }); ev.enRetardInvalide = true; } else if (er > 0) { if (er > Math.max(0, ev.solde) + 0.005) { ev.enRetardIncoherent = true; ev.enRetardBrut = caisseR2(er); } else ev.enRetard = caisseR2(er); } }   // (avis sur c76663e) un « en retard » plus grand que le solde n'est plus ramené au solde en silence : signalé, non affiché comme fiable
+  var vus = Object.create(null);   // (avis sur dc6f183) objet sans prototype : un identifiant « constructor » ou « toString » n'est pas un doublon
+  r.versements.forEach(function(v, k) {
+    var nom = 'versement ' + (k + 1);
+    if (!v || typeof v !== 'object') { ev.aVerifier.push({ ref: nom, raisons: ['ligne illisible'] }); return; }
+    var st = typeof v.statut === 'string' ? v.statut.trim() : '', m = argentNombre(v.montant), d = argentDateOk(v.date);
+    if (st === 'paid') return;                                   // déjà arrivé sur le compte : plus « dehors »
+    var raisons = [];
+    if (ARGENT_SHOPIFY_STATUTS_EN_ROUTE.indexOf(st) < 0) raisons.push('statut inconnu : ' + (st ? st.slice(0, 30) : 'vide'));
+    if (!(m > 0)) raisons.push('montant absent ou illisible');
+    var id = (v.id !== undefined && v.id !== null && v.id !== '') ? String(v.id) : '';
+    if (!id) { raisons.push('identifiant absent (doublon impossible à contrôler)'); ev.idAbsent = true; }
+    if (id && vus[id]) raisons.push('versement en double (compté une fois)');
+    if (raisons.length) { ev.aVerifier.push({ ref: nom, raisons: raisons }); return; }
+    if (id) vus[id] = true;                                      // marqué « vu » seulement APRÈS validation (une ligne invalide n'écarte pas la bonne)
+    ev.versements.push({ date: d, statut: st, montant: caisseR2(m) });
+  });
+  ev.somme = caisseR2(ev.versements.reduce(function(s, v) { return s + v.montant; }, 0));
+  ev.incoherent = ev.somme > Math.max(0, ev.solde) + 0.005;   // (avis sur fd895e1) des versements annoncés plus gros que le solde ne peuvent pas y être « déjà compris »
+  ev.total = caisseR2(Math.max(0, ev.solde));                    // le dû = le solde seul ; négatif = 0 € dû, signalé à part
+  ev.ok = true;
+  return ev;
+}
+function argentShopifyHtml(valeur, maintenantMs) {
+  var ev = argentShopifyAnalyser(valeur, maintenantMs);
+  var fr = function(n) { return caisseR2(n).toLocaleString('fr-FR') + ' €'; };
+  var ligne = function(g, d, coul) { return '<div style="display:flex;justify-content:space-between;padding:5px 0;border-top:1px solid var(--brd);font-size:12px;color:' + (coul || 'var(--t2)') + '"><span>' + g + '</span><span>' + d + '</span></div>'; };
+  if (ev.absent) return '<div style="display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--brd);font-size:12px;color:var(--t3)"><span>Boutique Shopify</span><span>à brancher</span></div>';
+  if (!ev.ok) return '<div style="margin-top:10px;border-top:1px solid var(--brd);padding-top:8px"><div style="display:flex;justify-content:space-between;font-size:14px;font-weight:800"><span>Boutique Shopify nous doit</span><span>?</span></div>' +
+    '<div style="font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px;margin-top:6px">⚠️ Chiffre inconnu : ' + _argentEchappe(ev.raison) + '.</div></div>';
+  var d = new Date(Date.parse(ev.releveAt));
+  var quand = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear() + ' à ' + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
+  var jj = function(iso) { return iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) : ''; };
+  return '<div style="margin-top:10px;border-top:1px solid var(--brd);padding-top:8px"><div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;font-size:14px;font-weight:800"><span>Boutique Shopify nous doit' + ((ev.incoherent || ev.enRetardIncoherent) ? ' (à vérifier)' : '') + '</span><span>' + ((ev.incoherent || ev.enRetardIncoherent) ? 'incertain : ' : '') + fr(ev.total) + '</span></div>' +
+    ligne('💳 Ventes payées par les clients, pas encore versées par Shopify' + ((ev.incoherent || ev.enRetardIncoherent || ev.enRetardInvalide || ev.idAbsent) ? ' <span style="color:var(--ora)">(montant incertain, à vérifier)</span>' : ''), fr(ev.total)) +
+    (ev.negatif ? ligne('⚠️ Solde négatif chez Shopify (' + fr(ev.solde) + ') : sera retenu sur les prochains versements', '', 'var(--ora)') : '') +
+    (ev.enRetard > 0 ? ligne('⏳ dont date de versement prévue déjà passée, à vérifier chez Shopify', fr(ev.enRetard), 'var(--ora)') : '') +
+    (ev.enRetardIncoherent ? ligne('⚠️ Incohérence : « en retard » (' + fr(ev.enRetardBrut) + ') dépasse le solde (' + fr(ev.solde) + ') : chiffres à vérifier, le montant dû ci-dessus est incertain', '', 'var(--ora)') : '') +
+    (ev.incoherent ? ligne('⚠️ Incohérence : les versements annoncés (' + fr(ev.somme) + ') dépassent le solde (' + fr(ev.solde) + ') : on ne sait pas s\'ils y sont compris : le montant dû ci-dessus est incertain, à vérifier chez Shopify', '', 'var(--ora)') : '') +
+    ev.versements.map(function(v) { return ligne((v.statut === 'in_transit' ? '🚚 Versement en route' : '📅 Versement annoncé') + (v.date ? ' le ' + jj(v.date) : '') + ' <span style="color:var(--t3)">(détail indicatif)</span>', fr(v.montant), 'var(--t3)'); }).join('') +
+    '<div style="font-size:11px;color:' + (ev.perime ? '#A65A00' : 'var(--t3)') + ';padding-top:6px">' + (ev.perime ? '⚠️ Chiffre ancien' : 'Chiffre') + ' lu chez Shopify Payments le ' + quand + '. Argent déjà payé par les clients : il n\'est pas compté dans le chiffre d\'affaires ni dans les encaissements.</div>' +
+    (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' versement' + (ev.aVerifier.length > 1 ? 's' : '') + ' à vérifier (' + (ev.aVerifier.length > 1 ? 'non ajoutés' : 'non ajouté') + ' au total, qui vient du solde seul) : ' + _argentEchappe(argentRaisonsTexte(ev.aVerifier)) + '</div>' : '') + '</div>';
+}
 function argentRaisonsTexte(l) {
   var vu = [];
   (l || []).forEach(function(x) { (x.raisons || []).forEach(function(r) { if (vu.indexOf(r) < 0) vu.push(r); }); });
@@ -18755,7 +18824,7 @@ function argentDehorsHtml(valeur, maintenantMs, auj) {
   return _argentDernierHtml = '<div id="argentDehorsBloc" style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
     '<div style="font-size:16px;font-weight:800;margin-bottom:2px">Argent dehors</div>' +
     '<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Ce que les marketplaces doivent encore verser. Leboncoin : chiffres lus sur sa page Commandes (« Paiement en attente » et date de versement), sans commission.</div>' +
-    corps + vide('TikTok Shop') + vide('Cdiscount') + vide('Amazon') + vide('ManoMano') +
+    corps + argentShopifyHtml(_shopifyARecevoir, maintenantMs) + vide('TikTok Shop') + vide('Cdiscount') + vide('Amazon') + vide('ManoMano') +
   '</div>';
 }
 // (revue native Codex sur 562d03f) le relevé est RELU à chaque affichage des finances (ouverture, « Actualiser », rafraîchissement) :
@@ -18768,13 +18837,15 @@ function argentRelireReleve(maintenantMs) {
   if (_argentRelu.enCours || (_argentRelu.at && t - _argentRelu.at < 60000)) return null;
   if (typeof SUPABASE_URL === 'undefined' || typeof fetch !== 'function') return null;
   _argentRelu.enCours = true;
-  return fetch(SUPABASE_URL + '/rest/v1/parametres?select=cle,valeur&cle=eq.lbc_commandes_en_cours', { headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } })
+  return fetch(SUPABASE_URL + '/rest/v1/parametres?select=cle,valeur&cle=in.(lbc_commandes_en_cours,shopify_a_recevoir)', { headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY } })
     .then(function(r) { return r.ok ? r.json() : null; })
     .then(function(d) {
       _argentRelu.enCours = false;
       _argentRelu.at = t;              // (avis chatgpt-review sur 695d783, point 2) la limite d'une lecture par minute vaut aussi après un échec
       if (!Array.isArray(d)) return;   // lecture en échec : on garde ce qu'on a
-      _lbcReleveCommandes = d.length && d[0] ? d[0].valeur : null;
+      var lbc = null, shp = null;      // avis de la revue native sur eeed324 : le chiffre Shopify est relu avec le relevé Leboncoin (même minute, même requête)
+      d.forEach(function(x) { if (x && x.cle === 'lbc_commandes_en_cours') lbc = x.valeur; else if (x && x.cle === 'shopify_a_recevoir') shp = x.valeur; });
+      _lbcReleveCommandes = lbc; _shopifyARecevoir = shp;
       argentRedessiner();
     }, function() { _argentRelu.enCours = false; _argentRelu.at = t; });
 }
@@ -24014,8 +24085,10 @@ async function sbLoadParametres() {
     if (!resp.ok) return;
     var data = await resp.json();
     if (!data || !data.length) return;
+    _shopifyARecevoir = null;   // v7.5.234 : chargés ; reste null si le chiffre Shopify est absent
     _lbcReleveCommandes = null; // v7.5.231 : chargés ; reste null si le relevé Leboncoin est absent
     data.forEach(function(r) {
+      if (r.cle === 'shopify_a_recevoir') _shopifyARecevoir = r.valeur; // v7.5.234 : ventes du site payées mais pas encore versées par Shopify Payments
       if (r.cle === 'lbc_commandes_en_cours') _lbcReleveCommandes = r.valeur; // v7.5.231 : relevé de la page Commandes de Leboncoin (Argent dehors)
       if (r.cle === 'soc_nom')     societe.nom      = r.valeur;
       if (r.cle === 'soc_tel')     societe.tel      = r.valeur;

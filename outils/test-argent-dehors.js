@@ -75,6 +75,68 @@ const page = (v, t, a) => { ctx.__v = v; ctx.__t = t === undefined ? T : t; ctx.
 const J = JSON.stringify(R);
 const C = calc(J);
 const mod = (f) => { const r = JSON.parse(J); f(r.commandes); return calc(r); };
+
+// ── C. BOUTIQUE SHOPIFY (v7.5.234) : ventes payées par les clients, pas encore versées par Shopify Payments ──
+console.log('\nC. BOUTIQUE SHOPIFY NOUS DOIT');
+const sh = (v, tm) => { ctx.__v = v; ctx.__t = tm === undefined ? T : tm; return vm.runInContext('argentShopifyAnalyser(__v, __t)', ctx); };
+const shHtml = (v, tm) => { ctx.__v = v; ctx.__t = tm === undefined ? T : tm; return vm.runInContext('argentShopifyHtml(__v, __t)', ctx); };
+const S0 = { releveAt: '2026-12-17T19:00:00Z', solde: 420.5, versements: [ { id: 'p1', date: '2026-12-18', statut: 'scheduled', montant: 600 }, { id: 'p2', date: '2026-12-17', statut: 'in_transit', montant: '250,25' }, { id: 'p0', date: '2026-12-10', statut: 'paid', montant: 900 } ] };
+const SH = sh(JSON.stringify(S0));
+test('dû Shopify = le SOLDE SEUL, 420,50 : les versements annoncés ne sont PAS additionnés (double compte) ; le versement « paid » est ignoré', SH.ok && SH.total === 420.5 && SH.versements.length === 2, SH);
+test('clé absente (undefined, null, vide) : ligne « à brancher », rien d\'inventé', [undefined, null, ''].every((x) => { const e = sh(x); return !e.ok && e.absent; }) && /à brancher/.test(shHtml(null)) && !/nous doit/.test(shHtml(undefined)));
+test('le bloc complet affiche la ligne Shopify après Leboncoin et garde les autres « à brancher »', (() => { ctx.__s = JSON.stringify(S0); vm.runInContext('_shopifyARecevoir = __s', ctx); const p = page(J); vm.runInContext('_shopifyARecevoir = undefined', ctx); return /Boutique Shopify nous doit/.test(p) && p.indexOf('Leboncoin nous doit') < p.indexOf('Boutique Shopify nous doit') && /TikTok Shop/.test(p) && /420,5 €/.test(p); })());
+test('format inattendu (tableau, nombre, texte non JSON) : « ? » avec la raison, jamais un zéro', ['[1]', '12', 'pas du json', '{"x":1}'].every((x) => { const e = sh(x); const h = shHtml(x); return !e.ok && !e.absent && />\?</.test(h) && /Chiffre inconnu/.test(h); }));
+test('solde illisible ou date du relevé absente / dans le futur : refusé', [ { ...S0, solde: 'abc' }, { ...S0, releveAt: undefined }, { ...S0, releveAt: '2026-12-18T20:00:00Z' }, { ...S0, versements: null } ].every((x) => !sh(x).ok));
+test('versement au statut inconnu, sans montant ou en double : à vérifier et NON compté (le total reste le solde)', (() => { const e = sh({ ...S0, versements: [ { id: 'a', statut: 'bizarre', montant: 100 }, { id: 'b', statut: 'scheduled' }, { id: 'c', statut: 'scheduled', montant: 50 }, { id: 'c', statut: 'scheduled', montant: 50 } ] }); return e.ok && e.versements.length === 1 && e.aVerifier.length === 3 && e.total === 420.5 && /au total, qui vient du solde seul/.test(shHtml({ ...S0, versements: [ { statut: 'bizarre', montant: 100 } ] })); })());
+test('solde négatif −30 € avec 100 € annoncés : dû 0 € (jamais un dû négatif, jamais 100 €) et signalé à part ; solde 0 = 0 €', (() => { const e = sh({ ...S0, solde: -30, versements: [ { id: 'x', statut: 'scheduled', montant: 100 } ] }); const hh = shHtml({ ...S0, solde: -30, versements: [ { id: 'x', statut: 'scheduled', montant: 100 } ] }); return e.total === 0 && e.negatif && /Solde négatif/.test(hh) && sh({ ...S0, solde: 0, versements: [] }).total === 0; })());
+test('ligne invalide puis ligne valide de même identifiant : la valide est comptée (avis sur eeed324, point 2)', (() => { const e = sh({ ...S0, versements: [ { id: 'z', statut: 'scheduled' }, { id: 'z', statut: 'scheduled', montant: 80 } ] }); return e.versements.length === 1 && e.versements[0].montant === 80 && e.aVerifier.length === 1; })());
+test('« enRetard » facultatif : affiché à part, jamais additionné ; plus grand que le solde = incohérence signalée (plus de plafonnement silencieux)', (() => { const e = sh({ ...S0, enRetard: 5235.16 }); const e2 = sh({ ...S0, enRetard: 100 }); return e.enRetard === 0 && e.enRetardIncoherent === true && e2.enRetard === 100 && e2.total === 420.5 && /déjà passée/.test(shHtml({ ...S0, enRetard: 100 })) && sh(S0).enRetard === 0; })());
+test('chiffre de plus de 6 h : signalé « ancien » ; récent : non', sh(S0, Date.parse('2026-12-18T02:00:00Z')).perime === true && sh(S0).perime === false && /Chiffre ancien/.test(shHtml(S0, Date.parse('2026-12-18T02:00:00Z'))));
+test('le dû Shopify n\'entre pas dans le dû Leboncoin (deux totaux séparés)', calc(J).total === 1478.5);
+test('sbLoadParametres range parametres.shopify_a_recevoir', /if \(r\.cle === 'shopify_a_recevoir'\) _shopifyARecevoir = r\.valeur;/.test(html));
+test('montants calculés avec et sans données Shopify : le dû Leboncoin et son affichage sont identiques, le dû Shopify est à part (avis sur d77c315, point 3)', (() => {
+  const avec = (() => { ctx.__s = JSON.stringify(S0); vm.runInContext('_shopifyARecevoir = __s', ctx); return calc(J).total; })();
+  const sans = (() => { vm.runInContext('_shopifyARecevoir = undefined', ctx); return calc(J).total; })();
+  return avec === 1478.5 && sans === 1478.5 && sh(S0).total === 420.5;
+})());
+test('aucun calcul du chiffre d\'affaires ni des encaissements ne lit le relevé Shopify : seules les fonctions du bloc « Argent dehors » y touchent', (() => {
+  const l = html.split('\n'); const ou = [];
+  l.forEach((x, i) => { if (/_shopifyARecevoir|argentShopify/.test(x)) { let k = i; while (k > 0 && !/^(async )?function |^var |^const /.test(l[k])) k--; ou.push(l[k].replace(/\(.*$/, '').trim()); } });
+  const permis = /^(var _shopifyARecevoir|var ARGENT_SHOPIFY|function argentShopify(Analyser|Html)|function argentDehorsHtml|function argentRelireReleve|(async )?function sbLoadParametres|function argentRedessiner)/;
+  return ou.length > 0 && ou.every((x) => permis.test(x));
+})());
+test('les messages Shopify ne disent plus « au moins » ni « non compté » : le total est le solde seul', (() => { const h = shHtml({ ...S0, versements: [ { id: 'a', statut: 'bizarre', montant: 100 } ] }); return !/au moins/.test(h) && !/non compté/.test(h) && /au total, qui vient du solde seul/.test(h); })());
+test('versements annoncés plus gros que le solde (850,25 > 420,50) : incohérence signalée, jamais « déjà compris » ; cas cohérent (100 + 50 <= 420,50) : « détail indicatif » et pas d\'alerte (avis sur fd895e1)', (() => {
+  const bad = shHtml(S0), e = sh(S0), okc = { ...S0, versements: [ { id: 'a', date: '2026-12-18', statut: 'scheduled', montant: 100 }, { id: 'b', date: '2026-12-19', statut: 'in_transit', montant: 50 } ] };
+  const good = shHtml(okc), g = sh(okc);
+  return e.incoherent === true && e.somme === 850.25 && e.total === 420.5 && /Incohérence/.test(bad) && !/déjà compris/.test(bad) && g.incoherent === false && g.somme === 150 && /détail indicatif/.test(good) && !/déjà compris/.test(good) && !/Incohérence/.test(good);
+})());
+test('incohérence (versements > solde, ou « en retard » > solde) : le dû est présenté comme INCERTAIN, jamais comme un fait ; cas cohérent : aucune mention (avis sur c76663e)', (() => {
+  const e1 = sh(S0), h1 = shHtml(S0);
+  const S2 = { ...S0, versements: [], enRetard: 9000 }; const e2 = sh(S2), h2 = shHtml(S2);
+  const S3 = { ...S0, versements: [], enRetard: 100 }; const e3 = sh(S3), h3 = shHtml(S3);
+  return e1.incoherent && /à vérifier\)/.test(h1) && /incertain : /.test(h1)
+    && e2.enRetardIncoherent === true && e2.enRetard === 0 && e2.enRetardBrut === 9000 && e2.total === 420.5 && /à vérifier\)/.test(h2) && /Incohérence : « en retard »/.test(h2) && /incertain : /.test(h2)
+    && e3.enRetardIncoherent === false && e3.enRetard === 100 && !/incertain/.test(h3) && !/à vérifier\)/.test(h3);
+})());
+test('versement sans identifiant, « enRetard » illisible ou négatif : signalés « à vérifier », libellé du total « incertain » ; cas propre : rien (avis sur b24fdae)', (() => {
+  const sansId = { ...S0, versements: [ { date: '2026-12-18', statut: 'scheduled', montant: 100 }, { date: '2026-12-18', statut: 'scheduled', montant: 100 } ] };
+  const a = sh(sansId), ha = shHtml(sansId);
+  const b = sh({ ...S0, versements: [], enRetard: 'abc' }), hb = shHtml({ ...S0, versements: [], enRetard: 'abc' });
+  const c = sh({ ...S0, versements: [], enRetard: -5 });
+  const propre = { ...S0, versements: [ { id: 'a', date: '2026-12-18', statut: 'scheduled', montant: 100 } ], enRetard: 50 };
+  const d = sh(propre), hd = shHtml(propre);
+  return a.idAbsent === true && a.versements.length === 0 && a.aVerifier.length === 2 && a.total === 420.5 && /montant incertain/.test(ha)
+    && b.enRetardInvalide === true && b.aVerifier.length === 1 && /montant incertain/.test(hb) && c.enRetardInvalide === true && c.enRetard === 0
+    && d.idAbsent === false && d.enRetardInvalide === false && d.aVerifier.length === 0 && !/montant incertain/.test(hd);
+})());
+test('identifiants « constructor », « toString », « __proto__ » : versements valides, pas de faux doublon ; vrai doublon toujours détecté (avis sur dc6f183)', (() => {
+  const ids = ['constructor', 'toString', '__proto__', 'hasOwnProperty'];
+  const e = sh({ ...S0, versements: ids.map((id, k) => ({ id, date: '2026-12-18', statut: 'scheduled', montant: 10 + k })) });
+  const d = sh({ ...S0, versements: [ { id: 'constructor', statut: 'scheduled', montant: 10 }, { id: 'constructor', statut: 'scheduled', montant: 10 } ] });
+  return e.versements.length === 4 && e.aVerifier.length === 0 && d.versements.length === 1 && d.aVerifier.length === 1;
+})());
+test('aucune ligne Shopify n\'est ajoutée au chiffre d\'affaires ni aux encaissements (le texte l\'indique)', /n\\'est pas compté dans le chiffre d\\'affaires ni dans les encaissements/.test(html));
 test('dû = « Paiement en attente » seulement : 199 + 1279,50 = 1478,50', C.ok && C.total === 1478.5 && C.nb === 2, C);
 test('un versement groupé par date (28/12 : 2 commandes)', C.versements.length === 1 && C.versements[0].date === '2026-12-28' && C.versements[0].nb === 2);
 test('colis envoyé à part (189), colis non reçu à part (349)', C.enRoute.montant === 189 && C.enRoute.nb === 1 && C.aRisque.montant === 349 && C.aRisque.nb === 1);
@@ -137,7 +199,7 @@ test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includ
   const ctx2 = vm.createContext({ SUPABASE_URL: 'https://x', SUPABASE_KEY: 'k' });
   let appels = 0, rep = [{ cle: 'lbc_commandes_en_cours', valeur: J }], echec = false;
   const el = { outerHTML: '' };
-  ctx2.fetch = async (url) => { appels++; if (echec) throw new Error('réseau'); if (!/cle=eq\.lbc_commandes_en_cours/.test(url) || /pin_|select=\*/.test(url)) throw new Error('mauvaise requête ' + url); return { ok: true, json: async () => rep }; };
+  ctx2.fetch = async (url) => { appels++; if (echec) throw new Error('réseau'); if (!/cle=in\.\(lbc_commandes_en_cours,shopify_a_recevoir\)/.test(url) || /pin_|select=\*/.test(url)) throw new Error('mauvaise requête ' + url); return { ok: true, json: async () => rep }; };
   ctx2.document = { getElementById: (id) => (id === 'argentDehorsBloc' ? el : null) };
   vm.runInContext("function caisseR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }\n" + html.slice(i, j), ctx2);
   const relire = (t) => { ctx2.__t = t; return vm.runInContext('argentRelireReleve(__t)', ctx2); };
