@@ -1,0 +1,41 @@
+// shopify-sync v7.1 : liaison des lignes par variante Shopify (jamais par le nom), re-liaison prudente, alertes.
+const fs = require('fs'), path = require('path');
+let ok = 0, ko = 0;
+const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' ' + JSON.stringify(d) : '')); } };
+(async () => {
+  const L = await import(require('url').pathToFileURL(path.join(__dirname, '..', 'supabase', 'functions', '_shared', 'liaison-lignes.ts')).href);
+  const corr = new Map([['111', 'pr11'], ['222', 'pr22']]);
+  const items = [{ variant_id: 111, title: 'Matelas 140x190 Hybrid Comfort 22 cm', variant_title: 'Default Title' }, { variant_id: 999, title: 'Sommier', variant_title: 'Noir' }];
+  const nom = (li) => li.title + ' — ' + li.variant_title;
+  const cmd = (extra) => Object.assign({ id: '#1', statut: 'en-attente', stock_deduit: false, lignes: [{ produitId: null, produit: nom(items[0]), qte: 1 }, { produitId: null, produit: nom(items[1]), qte: 1 }] }, extra);
+  let r = L.relierLignesExistantes(cmd(), items, corr);
+  test('variante certaine : ligne reliée par identifiant de variante', r.modifie && r.lignes[0].produitId === 'pr11');
+  test('variante inconnue : ligne laissée sans produit (aucune liaison par le nom)', r.lignes[1].produitId === null && r.restantes.length === 1 && r.restantes[0].variantId === '999');
+  test('les autres champs de la ligne sont intacts', r.lignes[0].qte === 1 && r.lignes[0].produit === nom(items[0]));
+  r = L.relierLignesExistantes(cmd({ statut: 'livré' }), items, corr);
+  test('commande livrée : jamais modifiée', !r.modifie && r.lignes[0].produitId === null && /non éligible/.test(r.raison));
+  test('commande annulée : jamais modifiée', !L.relierLignesExistantes(cmd({ statut: 'annulé' }), items, corr).modifie);
+  test('stock déjà traité : jamais modifiée', !L.relierLignesExistantes(cmd({ stock_deduit: true }), items, corr).modifie);
+  r = L.relierLignesExistantes(cmd(), [items[0]], corr);
+  test('nombre de lignes différent : rien n\'est touché', !r.modifie && /alignement/.test(r.raison));
+  const c2 = cmd(); c2.lignes[0].produit = 'Matelas Hybrid Comfort 22 cm 140x190';
+  test('libellé différent (ordre des mots) : pas d\'alignement, rien n\'est touché', !L.relierLignesExistantes(c2, items, corr).modifie);
+  const c3 = cmd(); c3.lignes[0].produitId = 'prX';
+  r = L.relierLignesExistantes(c3, items, corr);
+  test('ligne déjà reliée : jamais écrasée', r.lignes[0].produitId === 'prX');
+  const c4 = cmd(); c4.lignes[0].produitId = '_custom_Matelas';
+  test('ligne « _custom_ » traitée comme non reliée', L.relierLignesExistantes(c4, items, corr).lignes[0].produitId === 'pr11');
+  const a = L.variantesNonReliees(items.concat([items[1]]), corr, '#1293');
+  test('une alerte par variante non reliée, sans doublon', a.length === 1 && a[0].cle === 'variante:999' && /Sommier/.test(a[0].message));
+  test('variantes toutes reliées : aucune alerte', L.variantesNonReliees([items[0]], corr, '#1').length === 0);
+  test('ligne sans variante : alerte à clé stable', L.variantesNonReliees([{ title: 'Article libre', variant_title: null }], corr, '#2')[0].cle === 'sans_variante:Article libre');
+  test('commande sans lignes : pas d\'erreur', L.relierLignesExistantes({ statut: 'en-attente', lignes: null }, [], corr).modifie === false);
+  // garde-fous dans le code de la fonction
+  const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-sync', 'index.ts'), 'utf8');
+  test('lecture de correspondance illisible : 503 et aucun import', /status: 503/.test(src) && src.indexOf('status: 503') < src.indexOf('commandesShopify(url)'));
+  test('curseur non avancé quand la lecture est illisible (retour avant setLastSync)', src.indexOf('status: 503') < src.indexOf('await setLastSync('));
+  test('re-liaison : verrou sur updated_at, statut et stock_deduit', /\.eq\('updated_at', enBase\.updated_at\)/.test(src) && /stock_deduit\.is\.null,stock_deduit\.eq\.false/.test(src) && /"livré","annulé"/.test(src));
+  test('aucune liaison par le nom dans shopify-sync', !/l040_trouver_produit|ilike|\.like\(/.test(src));
+  test('alertes en dryRun : rien n\'est écrit', /async function alerter[\s\S]{0,200}if \(dryRun\) return;/.test(src));
+  console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
+})();

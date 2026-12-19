@@ -21,6 +21,16 @@
 //   4. Met à jour `last_shopify_sync` à now()
 //   5. Retourne { imported, skipped, errors }
 //
+// v7.1 (19/12/2026, PAS ENCORE DÉPLOYÉE — déploiement sur GO de Borhen, avec sauvegarde de la version en service) :
+//   CAUSE RACINE corrigée : la v7 (liaison des lignes par variante Shopify) n'a jamais été déployée ; la v6.6 en service met
+//   produitId = null sur TOUTES les lignes du site. La v7.1 :
+//   (a) lecture de stock_correspondance OBLIGATOIRE : en cas d'échec, AUCUN import dans ce passage (curseur non avancé,
+//       réponse 503, alerte) au lieu d'importer des lignes sans produit ;
+//   (b) RE-LIAISON des lignes d'une commande déjà importée dès que la variante est « certaine » (par identifiant de variante
+//       SEULEMENT, jamais par le nom) : uniquement commandes NON livrées, NON annulées, stock pas encore traité, lignes
+//       alignées une à une avec Shopify, verrou optimiste sur updated_at ; { jours: N } pour le rattrapage ;
+//   (c) ALERTE visible (« À régulariser ») pour chaque variante sans correspondance certaine (une par variante) ;
+//   (d) règle inchangée : jamais de déduction sur un produit supposé.
 // v7 (29/09/2026, PAS ENCORE DÉPLOYÉE — à déployer après le comptage du stock) :
 //   (a) lignes[].produitId renseigné d'après la variante Shopify (table
 //       stock_correspondance, fiabilite = certaine uniquement) -> les ventes du site déduisent enfin le stock de l'app
@@ -40,6 +50,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appelInterne, refus } from '../_shared/controle-appelant.ts';
 import { mapLignes, decisionAnnulation, correspondanceCertaine, type Correspondance } from '../_shared/stock-logique.ts';
+import { relierLignesExistantes, variantesNonReliees } from '../_shared/liaison-lignes.ts';
 
 const SHOPIFY_DOMAIN  = Deno.env.get('SHOPIFY_STORE_DOMAIN') || '';
 const SHOPIFY_TOKEN   = Deno.env.get('SHOPIFY_ACCESS_TOKEN') || '';
@@ -193,11 +204,21 @@ function mapShopifyToCmd(o: any, appId: string, corr: Correspondance) {
   };
 }
 
+// v7.1 : alerte « À régulariser » (table drop_alertes, une par clé : mise à jour du message, jamais de doublon). Meilleur effort :
+// une alerte qui échoue ne bloque jamais l'import. dryRun : rien n'est écrit.
+async function alerter(cle: string, message: string, cmdId: string | null, dryRun: boolean): Promise<void> {
+  if (dryRun) return;
+  try {
+    const { error } = await sb.from('drop_alertes').upsert({ type: 'a_regulariser', cle, cmd_id: cmdId, message }, { onConflict: 'type,cle', ignoreDuplicates: true });
+    if (error) console.error('alerte non écrite', cle, error.message);
+  } catch (e: any) { console.error('alerte non écrite', cle, e?.message || e); }
+}
+
 // v7 : renvoie la commande de l'app (ou null) — sert au dédoublonnage ET aux annulations
 async function commandeImportee(shopifyId: string): Promise<any | null> {
   const { data, error } = await sb
     .from('commandes')
-    .select('id, statut, stock_deduit, instr')
+    .select('id, statut, stock_deduit, instr, lignes, updated_at')
     .eq('ref_marketplace', shopifyId)
     .limit(1);
   if (error) throw new Error('lecture commandes : ' + error.message); // jamais d'import en double sur erreur
@@ -277,6 +298,9 @@ Deno.serve(async (req: Request) => {
     annuleesLivrees: [] as string[],                    // annulées sur Shopify mais déjà livrées : rien modifié
     aTraiter: [] as string[],                           // stock déjà déduit sans livraison : rien modifié
     correspondanceErreur: undefined as string | undefined,
+    reliees: [] as string[],                            // v7.1 : lignes de commandes existantes nouvellement reliées
+    nonEligibles: [] as string[],                       // v7.1 : commandes existantes aux lignes non reliées, non modifiées (livrées…)
+    alertes: 0,                                         // v7.1 : alertes « variante non reliée » enregistrées
   };
   const body: any = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
   const dryRun = body?.dryRun === true;
@@ -316,7 +340,13 @@ Deno.serve(async (req: Request) => {
     // 1. Date de derniere sync (v7 : { jours: N } -> fenêtre élargie, rattrapage / test)
     const sinceIso = jours ? new Date(Date.now() - jours * 86400000).toISOString() : await getLastSync();
     const { corr, erreur: errCorr } = await chargerCorrespondance();
-    if (errCorr) result.correspondanceErreur = errCorr;
+    if (errCorr) {
+      // v7.1 : lecture illisible = AUCUN import (jamais de lignes sans produit en silence) ; curseur non avancé, repassera au prochain tour
+      result.correspondanceErreur = errCorr;
+      await alerter('correspondance_illisible', 'Lecture de stock_correspondance impossible : import des commandes du site suspendu (' + errCorr.slice(0, 120) + ').', null, dryRun);
+      return new Response(JSON.stringify({ error: 'stock_correspondance illisible : import suspendu', detail: errCorr, ...result }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } });
+    }
 
     // 2. Appeler Shopify
     // Filtres :
@@ -376,9 +406,29 @@ Deno.serve(async (req: Request) => {
         }
         if (enBase) {
           result.skipped++;
+          // v7.1 : re-liaison des lignes non reliées d'une commande existante (par variante certaine seulement)
+          const rl = relierLignesExistantes(enBase, o.line_items || [], corr);
+          if (rl.modifie) {
+            if (!dryRun) {
+              const { data: maj, error } = await sb.from('commandes').update({ lignes: rl.lignes, updated_at: new Date().toISOString() })
+                .eq('id', enBase.id).eq('updated_at', enBase.updated_at).or('stock_deduit.is.null,stock_deduit.eq.false')
+                .not('statut', 'in', '("livré","annulé")').select('id');
+              if (error) { result.errors++; result.errorDetails.push(`${o.name}: re-liaison : ${error.message}`); }
+              else if (maj && maj.length) result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rl.reliees.join(' ; '));
+              else result.nonEligibles.push(`${enBase.id} (site ${o.name}) : modifiée entre-temps, re-liaison reportée`);
+            } else {
+              result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rl.reliees.join(' ; '));
+            }
+          } else if (rl.restantes.length) {
+            result.nonEligibles.push(`${enBase.id} (site ${o.name}) : ` + (rl.raison || 'variante sans correspondance certaine') + ' — ' + rl.restantes.map((x) => x.produit).join(' ; '));
+          }
+          for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) {
+            if (rl.restantes.length) { await alerter(v.cle, v.message, enBase.id, dryRun); }
+          }
           continue;
         }
         const cmd = mapShopifyToCmd(o, '#' + (prochainNum++), corr);
+        for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) await alerter(v.cle, v.message, cmd.id, dryRun);
         for (const l of cmd.lignes) {
           result.lignesImportees++;
           if (l.produitId) result.lignesAvecProduitId++;
