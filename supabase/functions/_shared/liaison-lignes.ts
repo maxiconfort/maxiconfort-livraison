@@ -100,13 +100,18 @@ export type EtatReliaison = { etat: 'rien' | 'fait' | 'perdu' | 'erreur'; reliee
 export async function appliquerReliaison(sb: any, enBase: any, lineItems: any[], corr: Correspondance, relire: () => Promise<any | null>, dryRun = false): Promise<EtatReliaison> {
   let cible = enBase;
   let rl = relierLignesExistantes(cible, lineItems, corr);
-  if (!rl.modifie) return { etat: 'rien', reliees: [], message: rl.restantes.length ? (rl.raison || 'variante sans correspondance certaine') : undefined };
+  if (!rl.modifie) return { etat: 'rien', reliees: [], message: rl.raison || (rl.restantes.length ? 'variante sans correspondance certaine' : undefined) };
   if (alignementAmbigu(lineItems)) return { etat: 'rien', reliees: [], message: 'alignement ambigu (libellés identiques, variantes différentes) : non relié' };
   if (dryRun) return { etat: 'fait', reliees: rl.reliees };
   for (let essai = 0; essai < 3; essai++) {
+    // Pièces déjà découpées (provenance/achat déclarés) : l'empreinte des lignes changerait et invaliderait le découpage
+    // (041 « decoupage_perime ») : re-liaison différée, à régulariser à la main avec le découpage.
+    const { data: pcs, error: ep } = await sb.from('commande_pieces').select('id').eq('cmd_id', cible.id).limit(1);
+    if (ep) return { etat: 'erreur', reliees: [], message: String(ep.message || ep) };
+    if (pcs && pcs.length) return { etat: 'rien', reliees: [], message: 'pièces déjà découpées (provenance/achat) : re-liaison différée, à régulariser avec le découpage' };
     const { data, error } = await sb.from('commandes').update({ lignes: rl.lignes, updated_at: new Date().toISOString() })
       .eq('id', cible.id).eq('updated_at', cible.updated_at).or('stock_deduit.is.null,stock_deduit.eq.false')
-      .not('statut', 'in', '("livré","annulé")').select('id');
+      .not('statut', 'in', '("livré","livre","annulé","annule")').select('id');
     if (error) return { etat: 'erreur', reliees: [], message: String(error.message || error) };
     if (data && data.length) return { etat: 'fait', reliees: rl.reliees };
     let relu: any = null;
@@ -114,7 +119,7 @@ export async function appliquerReliaison(sb: any, enBase: any, lineItems: any[],
     if (!relu) return { etat: 'perdu', reliees: [] };
     cible = relu;
     rl = relierLignesExistantes(cible, lineItems, corr);
-    if (!rl.modifie) return { etat: 'rien', reliees: [], message: rl.restantes.length ? (rl.raison || 'variante sans correspondance certaine') : undefined };
+    if (!rl.modifie) return { etat: 'rien', reliees: [], message: rl.raison || (rl.restantes.length ? 'variante sans correspondance certaine' : undefined) };
   }
   return { etat: 'perdu', reliees: [] };
 }

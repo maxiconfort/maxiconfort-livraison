@@ -38,7 +38,7 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
       b.update = (v) => { b.v = v; b.mode = 'u'; return b; }; b.upsert = (v) => { log.upserts.push(v); return Promise.resolve({ error: opts.upsertErreur ? { message: 'ko' } : null }); };
       b.select = (c) => { if (b.mode === 'u') { log.updates.push(b.v); const i = log.nbU = (log.nbU || 0) + 1; return Promise.resolve(opts.updateErreur ? { data: null, error: { message: 'ko' } } : { data: (opts.perdre && i <= opts.perdre) ? [] : [{ id: 'x' }], error: null }); } b.mode = 's'; return b; };
       b.eq = () => b; b.or = () => b; b.not = () => b;
-      b.limit = () => Promise.resolve(opts.lireAlerteErreur ? { data: null, error: { message: 'ko' } } : { data: log.alertes, error: null });
+      b.limit = () => b.t === 'commande_pieces' ? Promise.resolve(opts.piecesErreur ? { data: null, error: { message: 'ko' } } : { data: opts.pieces || [], error: null }) : Promise.resolve(opts.lireAlerteErreur ? { data: null, error: { message: 'ko' } } : { data: log.alertes, error: null });
       return b; } };
     return { sb, log }; };
   const dup = [{ variant_id: 111, title: 'M', variant_title: 'A', quantity: 1, price: '10' }, { variant_id: 222, title: 'M', variant_title: 'A', quantity: 1, price: '10' }];
@@ -73,7 +73,7 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   const c5 = cmd(); c5.lignes[0].produit = 'autre libellé';
   r = await L.appliquerReliaison(fake().sb, c5, items, corr, async () => c5);
   test('lignes mal alignées : la raison est transmise', r.etat === 'rien' && /alignement/.test(r.message));
-  r = await L.appliquerReliaison(fake().sb, cmd({ lignes: [{ produitId: 'pr11', produit: nom(items[0]) }, { produitId: 'pr22', produit: nom(items[1]) }] }), items, corr, async () => cmd());
+  r = await L.appliquerReliaison(fake().sb, cmd({ lignes: [{ produitId: 'pr11', produit: nom(items[0]), qte: 1, prixUnit: 169 }, { produitId: 'pr22', produit: nom(items[1]), qte: 1, prixUnit: 99 }] }), items, corr, async () => cmd());
   test('commande déjà toute reliée : pas de message', r.etat === 'rien' && r.message === undefined);
   const m1 = L.variantesNonReliees([items[1]], corr, '#1001')[0], m2 = L.variantesNonReliees([items[1]], corr, '#1002')[0];
   test('même variante, deux commandes : MÊME message (alerte stable, pas de réouverture par commande)', m1.message === m2.message && m1.cle === m2.cle);
@@ -101,6 +101,16 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   test('passage : commande livrée = rapport nonEligibles, rien d\'écrit', /non éligible/.test(bi.nonEligible) && !bi.reliee);
   f = fake(); bi = await L.traiterCommandeExistante(f.sb, cmd(), oSh, corr, async () => cmd(), alerteur, true);
   test('passage dryRun : aucune écriture', f.log.updates.length === 0 && /pr11/.test(bi.reliee));
+  // ── avis 5 : pièces déjà découpées, statuts, raison des livrées ──
+  f = fake({ pieces: [{ id: 1 }] }); r = await L.appliquerReliaison(f.sb, cmd(), items, corr, async () => cmd());
+  test('pièces déjà découpées : re-liaison différée, aucune écriture, motif dans le rapport', r.etat === 'rien' && f.log.updates.length === 0 && /pièces déjà découpées/.test(r.message));
+  f = fake({ piecesErreur: true }); r = await L.appliquerReliaison(f.sb, cmd(), items, corr, async () => cmd());
+  test('lecture des pièces en erreur : état erreur, aucune écriture', r.etat === 'erreur' && f.log.updates.length === 0);
+  const livTout = cmd({ statut: 'livré', lignes: [{ produitId: 'pr11', produit: nom(items[0]), qte: 1, prixUnit: 169 }, { produitId: 'pr22', produit: nom(items[1]), qte: 1, prixUnit: 99 }] });
+  r = await L.appliquerReliaison(fake().sb, livTout, items, corr, async () => livTout);
+  test('commande livrée toute reliée : raison transmise au rapport', r.etat === 'rien' && /non éligible/.test(r.message));
+  const srcL = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', '_shared', 'liaison-lignes.ts'), 'utf8');
+  test('verrou d\'écriture : les quatre formes de statut livré/annulé exclues', /"livré","livre","annulé","annule"/.test(srcL));
   // garde-fous dans le code de la fonction
   const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-sync', 'index.ts'), 'utf8');
   test('lecture de correspondance illisible : 503 et aucun import', /status: 503/.test(src) && src.indexOf('status: 503') < src.indexOf('commandesShopify(url)'));
