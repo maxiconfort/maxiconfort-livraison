@@ -70,6 +70,10 @@ begin
 
   -- écriture : verrou des coûts concernés, dans l'ordre (deux passages simultanés s'attendent, le second ne trouve plus rien)
   if p_appliquer then
+    lock table public.produits_revient in share mode;
+    perform 1 from public.commande_pieces q0 where exists (select 1 from public.pieces_couts pc0 where pc0.piece_id = q0.id and pc0.cycle = q0.cycle and pc0.cout_ht is null and pc0.source = 'inconnu')
+       and exists (select 1 from public.commandes cc0 where cc0.id = q0.cmd_id and cc0.date_livraison >= p_depuis and coalesce(cc0.statut, '') in ('livré', 'livre') and cc0.id not like '#TEST%'
+                      and upper(coalesce(nullif(btrim(cc0.transporteur), ''), 'RANOU')) = 'RANOU') order by q0.id for update;
     perform 1 from public.pieces_couts pc
      where pc.cout_ht is null and pc.source = 'inconnu'
        and exists (select 1 from public.commande_pieces q join public.commandes cc on cc.id = q.cmd_id
@@ -235,9 +239,11 @@ begin
   -- écriture : la pièce, son coût figé et le prix de revient de sa fiche sont VERROUILLÉS avant de relire la règle automatique : une liaison
   -- ou un prix qui arriverait entre la vérification et l'écriture attend, puis la règle est revérifiée sur l'état à jour
   if p_appliquer then
+    -- ORDRE DES VERROUS (identique dans les deux fonctions) : prix de revient (table, couvre aussi l'absence de ligne : aucun prix ne peut
+    -- être ajouté ni changé pendant l'écriture), puis la pièce, puis son coût figé
+    lock table public.produits_revient in share mode;
     perform 1 from public.commande_pieces where id = p_piece for update;
     perform 1 from public.pieces_couts where piece_id = p_piece for update;
-    perform 1 from public.produits_revient r where r.produit_id = (select produit_id from public.commande_pieces where id = p_piece) for share;
   end if;
   select qq.id, qq.cmd_id, qq.libelle, qq.cycle, qq.livraison, c.statut, c.date_livraison, c.transporteur, pc.cout_ht, pc.source into q
     from public.commande_pieces qq join public.commandes c on c.id = qq.cmd_id
