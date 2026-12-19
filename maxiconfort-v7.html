@@ -6732,8 +6732,17 @@ function encStockBarresDe(liste) {
 // (ex. 140x190) toujours entière, en gras, puis la désignation abrégée. Pure : { dim, court }.
 function encStockLibelle(nom) {
   var n = String(nom == null ? '' : nom).replace(/\s+/g, ' ').trim();
-  var m = n.match(/(\d{2,3})\s*[x×*]\s*(\d{2,3})(?:\s*cm)?/i);
-  var dim = m ? m[1] + 'x' + m[2] : '';   // 2 à 3 chiffres par côté : au plus 7 caractères (≈ 50 px en gras 12 px), jamais coupée (aucun overflow:hidden sur le libellé)
+  // nombres délimités (1000x200 reste 1000x200), 1 à 4 chiffres par côté ; si plusieurs candidats (« 2 x 140x190 »), on garde le premier dont les deux côtés ont au moins 2 chiffres
+  var re = /(?<![\d.,])(\d{1,4})\s*[x×*]\s*(\d{1,4})(?![\d.,]\d|\d)(?:\s*cm)?/gi, m = null, premier = null, c;
+  for (var i = 0; i <= n.length; i++) {
+    re.lastIndex = i; c = re.exec(n);
+    if (!c) break;
+    if (c.index !== i) { i = c.index; }
+    if (!premier) premier = c;
+    if (c[1].length >= 2 && c[2].length >= 2) { m = c; break; }
+  }
+  m = m || premier;
+  var dim = m ? m[1] + 'x' + m[2] : '';   // 1 à 4 chiffres par côté : au plus 9 caractères (≈ 108 px en gras 12 px, sous les 118 px du libellé), jamais coupée (aucun overflow:hidden sur le libellé)
   var reste = m ? (n.slice(0, m.index) + ' ' + n.slice(m.index + m[0].length)) : n;
   reste = reste.split(/\s[—–-]\s|\s\+\s|,/)[0].replace(/\s+/g, ' ').trim();
   if (m && !reste) reste = n.slice(0, m.index).trim();

@@ -45,11 +45,12 @@ const noms = ['Matelas 90x190 Mémoire de Forme 20cm — Soutien Ferme OEKO-TEX'
 const dims = ['90x190', '160x200', '140x190', '140x190', '140x200', '90x200', '160x200'];
 noms.forEach((n, i) => { const l = F.lib(n); test('dimension gardée entière : ' + n.slice(0, 30) + ' → ' + l.dim + ' / ' + l.court, l.dim === dims[i] && l.court.length <= 18 && l.court.length > 0, l); });
 test('nom sans dimension : désignation seule (≤ 28 car.)', F.lib('Lit sans taille indiquée dans le nom du produit').dim === '' && F.lib('Lit sans taille indiquée dans le nom du produit').court.length <= 28);
+[['Matelas 1000x200 spécial', '1000x200'], ['Lit 9x2 test', '9x2'], ['Pièce 90 x 190 cm', '90x190'], ['Lot de 2 x 140x190', '140x190'], ['Réf 12345x200', ''], ['Réf 1,5x2', ''], ['Réf A140x190B', '140x190']].forEach(([n, att]) => { const r = F.lib(n); test('délimitation : « ' + n + ' » → « ' + r.dim + ' » (attendu « ' + att + ' »)', r.dim === att, r); });
 test('nom vide / nul : aucune erreur', F.lib('').court === '' && F.lib(null).dim === '');
 const hl = F.html([{ id: 'z', nom: 'Matelas 140x190 Mémoire de Forme 20cm — Soutien Ferme', cat: 'Matelas', stock: 3, seuil: 1 }], '');
 test('le HTML contient la dimension en gras sur sa propre ligne', />140x190<\/span>/.test(hl) && /font-weight:800;color:var\(--text\)">140x190/.test(hl));
 const hz = F.html([{ id: 'z', nom: 'Lit 200x200 Blanc', cat: 'Lit', stock: 1, seuil: 1 }], '');
 const lab = (hz.match(/writing-mode:vertical-rl[^"]*"/) || [''])[0];
 test('libellé : aucune coupure (pas de overflow:hidden), hauteur minimale ≥ plus longue dimension', !/overflow:hidden/.test(lab) && /overflow:visible/.test(lab) && /min-height:118px/.test(lab), lab);
-test('plus longue dimension possible (200x200 = 7 car. × 12 px = 84 px) tient dans 118 px', F.lib('Lit 999x999').dim.length * 12 <= 118);
+test('plus longue dimension possible (200x200 = 7 car. × 12 px = 84 px) tient dans 118 px', F.lib('Lit 9999x9999').dim.length * 12 <= 118);
 console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
