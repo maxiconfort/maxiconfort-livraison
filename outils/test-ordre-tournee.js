@@ -142,6 +142,16 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('résultat dans un AUTRE code postal que celui de l\'adresse : refusé', !L.resultatNominatimPrecis(nom(30, '75001'), '10 rue X, 77400 Lagny'));
   test('AVIS CODEX : adresse AVEC code postal et résultat SANS code postal : refusé', !L.resultatNominatimPrecis({ lat: '48.8', lon: '2.5', place_rank: 26, address: { road: 'Rue X' } }, '1 rue X 77400 Lagny'));
   test('adresse SANS code postal : un résultat sans code postal reste accepté (rien à comparer)', L.resultatNominatimPrecis({ lat: '48.8', lon: '2.5', place_rank: 30, address: { road: 'Rue X' } }, '1 rue X Lagny'));
+  // Secours BAN (essai à blanc du 20/12 : #2377 jugée introuvable)
+  const ban = (type, score, cp) => ({ geometry: { coordinates: [2.197229, 48.944354] }, properties: { type, score, postcode: cp } });
+  test('BAN : numéro de rue, score 0,96, même code postal : acceptée', L.resultatBanPrecis(ban('housenumber', 0.96, '78500'), '28 Promenade Maxime Gorki, 78500 Sartrouville'));
+  test('BAN : adresse avec complément (bâtiment, digicode), score 0,54 : acceptée', L.resultatBanPrecis(ban('housenumber', 0.54, '78500'), '28 Promenade Maxime Gorki, 78500 Sartrouville, Bat B 3e étage digicode 1234'));
+  test('BAN : rue seule (street) acceptée ; commune (municipality) ou lieu-dit (locality) refusés', L.resultatBanPrecis(ban('street', 0.7, '78500'), '78500 Sartrouville') && !L.resultatBanPrecis(ban('municipality', 0.9, '78500'), 'Sartrouville 78500') && !L.resultatBanPrecis(ban('locality', 0.9, '78500'), 'Sartrouville 78500'));
+  test('BAN : score trop faible (< 0,5) refusé', !L.resultatBanPrecis(ban('housenumber', 0.49, '78500'), '28 rue X, 78500 Sartrouville'));
+  test('BAN : AUTRE code postal que celui de l\'adresse : refusé', !L.resultatBanPrecis(ban('housenumber', 0.9, '75001'), '28 rue X, 78500 Sartrouville'));
+  test('BAN : adresse avec code postal et résultat SANS code postal : refusé ; adresse sans code postal : accepté', !L.resultatBanPrecis(ban('housenumber', 0.9, undefined), '28 rue X, 78500 Sartrouville') && L.resultatBanPrecis(ban('housenumber', 0.9, undefined), '28 rue X Sartrouville'));
+  test('BAN : réponse vide, mal formée ou coordonnées absentes : refusée', !L.resultatBanPrecis(null, 'x') && !L.resultatBanPrecis({}, 'x') && !L.resultatBanPrecis({ geometry: { coordinates: [] }, properties: { type: 'housenumber', score: 1 } }, 'x') && !L.resultatBanPrecis({ geometry: { coordinates: ['a', 'b'] }, properties: { type: 'housenumber', score: 1 } }, 'x'));
+  test('index.ts : le secours BAN n\'est appelé qu\'après un échec de Nominatim et ne fait aucune écriture', /if \(!c\) c = await ban\(adresse\)/.test(fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8')) && !/PATCH|POST/.test(fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8').split('async function ban')[1].split('async function geocoder(')[0]));
   test('résultat vide, sans coordonnées ou sans rang : refusé', !L.resultatNominatimPrecis(null, 'x') && !L.resultatNominatimPrecis({ lat: 'a', lon: 'b', place_rank: 30 }, 'x') && !L.resultatNominatimPrecis({ lat: '48', lon: '2' }, 'x'));
 
   console.log('\n3 quater. FENÊTRE HORAIRE LOCALE (été / hiver) ET SIGNATURE COMPLÈTE');

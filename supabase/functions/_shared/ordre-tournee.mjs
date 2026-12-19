@@ -67,6 +67,22 @@ export function resultatNominatimPrecis(r, adresse) {
   return true;
 }
 
+// 20/12/2026 (essai à blanc de la nuit : #2377 « 28 Promenade Maxime Gorki, 78500 Sartrouville » jugée introuvable) : Nominatim ne trouve rien dès que
+// l'adresse contient un complément (bâtiment, étage, digicode, résidence, téléphone). SECOURS : la Base Adresse Nationale (api-adresse.data.gouv.fr), qui
+// tolère ces compléments. Même exigence de précision : numéro de rue ou rue (jamais une commune), score >= 0,5, et si l'adresse contient un code postal
+// le résultat doit renvoyer le MÊME. f = une « feature » de la réponse GeoJSON.
+export function resultatBanPrecis(f, adresse) {
+  if (!f || !f.properties || !f.geometry || !Array.isArray(f.geometry.coordinates)) return false;
+  const [lng, lat] = f.geometry.coordinates.map(Number);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  const p = f.properties;
+  if (p.type !== 'housenumber' && p.type !== 'street') return false;
+  if (!(Number(p.score) >= 0.5)) return false;
+  const cp = String(adresse || '').match(/\b\d{5}\b/);
+  if (cp && String(p.postcode || '').replace(/\s/g, '') !== cp[0]) return false;
+  return true;
+}
+
 // Distance à vol d'oiseau (km) et temps de repli quand le service de routes ne répond pas (×1,3 route, 35 km/h en ville).
 export function distanceKm(a, b) {
   const R = 6371, rad = Math.PI / 180;

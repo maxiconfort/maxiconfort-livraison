@@ -16,7 +16,7 @@
 // ════════════════════════════════════════════════════════════════════
 // deno-lint-ignore-file no-explicit-any
 import { appelInterne, refus, EN_TETES_AUTORISES } from '../_shared/controle-appelant.ts';
-import { jourParis, minutesParis, resultatNominatimPrecis, resultatNominatimCommune, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
+import { jourParis, minutesParis, resultatNominatimPrecis, resultatNominatimCommune, resultatBanPrecis, fenetreOuverte } from '../_shared/ordre-tournee.mjs';
 import { traiterTournee } from '../_shared/ordre-tournee-service.mjs';
 
 const SB_URL = Deno.env.get('SUPABASE_URL') || '';
@@ -44,7 +44,21 @@ async function nominatim(q: string, adresse: string, commune = false): Promise<{
   return null;
 }
 // Adresse précise seulement (1 requête/seconde exigée par Nominatim). Jamais de repli sur le centre de la commune.
-async function geocoder(adresse: string) { const c = await nominatim(adresse + ', France', adresse); await attendre(1100); return c; }
+// Secours (20/12/2026) : Base Adresse Nationale, tolérante aux compléments (bâtiment, étage, digicode…) qui font échouer Nominatim.
+async function ban(adresse: string): Promise<{ lat: number; lng: number } | null> {
+  try {
+    const r = await fetch('https://api-adresse.data.gouv.fr/search/?limit=1&q=' + encodeURIComponent(adresse), { signal: AbortSignal.timeout(15000) });
+    const d = await r.json();
+    const f = d && Array.isArray(d.features) ? d.features[0] : null;
+    if (f && resultatBanPrecis(f, adresse)) return { lat: Number(f.geometry.coordinates[1]), lng: Number(f.geometry.coordinates[0]) };
+  } catch (_e) { /* null */ }
+  return null;
+}
+async function geocoder(adresse: string) {
+  let c = await nominatim(adresse + ', France', adresse); await attendre(1100);
+  if (!c) c = await ban(adresse);   // jamais d'écriture : seulement une coordonnée plus sûre pour l'ordre ; refus si la précision n'est pas là
+  return c;
+}
 // Domicile du livreur (saisi au niveau de la commune, ex. « Conflans-Sainte-Honorine, France ») : une commune suffit, c'est un point d'arrivée indicatif.
 async function geocoderDomicile(adresse: string) { const c = await nominatim(/france/i.test(adresse) ? adresse : adresse + ', France', adresse, true); await attendre(1100); return c; }
 
