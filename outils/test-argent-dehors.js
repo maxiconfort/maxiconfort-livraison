@@ -90,7 +90,7 @@ test('solde illisible ou date du relevé absente / dans le futur : refusé', [ {
 test('versement au statut inconnu, sans montant ou en double : à vérifier et NON compté (le total reste le solde)', (() => { const e = sh({ ...S0, versements: [ { id: 'a', statut: 'bizarre', montant: 100 }, { id: 'b', statut: 'scheduled' }, { id: 'c', statut: 'scheduled', montant: 50 }, { id: 'c', statut: 'scheduled', montant: 50 } ] }); return e.ok && e.versements.length === 1 && e.aVerifier.length === 3 && e.total === 420.5 && /au total, qui vient du solde seul/.test(shHtml({ ...S0, versements: [ { statut: 'bizarre', montant: 100 } ] })); })());
 test('solde négatif −30 € avec 100 € annoncés : dû 0 € (jamais un dû négatif, jamais 100 €) et signalé à part ; solde 0 = 0 €', (() => { const e = sh({ ...S0, solde: -30, versements: [ { id: 'x', statut: 'scheduled', montant: 100 } ] }); const hh = shHtml({ ...S0, solde: -30, versements: [ { id: 'x', statut: 'scheduled', montant: 100 } ] }); return e.total === 0 && e.negatif && /Solde négatif/.test(hh) && sh({ ...S0, solde: 0, versements: [] }).total === 0; })());
 test('ligne invalide puis ligne valide de même identifiant : la valide est comptée (avis sur eeed324, point 2)', (() => { const e = sh({ ...S0, versements: [ { id: 'z', statut: 'scheduled' }, { id: 'z', statut: 'scheduled', montant: 80 } ] }); return e.versements.length === 1 && e.versements[0].montant === 80 && e.aVerifier.length === 1; })());
-test('« enRetard » facultatif : affiché à part, plafonné au solde, jamais additionné', (() => { const e = sh({ ...S0, enRetard: 5235.16 }); const e2 = sh({ ...S0, enRetard: 100 }); return e.enRetard === 420.5 && e2.enRetard === 100 && e2.total === 420.5 && /déjà passée/.test(shHtml({ ...S0, enRetard: 100 })) && sh(S0).enRetard === 0; })());
+test('« enRetard » facultatif : affiché à part, jamais additionné ; plus grand que le solde = incohérence signalée (plus de plafonnement silencieux)', (() => { const e = sh({ ...S0, enRetard: 5235.16 }); const e2 = sh({ ...S0, enRetard: 100 }); return e.enRetard === 0 && e.enRetardIncoherent === true && e2.enRetard === 100 && e2.total === 420.5 && /déjà passée/.test(shHtml({ ...S0, enRetard: 100 })) && sh(S0).enRetard === 0; })());
 test('chiffre de plus de 6 h : signalé « ancien » ; récent : non', sh(S0, Date.parse('2026-12-18T02:00:00Z')).perime === true && sh(S0).perime === false && /Chiffre ancien/.test(shHtml(S0, Date.parse('2026-12-18T02:00:00Z'))));
 test('le dû Shopify n\'entre pas dans le dû Leboncoin (deux totaux séparés)', calc(J).total === 1478.5);
 test('sbLoadParametres range parametres.shopify_a_recevoir', /if \(r\.cle === 'shopify_a_recevoir'\) _shopifyARecevoir = r\.valeur;/.test(html));
@@ -110,6 +110,14 @@ test('versements annoncés plus gros que le solde (850,25 > 420,50) : incohéren
   const bad = shHtml(S0), e = sh(S0), okc = { ...S0, versements: [ { id: 'a', date: '2026-12-18', statut: 'scheduled', montant: 100 }, { id: 'b', date: '2026-12-19', statut: 'in_transit', montant: 50 } ] };
   const good = shHtml(okc), g = sh(okc);
   return e.incoherent === true && e.somme === 850.25 && e.total === 420.5 && /Incohérence/.test(bad) && !/déjà compris/.test(bad) && g.incoherent === false && g.somme === 150 && /déjà compris/.test(good) && !/Incohérence/.test(good);
+})());
+test('incohérence (versements > solde, ou « en retard » > solde) : le dû est présenté comme INCERTAIN, jamais comme un fait ; cas cohérent : aucune mention (avis sur c76663e)', (() => {
+  const e1 = sh(S0), h1 = shHtml(S0);
+  const S2 = { ...S0, versements: [], enRetard: 9000 }; const e2 = sh(S2), h2 = shHtml(S2);
+  const S3 = { ...S0, versements: [], enRetard: 100 }; const e3 = sh(S3), h3 = shHtml(S3);
+  return e1.incoherent && /à vérifier\)/.test(h1) && /incertain : /.test(h1)
+    && e2.enRetardIncoherent === true && e2.enRetard === 0 && e2.enRetardBrut === 9000 && e2.total === 420.5 && /à vérifier\)/.test(h2) && /Incohérence : « en retard »/.test(h2) && /incertain : /.test(h2)
+    && e3.enRetardIncoherent === false && e3.enRetard === 100 && !/incertain/.test(h3) && !/à vérifier\)/.test(h3);
 })());
 test('aucune ligne Shopify n\'est ajoutée au chiffre d\'affaires ni aux encaissements (le texte l\'indique)', /n\\'est pas compté dans le chiffre d\\'affaires ni dans les encaissements/.test(html));
 test('dû = « Paiement en attente » seulement : 199 + 1279,50 = 1478,50', C.ok && C.total === 1478.5 && C.nb === 2, C);
