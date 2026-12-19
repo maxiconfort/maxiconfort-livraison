@@ -163,6 +163,16 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
     && (await enr('admin', '#SAV6666666', '#2266', 'pc1', 'Matelas', 1, 60, 'pe140', 259, 0, 'a_remettre')).ok === true, r);
   r = await enr('admin', '#SAV6666666', '#2266', '', 'Sommier à contrôler', 1, 0, 'pe140', 259, 0, 'a_controler');
   test('« à contrôler » sans fiche : refusé (il ne pourrait jamais être remis en stock)', r.ok === false && r.erreur === 'produit_repris_requis', r);
+  // avis chatgpt-review sur 9f79c6d : produit et quantité repris rapprochés de la commande d'origine
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison, ref_marketplace, origine) values ('#2267', 'Client fictif', '[{\"produitId\":\"pm90\",\"qte\":1}]'::jsonb, 300, 'Livreur-A', 'RANOU', 'livré', '2026-12-10', '2267', 'Appel direct'), ('#SAV7777777', 'Client fictif', '[{\"produitId\":\"pe140\",\"qte\":1,\"prixUnit\":259}]'::jsonb, 259, 'Livreur-A', 'RANOU', 'en-attente', '2026-12-22', '#2267', 'SAV - Échange'), ('#SAV7777778', 'Client fictif', '[{\"produitId\":\"pe140\",\"qte\":1,\"prixUnit\":259}]'::jsonb, 259, 'Livreur-A', 'RANOU', 'en-attente', '2026-12-22', '#2267', 'SAV - Échange')");
+  r = await enr('admin', '#SAV7777777', '#2267', 'pc1', 'Produit jamais vendu', 1, 0, 'pe140', 259, 0, 'a_remettre');
+  test('produit repris absent de la commande d\'origine : refusé', r.ok === false && r.erreur === 'produit_repris_hors_origine', r);
+  r = await enr('admin', '#SAV7777777', '#2267', 'pm90', 'Matelas vendu', 2, 0, 'pe140', 259, 0, 'a_remettre');
+  test('quantité reprise supérieure à la quantité vendue (2 > 1) : refusée', r.ok === false && r.erreur === 'quantite_reprise_superieure_origine', r);
+  r = await enr('admin', '#SAV7777777', '#2267', 'pm90', 'Matelas vendu', 1, 0, 'pe140', 259, 0, 'a_remettre');
+  test('produit vendu, quantité 1 : accepté', r.ok === true, r);
+  r = await enr('admin', '#SAV7777778', '#2267', 'pm90', 'Matelas vendu', 1, 0, 'pe140', 259, 0, 'a_remettre');
+  test('quantité CUMULÉE sur deux SAV de la même origine (1 + 1 > 1) : refusée', r.ok === false && r.erreur === 'quantite_reprise_superieure_origine', r);
   console.log('\n5. AJUSTEMENT DE CA ET COÛT RÉCUPÉRÉ');
   await q(P, "update public.commandes set date_livraison = '2026-12-20' where id = '#SAV1234567'");
   r = (await un('collab', "select public.liv_sav_ajustement('2026-12-01', '2026-12-20') as r")).r;
@@ -207,7 +217,7 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   await db.exec('reset role');
   test('retour arrière exécuté tel quel', er === null, er);
   test('après retour arrière : table et fonctions absentes, commandes et stock intacts', (await un(P, "select (select count(*)::int from pg_proc where proname like 'liv_sav_%') as f, (select count(*)::int from pg_class where relname = 'sav_echanges') as t")).f === 0
-    && (await un(P, "select count(*)::int n from public.commandes where id like '#SAV%'")).n === 8 && await stock('pm90') === 11);
+    && (await un(P, "select count(*)::int n from public.commandes where id like '#SAV%'")).n === 10 && await stock('pm90') === 11);
   await db.exec('set role l41i_postgres'); er = null; try { await db.exec(sql); } catch (x) { er = x.message; } await db.exec('reset role');
   test('nouvelle application après le retour arrière : sans erreur', er === null, er);
 

@@ -68,7 +68,7 @@ revoke all on public.sav_echanges_journal from public, anon, authenticated;
 create or replace function public.liv_sav_echange_enregistrer(p_cmd_sav text, p_cmd_origine text, p_repris_produit text, p_repris_libelle text,
   p_qte integer, p_credit numeric, p_livre_produit text, p_prix_livre numeric, p_frais numeric, p_retour text default 'a_remettre') returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare v_role text := public.session_role(); s record; o record; e record; v_retour text := coalesce(nullif(p_retour, ''), 'a_remettre');
+declare v_role text := public.session_role(); s record; o record; e record; v_retour text := coalesce(nullif(p_retour, ''), 'a_remettre'); v_nid integer; v_tot integer; v_max integer;
 begin
   if v_role is null then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
   if v_role not in ('admin', 'collab') then return json_build_object('ok', false, 'erreur', 'droits_insuffisants'); end if;
@@ -89,10 +89,25 @@ begin
   if not exists (select 1 from jsonb_array_elements(s.lignes) l where l ->> 'produitId' = p_livre_produit and abs(coalesce((l ->> 'prixUnit')::numeric, 0) - p_prix_livre) <= 0.01)
      and not exists (select 1 from public.produits pp where pp.id = p_livre_produit and abs(coalesce(pp.prix, 0) - p_prix_livre) <= 0.01) then
     return json_build_object('ok', false, 'erreur', 'prix_livre_incoherent'); end if;
-  select id, prix into o from public.commandes where id = p_cmd_origine;
+  select id, prix, lignes into o from public.commandes where id = p_cmd_origine;
   if not found then return json_build_object('ok', false, 'erreur', 'origine_introuvable'); end if;
   if s.ref_marketplace is distinct from p_cmd_origine then return json_build_object('ok', false, 'erreur', 'origine_differente'); end if;
   if p_credit > coalesce(o.prix, 0) then return json_build_object('ok', false, 'erreur', 'credit_superieur_commande'); end if;
+  -- Le produit repris doit correspondre à la commande d'ORIGINE (la fiche ou un composant de ses lignes) et la quantité reprise cumulée ne peut pas dépasser la quantité vendue.
+  -- Origine sans produit identifié (ancienne commande en texte libre) ou sans ligne : non vérifiable, on ne bloque pas (limite connue).
+  if coalesce(p_repris_produit, '') <> '' and jsonb_typeof(o.lignes) = 'array' then
+    select count(*) filter (where l ->> 'produitId' is not null), coalesce(sum(coalesce(nullif(l ->> 'qte', '')::integer, 1)), 0) into v_nid, v_tot from jsonb_array_elements(o.lignes) l;
+    if v_nid > 0 then
+      select coalesce(sum(coalesce(nullif(l ->> 'qte', '')::integer, 1)), 0) into v_max from jsonb_array_elements(o.lignes) l
+       where l ->> 'produitId' = p_repris_produit
+          or exists (select 1 from public.produits pp, jsonb_array_elements(case when jsonb_typeof(pp.composants) = 'array' then pp.composants else '[]'::jsonb end) c
+                      where pp.id = l ->> 'produitId' and c ->> 'id' = p_repris_produit);
+      if v_max = 0 then return json_build_object('ok', false, 'erreur', 'produit_repris_hors_origine'); end if;
+    else v_max := v_tot; end if;
+    if v_max > 0 and coalesce(p_qte, 1) + coalesce((select sum(x.qte_repris) from public.sav_echanges x join public.commandes cx on cx.id = x.cmd_sav
+         where x.cmd_origine = p_cmd_origine and x.cmd_sav <> p_cmd_sav and x.produit_repris_id = p_repris_produit and coalesce(cx.statut, '') not in ('annulé', 'annule')), 0) > v_max then
+      return json_build_object('ok', false, 'erreur', 'quantite_reprise_superieure_origine'); end if;
+  end if;
   -- CUMUL : tous les échanges d'une même commande d'origine ensemble ne peuvent pas créditer plus que son prix
   if p_credit + coalesce((select sum(x.credit_ttc) from public.sav_echanges x join public.commandes cx on cx.id = x.cmd_sav
        where x.cmd_origine = p_cmd_origine and x.cmd_sav <> p_cmd_sav and coalesce(cx.statut, '') not in ('annulé', 'annule')), 0) > coalesce(o.prix, 0) + 0.005 then

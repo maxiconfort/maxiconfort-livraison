@@ -15074,7 +15074,16 @@ function savEchFileCorriger(cmd) {
   savEchFileEcrire(l.map(function(y){ if (y.p_cmd_sav !== cmd) return y; var z = Object.assign({}, y, { p_credit: c, p_frais: f, p_retour: e }); delete z.refus; return z; }));
   savEchangesRejouer(true); var p = finGetRange(); finAjustementSav(p.du, p.au);
 }
-function savEchFileAbandonner(cmd) { if (!confirm('Abandonner le détail de l\'échange ' + cmd + ' ? (la commande SAV reste ; crédit, frais et retour en stock ne seront pas enregistrés)')) return; savEchFileRetirer(cmd); var p = finGetRange(); finAjustementSav(p.du, p.au); }
+// Abandon : seulement si la base confirme que la commande SAV n'existe PAS (réponse « sav_introuvable ») ; sinon le détail reste (il serait irrécupérable). Réseau coupé = pas d'abandon.
+async function savEchFileAbandonner(cmd) {
+  var x = savEchFileLire().filter(function(y){ return y.p_cmd_sav === cmd; })[0]; if (!x) return;
+  if (!confirm('Abandonner le détail de l\'échange ' + cmd + ' ? La base va d\'abord vérifier que cette commande SAV n\'existe pas.')) return;
+  var r = await dropRpc('liv_sav_echange_enregistrer', savEchParams(x)), v = savEchVerdict(r);
+  if (v === 'ok') { savEchFileRetirer(cmd); toast('Ce détail venait d\'être enregistré par la base : rien à abandonner', 'ok'); }
+  else if (r && r.corps && r.corps.erreur === 'sav_introuvable') { savEchFileRetirer(cmd); toast('Détail abandonné (la commande SAV n\'existe pas en base)', 'ok'); }
+  else toast('Abandon REFUSÉ : la commande SAV existe (ou la vérification est impossible). Utilise « Corriger » : le détail reste gardé.', 'err');
+  var p = finGetRange(); finAjustementSav(p.du, p.au);
+}
 // Verdict d'une réponse de la base : 'ok' (enregistré), 'attente' (réessayer : réseau, commande pas encore arrivée, migration pas appliquée, panne), 'refus' (définitif)
 function savEchVerdict(r) {
   if (!r || r.reseau) return 'attente';
@@ -18459,7 +18468,7 @@ async function finAjustementSav(du, au) {
   var _mon = ++_finAjustSeq; // une réponse d'une période dépassée est ignorée (jamais écrite dans l'encart)
   if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; return; }
   var _att = savEchFileLire(), _attHtml = _att.length ? '<div class="card" style="padding:12px;margin-bottom:10px;border:1.5px solid #BA7517"><div style="font-size:13px;font-weight:800;margin-bottom:6px">⏳ Détails d\'échange SAV pas encore enregistrés (' + _att.length + ')</div>' + _att.map(function(x){
-      return '<div style="font-size:12px;padding:4px 0;border-top:1px solid var(--brd)">' + arrEsc(x.p_cmd_sav) + ' · crédit ' + arrEsc(x.p_credit) + ' € · frais ' + arrEsc(x.p_frais) + ' € · ' + (x.refus ? '<strong style="color:#A32D2D">refusé par la base : ' + arrEsc(x.refus) + '</strong> <button class="btn btn-sm" onclick="savEchFileCorriger(\'' + arrEsc(x.p_cmd_sav) + '\')">Corriger</button> <button class="btn btn-sm" onclick="savEchFileReprendre(\'' + arrEsc(x.p_cmd_sav) + '\')">Réessayer</button> <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>' : 'en attente d\'envoi (réessai automatique ; si la commande n\'a jamais été enregistrée, abandonne) <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>') + '</div>'; }).join('') + '</div>' : '';
+      return '<div style="font-size:12px;padding:4px 0;border-top:1px solid var(--brd)">' + arrEsc(x.p_cmd_sav) + ' · crédit ' + arrEsc(x.p_credit) + ' € · frais ' + arrEsc(x.p_frais) + ' € · ' + (x.refus ? '<strong style="color:#A32D2D">refusé par la base : ' + arrEsc(x.refus) + '</strong> <button class="btn btn-sm" onclick="savEchFileCorriger(\'' + arrEsc(x.p_cmd_sav) + '\')">Corriger</button> <button class="btn btn-sm" onclick="savEchFileReprendre(\'' + arrEsc(x.p_cmd_sav) + '\')">Réessayer</button> <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>' : 'en attente d\'envoi (réessai automatique ; si la commande n\'a jamais été enregistrée, tu peux abandonner : la base vérifie) <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>') + '</div>'; }).join('') + '</div>' : '';
   el.innerHTML = _attHtml;
   var r = await dropRpc('liv_sav_ajustement', { p_du: du, p_au: au });
   if (_mon !== _finAjustSeq) return;

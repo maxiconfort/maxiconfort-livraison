@@ -44,7 +44,8 @@ test('réponse d\'ajustement d\'une période dépassée ignorée (numéro de req
 // simulation : deux lectures qui se terminent dans le désordre → la dernière demandée gagne
 (function(){ var seq = 0, ecrit = null; function lire(periode, delai, fin){ var mon = ++seq; return new Promise(function(res){ setTimeout(function(){ if (mon !== seq) return res(); ecrit = periode; res(); }, delai); }); }
   Promise.all([lire('novembre', 30), lire('décembre', 5)]).then(function(){ test('simulation : décembre (dernier demandé) résolu avant novembre → écran = décembre', ecrit === 'décembre', ecrit); }); })();
-test('détail en attente : « Abandonner » proposé aussi tant que la base n\'a pas confirmé', /si la commande n\\'a jamais été enregistrée, abandonne/.test(html));
+test('détail en attente : « Abandonner » proposé aussi tant que la base n\'a pas confirmé', /si la commande n\\'a jamais été enregistrée, tu peux abandonner/.test(html));
 test('frais propres à l\'intervention rétablis en quittant « Échange »', /_savFraisAvantEchange = _fe\.value/.test(html) && /_fe\.value = \(_savFraisAvantEchange/.test(html));
 test('fiche du produit repris exigée pour « à remettre » ET « à contrôler »', /_echRetour !== 'non_repris' && !_echFiche/.test(html));
+test('abandon : seulement si la base répond « sav_introuvable » ; sinon le détail reste', /async function savEchFileAbandonner\(cmd\)/.test(html) && /erreur === 'sav_introuvable'\) \{ savEchFileRetirer\(cmd\)/.test(html) && /Abandon REFUSÉ/.test(html));
 setTimeout(function(){ console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0); }, 100);
