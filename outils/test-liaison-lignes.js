@@ -111,6 +111,8 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   test('commande livrée toute reliée : raison transmise au rapport', r.etat === 'rien' && /non éligible/.test(r.message));
   const srcL = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', '_shared', 'liaison-lignes.ts'), 'utf8');
   test('verrou d\'écriture : les quatre formes de statut livré/annulé exclues', /"livré","livre","annulé","annule"/.test(srcL));
+  f = fake({ pieces: [{ id: 1 }] }); r = await L.appliquerReliaison(f.sb, cmd(), items, corr, async () => cmd(), true);
+  test('dryRun : une commande aux pièces déjà découpées est refusée comme au passage réel', r.etat === 'rien' && /pièces déjà découpées/.test(r.message) && f.log.updates.length === 0);
   // garde-fous dans le code de la fonction
   const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-sync', 'index.ts'), 'utf8');
   test('lecture de correspondance illisible : 503 et aucun import', /status: 503/.test(src) && src.indexOf('status: 503') < src.indexOf('commandesShopify(url)'));

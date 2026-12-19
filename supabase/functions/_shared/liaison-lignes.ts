@@ -102,7 +102,13 @@ export async function appliquerReliaison(sb: any, enBase: any, lineItems: any[],
   let rl = relierLignesExistantes(cible, lineItems, corr);
   if (!rl.modifie) return { etat: 'rien', reliees: [], message: rl.raison || (rl.restantes.length ? 'variante sans correspondance certaine' : undefined) };
   if (alignementAmbigu(lineItems)) return { etat: 'rien', reliees: [], message: 'alignement ambigu (libellés identiques, variantes différentes) : non relié' };
-  if (dryRun) return { etat: 'fait', reliees: rl.reliees };
+  if (dryRun) {
+    // Aperçu : mêmes lectures que le passage réel (pièces déjà découpées), seule l'écriture est sautée.
+    const { data: pa, error: eA } = await sb.from('commande_pieces').select('id').eq('cmd_id', cible.id).limit(1);
+    if (eA) return { etat: 'erreur', reliees: [], message: String(eA.message || eA) };
+    if (pa && pa.length) return { etat: 'rien', reliees: [], message: 'pièces déjà découpées (provenance/achat) : re-liaison différée, à régulariser avec le découpage' };
+    return { etat: 'fait', reliees: rl.reliees };
+  }
   for (let essai = 0; essai < 3; essai++) {
     // Pièces déjà découpées (provenance/achat déclarés) : l'empreinte des lignes changerait et invaliderait le découpage
     // (041 « decoupage_perime ») : re-liaison différée, à régulariser à la main avec le découpage.
