@@ -34,8 +34,10 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-sync', 'index.ts'), 'utf8');
   test('lecture de correspondance illisible : 503 et aucun import', /status: 503/.test(src) && src.indexOf('status: 503') < src.indexOf('commandesShopify(url)'));
   test('curseur non avancé quand la lecture est illisible (retour avant setLastSync)', src.indexOf('status: 503') < src.indexOf('await setLastSync('));
-  test('re-liaison : verrou sur updated_at, statut et stock_deduit', /\.eq\('updated_at', enBase\.updated_at\)/.test(src) && /stock_deduit\.is\.null,stock_deduit\.eq\.false/.test(src) && /"livré","annulé"/.test(src));
+  test('re-liaison : verrou sur updated_at, statut et stock_deduit', /\.eq\('updated_at', cible\.updated_at\)/.test(src) && /stock_deduit\.is\.null,stock_deduit\.eq\.false/.test(src) && /"livré","annulé"/.test(src));
   test('aucune liaison par le nom dans shopify-sync', !/l040_trouver_produit|ilike|\.like\(/.test(src));
   test('alertes en dryRun : rien n\'est écrit', /async function alerter[\s\S]{0,200}if \(dryRun\) return;/.test(src));
+  test('alerte récidive : message nouveau = alerte rouverte (vue_at remis à vide)', /vue_at: null/.test(src) && /ex\[0\]\.message === message/.test(src) && !/ignoreDuplicates/.test(src));
+  test('re-liaison perdue : nouvelle lecture, 3 essais, curseur non avancé', /essai < 3/.test(src) && /aReessayer = true/.test(src) && /!jours && !aReessayer\) await setLastSync/.test(src));
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
 })();

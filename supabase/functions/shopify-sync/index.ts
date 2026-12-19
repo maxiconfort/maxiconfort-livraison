@@ -209,7 +209,11 @@ function mapShopifyToCmd(o: any, appId: string, corr: Correspondance) {
 async function alerter(cle: string, message: string, cmdId: string | null, dryRun: boolean): Promise<void> {
   if (dryRun) return;
   try {
-    const { error } = await sb.from('drop_alertes').upsert({ type: 'a_regulariser', cle, cmd_id: cmdId, message }, { onConflict: 'type,cle', ignoreDuplicates: true });
+    // Même clé ET même message : rien à faire (une alerte déjà vue le reste). Message nouveau (autre commande, autre jour) :
+    // l'alerte est mise à jour et ROUVERTE (vue_at remis à vide) pour qu'une récidive ne passe jamais inaperçue.
+    const { data: ex } = await sb.from('drop_alertes').select('message').eq('type', 'a_regulariser').eq('cle', cle).limit(1);
+    if (ex && ex.length && ex[0].message === message) return;
+    const { error } = await sb.from('drop_alertes').upsert({ type: 'a_regulariser', cle, cmd_id: cmdId, message, cree_at: new Date().toISOString(), vue_par: null, vue_at: null }, { onConflict: 'type,cle' });
     if (error) console.error('alerte non écrite', cle, error.message);
   } catch (e: any) { console.error('alerte non écrite', cle, e?.message || e); }
 }
@@ -343,7 +347,7 @@ Deno.serve(async (req: Request) => {
     if (errCorr) {
       // v7.1 : lecture illisible = AUCUN import (jamais de lignes sans produit en silence) ; curseur non avancé, repassera au prochain tour
       result.correspondanceErreur = errCorr;
-      await alerter('correspondance_illisible', 'Lecture de stock_correspondance impossible : import des commandes du site suspendu (' + errCorr.slice(0, 120) + ').', null, dryRun);
+      await alerter('correspondance_illisible', 'Lecture de stock_correspondance impossible : import des commandes du site suspendu (' + new Date().toISOString().slice(0, 10) + ' : ' + errCorr.slice(0, 120) + ').', null, dryRun);
       return new Response(JSON.stringify({ error: 'stock_correspondance illisible : import suspendu', detail: errCorr, ...result }),
         { status: 503, headers: { 'Content-Type': 'application/json' } });
     }
@@ -372,6 +376,7 @@ Deno.serve(async (req: Request) => {
     // On lit le max UNE fois, puis on incrémente localement pour chaque NOUVELLE commande.
     let prochainNum = (await maxNumeroCommande()) + 1;
     const aImporter: string[] = []; // dryRun : ce qui serait importé
+    let aReessayer = false; // v7.1 : une re-liaison perdue (course avec l'appli) empêche d'avancer le curseur
 
     // 3. Pour chaque commande, mapper + upsert si pas deja en BD
     for (const o of orders) {
@@ -410,12 +415,23 @@ Deno.serve(async (req: Request) => {
           const rl = relierLignesExistantes(enBase, o.line_items || [], corr);
           if (rl.modifie) {
             if (!dryRun) {
-              const { data: maj, error } = await sb.from('commandes').update({ lignes: rl.lignes, updated_at: new Date().toISOString() })
-                .eq('id', enBase.id).eq('updated_at', enBase.updated_at).or('stock_deduit.is.null,stock_deduit.eq.false')
-                .not('statut', 'in', '("livré","annulé")').select('id');
-              if (error) { result.errors++; result.errorDetails.push(`${o.name}: re-liaison : ${error.message}`); }
-              else if (maj && maj.length) result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rl.reliees.join(' ; '));
-              else result.nonEligibles.push(`${enBase.id} (site ${o.name}) : modifiée entre-temps, re-liaison reportée`);
+              // Une modification de l'appli entre la lecture et l'écriture fait perdre la course : on relit et on réessaie (3 fois) ;
+              // si elle reste perdue, le curseur n'avance PAS (la commande sera revue au passage suivant : Shopify ne la rappellerait pas).
+              let cible = enBase, rlc = rl, fait = false, err: any = null;
+              for (let essai = 0; essai < 3 && !fait && !err; essai++) {
+                const { data: maj, error } = await sb.from('commandes').update({ lignes: rlc.lignes, updated_at: new Date().toISOString() })
+                  .eq('id', cible.id).eq('updated_at', cible.updated_at).or('stock_deduit.is.null,stock_deduit.eq.false')
+                  .not('statut', 'in', '("livré","annulé")').select('id');
+                if (error) { err = error; break; }
+                if (maj && maj.length) { fait = true; break; }
+                const relu = await commandeImportee(shopifyId);
+                if (!relu) break;
+                cible = relu; rlc = relierLignesExistantes(relu, o.line_items || [], corr);
+                if (!rlc.modifie) { fait = true; break; } // devenue non éligible ou déjà reliée : rien à faire
+              }
+              if (err) { result.errors++; result.errorDetails.push(`${o.name}: re-liaison : ${err.message}`); }
+              else if (fait) { if (rlc.modifie) result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rlc.reliees.join(' ; ')); }
+              else { aReessayer = true; result.nonEligibles.push(`${enBase.id} (site ${o.name}) : modifiée entre-temps, re-liaison reportée au prochain passage`); }
             } else {
               result.reliees.push(`${enBase.id} (site ${o.name}) : ` + rl.reliees.join(' ; '));
             }
@@ -460,7 +476,7 @@ Deno.serve(async (req: Request) => {
     // 4. Mettre a jour le timestamp de derniere sync (jamais en dryRun ni en rattrapage)
     //    v7 : heure de DÉBUT d'exécution -> une commande modifiée pendant l'exécution
     //    sera revue au passage suivant (la v6 prenait l'heure de fin).
-    if (!dryRun && !jours) await setLastSync(new Date(startTime).toISOString());
+    if (!dryRun && !jours && !aReessayer) await setLastSync(new Date(startTime).toISOString());
 
     return new Response(JSON.stringify({
       ...result,
