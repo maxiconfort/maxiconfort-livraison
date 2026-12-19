@@ -173,9 +173,13 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('coût du repris compté à la date du RETOUR : 0 avant, ≥ 80 le jour du retour (jamais rattaché à la livraison du SAV)', Number(avant) === 0 && Number(pendant) >= 80, { avant, pendant });
   const jr = (await un(P, "select count(*)::int n from public.sav_echanges_journal where cmd_sav = '#SAV1234567'")).n;
   test('journal : les ré-enregistrements AVANT remise en stock sont conservés (ancien contenu + auteur)', jr >= 1, jr);
+  r = (await un('admin', "select public.liv_sav_retour_etat('#SAV5555555', 'a_controler') as r")).r;
+  const jr3 = await un(P, "select count(*)::int n from public.sav_echanges_journal where cmd_sav = '#SAV5555555' and avant ->> 'retour_stock' = 'a_remettre' and apres ->> 'retour_stock' = 'a_controler' and par is not null");
+  test('changement d\'état du retour : tracé au journal (ancien, nouveau, auteur) ; « à contrôler » → « à remettre » possible', r.ok === true && jr3.n === 1
+    && ((await un('admin', "select public.liv_sav_retour_etat('#SAV5555555', 'a_remettre') as r")).r.ok === true), { r, jr3 });
   r = await enr('admin', '#SAV5555555', '#2264', 'pc1', 'Matelas', 1, 110, 'pe140', 150, 10, 'a_remettre');
   const jr2 = await un(P, "select count(*)::int n, bool_or((avant ->> 'credit_ttc')::numeric = 100 and (apres ->> 'credit_ttc')::numeric = 110 and par is not null) as ok from public.sav_echanges_journal where cmd_sav = '#SAV5555555'");
-  test('journal : le changement de crédit 100 → 110 est tracé avec son auteur', r.ok === true && jr2.n === 1 && jr2.ok === true, { r, jr2 });
+  test('journal : le changement de crédit 100 → 110 est tracé avec son auteur', r.ok === true && jr2.n >= 1 && jr2.ok === true, { r, jr2 });
   console.log('\n6. RETOUR ARRIÈRE puis nouvelle application');
   const sql = lireMigration('052_sav_echange.sql');
   const debut = sql.indexOf('--   begin;'), fin = sql.indexOf('--   commit;', debut);

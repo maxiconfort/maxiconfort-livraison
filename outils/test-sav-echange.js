@@ -39,4 +39,10 @@ test('lecture de l\'ajustement en échec : avertissement visible, jamais un enca
 test('rejeu suspendu pour un rôle non autorisé ; « droits insuffisants » = temporaire', /role !== 'admin' && role !== 'collab'\)\) return;/.test(html) && /e === 'droits_insuffisants'\) return 'attente'/.test(html));
 test('plafond du crédit (prix de la commande d\'origine) vérifié AVANT de créer la commande', /_echCredit > \(Number\(cmdOrigine\.prix\) \|\| 0\) \+ 0\.005/.test(html));
 test('seuls les paramètres de la base partent (jamais le marquage local)', /function savEchParams\(x\)/.test(html) && /savEchParams\(cible\)/.test(html));
-console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
+test('états du retour modifiables depuis les finances (à contrôler ↔ à remettre ↔ non repris)', /async function savRetourEtat\(cmdSav, etat\)/.test(html) && /dropRpc\('liv_sav_retour_etat'/.test(html) && /Jugé revendable : à remettre/.test(html));
+test('réponse d\'ajustement d\'une période dépassée ignorée (numéro de requête)', /var _mon = \+\+_finAjustSeq;/.test(html) && /if \(_mon !== _finAjustSeq\) return;/.test(html));
+// simulation : deux lectures qui se terminent dans le désordre → la dernière demandée gagne
+(function(){ var seq = 0, ecrit = null; function lire(periode, delai, fin){ var mon = ++seq; return new Promise(function(res){ setTimeout(function(){ if (mon !== seq) return res(); ecrit = periode; res(); }, delai); }); }
+  Promise.all([lire('novembre', 30), lire('décembre', 5)]).then(function(){ test('simulation : décembre (dernier demandé) résolu avant novembre → écran = décembre', ecrit === 'décembre', ecrit); }); })();
+test('détail en attente : « Abandonner » proposé aussi tant que la base n\'a pas confirmé', /si la commande n\\'a jamais été enregistrée, abandonne/.test(html));
+setTimeout(function(){ console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0); }, 100);

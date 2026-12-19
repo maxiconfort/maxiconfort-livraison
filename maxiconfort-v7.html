@@ -18446,25 +18446,39 @@ function caCompte(c) { return !!c && c.statut === 'livré' && !caEstSAV(c); }
 
 // v7.5.236 : ajustement de CA des SAV d'échange livrés dans la période (calculé par la base, administrateur) — ligne SÉPARÉE du CA livré :
 // produit net (livré − crédit), frais à part, coût du repris récupéré ; jamais ajouté en silence au chiffre « CA période ».
+var _finAjustSeq = 0;
 async function finAjustementSav(du, au) {
   var el = document.getElementById('fin-sav-ajust'); if (!el) return;
+  var _mon = ++_finAjustSeq; // une réponse d'une période dépassée est ignorée (jamais écrite dans l'encart)
   if (typeof role === 'undefined' || role !== 'admin') { el.innerHTML = ''; return; }
   var _att = savEchFileLire(), _attHtml = _att.length ? '<div class="card" style="padding:12px;margin-bottom:10px;border:1.5px solid #BA7517"><div style="font-size:13px;font-weight:800;margin-bottom:6px">⏳ Détails d\'échange SAV pas encore enregistrés (' + _att.length + ')</div>' + _att.map(function(x){
-      return '<div style="font-size:12px;padding:4px 0;border-top:1px solid var(--brd)">' + arrEsc(x.p_cmd_sav) + ' · crédit ' + arrEsc(x.p_credit) + ' € · frais ' + arrEsc(x.p_frais) + ' € · ' + (x.refus ? '<strong style="color:#A32D2D">refusé par la base : ' + arrEsc(x.refus) + '</strong> <button class="btn btn-sm" onclick="savEchFileCorriger(\'' + arrEsc(x.p_cmd_sav) + '\')">Corriger</button> <button class="btn btn-sm" onclick="savEchFileReprendre(\'' + arrEsc(x.p_cmd_sav) + '\')">Réessayer</button> <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>' : 'en attente d\'envoi (réessai automatique)') + '</div>'; }).join('') + '</div>' : '';
+      return '<div style="font-size:12px;padding:4px 0;border-top:1px solid var(--brd)">' + arrEsc(x.p_cmd_sav) + ' · crédit ' + arrEsc(x.p_credit) + ' € · frais ' + arrEsc(x.p_frais) + ' € · ' + (x.refus ? '<strong style="color:#A32D2D">refusé par la base : ' + arrEsc(x.refus) + '</strong> <button class="btn btn-sm" onclick="savEchFileCorriger(\'' + arrEsc(x.p_cmd_sav) + '\')">Corriger</button> <button class="btn btn-sm" onclick="savEchFileReprendre(\'' + arrEsc(x.p_cmd_sav) + '\')">Réessayer</button> <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>' : 'en attente d\'envoi (réessai automatique ; si la commande n\'a jamais été enregistrée, abandonne) <button class="btn btn-sm" onclick="savEchFileAbandonner(\'' + arrEsc(x.p_cmd_sav) + '\')">Abandonner</button>') + '</div>'; }).join('') + '</div>' : '';
   el.innerHTML = _attHtml;
   var r = await dropRpc('liv_sav_ajustement', { p_du: du, p_au: au });
+  if (_mon !== _finAjustSeq) return;
   if (r && r.absente) { el.innerHTML = _attHtml; return; } // migration 052 pas encore appliquée : rien à lire
   if (!r || !r.httpOk || !r.corps || r.corps.ok !== true) { el.innerHTML = _attHtml + '<div class="card" style="padding:12px;margin-bottom:10px;border:1.5px solid #A32D2D;font-size:12px">⚠️ Ajustement SAV d\'échange ILLISIBLE (' + arrEsc((r && r.corps && r.corps.erreur) || 'réseau') + ') : ne pas conclure qu\'il n\'y en a pas. Rechargez l\'écran.</div>'; return; }
   if (!(r.corps.lignes || []).length && !Number(r.corps.cout_repris_recupere_ht) && !r.corps.cout_repris_inconnu) { el.innerHTML = _attHtml; return; }
   var c = r.corps, f = function(n){ return (Number(n) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
   var lignes = c.lignes.map(function(l){
     var etat = { remis: '✅ remis en stock', a_remettre: '🟡 à remettre en stock', a_controler: '🟠 à contrôler', non_repris: '⚪ non repris' }[l.retour_stock] || l.retour_stock;
-    var btn = l.retour_stock === 'a_remettre' ? ' <button class="btn btn-sm" onclick="savRetourStock(\'' + arrEsc(l.cmd_sav) + '\')">Remettre en stock</button>' : '';
+    var _c = arrEsc(l.cmd_sav), _b = function(e, lib){ return ' <button class="btn btn-sm" onclick="savRetourEtat(\'' + _c + '\',\'' + e + '\')">' + lib + '</button>'; };
+    var btn = l.retour_stock === 'a_remettre' ? ' <button class="btn btn-sm" onclick="savRetourStock(\'' + _c + '\')">Remettre en stock</button>' + _b('a_controler', 'À contrôler') + _b('non_repris', 'Non repris')
+      : l.retour_stock === 'a_controler' ? _b('a_remettre', 'Jugé revendable : à remettre') + _b('non_repris', 'Non repris')
+      : l.retour_stock === 'non_repris' ? _b('a_remettre', 'À remettre') + _b('a_controler', 'À contrôler') : '';
     return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--brd);font-size:12px"><span>' + arrEsc(l.cmd_sav) + ' (sur ' + arrEsc(l.cmd_origine) + ') · ' + etat + btn + '</span><span>' + f(l.ca_produit_ttc) + ' + frais ' + f(l.frais_ttc) + '</span></div>';
   }).join('');
   el.innerHTML = _attHtml + '<div class="card" style="padding:14px"><div style="font-size:13px;font-weight:800;margin-bottom:6px">🔁 Ajustement SAV d\'échange (période)</div>' +
     '<div style="font-size:13px">Produit net (livré − crédit) : <strong>' + f(c.ca_produit_ttc) + ' TTC</strong> (' + f(c.ca_produit_ht) + ' HT) · Frais de retour/livraison, à part : <strong>' + f(c.frais_ttc) + '</strong> · Coût des produits repris récupérés (remis en stock) : <strong>' + f(c.cout_repris_recupere_ht) + ' HT</strong>' + (c.cout_repris_inconnu ? ' <span style="color:#A32D2D">(' + c.cout_repris_inconnu + ' sans prix de revient)</span>' : '') + '</div>' +
     '<div style="font-size:12px;color:var(--t3);margin:4px 0 8px">Le « CA période » ci-dessus ne compte jamais les SAV ; cet ajustement s\'y ajoute (produit net seulement), les frais restent à part.</div>' + lignes + '</div>';
+}
+async function savRetourEtat(cmdSav, etat) {
+  var lib = { a_remettre: 'à remettre en stock', a_controler: 'à contrôler', non_repris: 'non repris' }[etat] || etat;
+  if (!confirm('Passer le produit repris du SAV ' + cmdSav + ' en « ' + lib + ' » ? (rien n\'est remis en stock avant le bouton « Remettre en stock »)')) return;
+  var r = await dropRpc('liv_sav_retour_etat', { p_cmd_sav: cmdSav, p_etat: etat });
+  if (r && r.httpOk && r.corps && r.corps.ok === true) toast('✅ État du retour : ' + lib, 'ok');
+  else toast('État du retour refusé : ' + ((r && r.corps && r.corps.erreur) || 'réseau'), 'err');
+  var p = finGetRange(); finAjustementSav(p.du, p.au);
 }
 async function savRetourStock(cmdSav) {
   if (!confirm('Remettre en stock le produit repris du SAV ' + cmdSav + ' ? (une seule fois)')) return;

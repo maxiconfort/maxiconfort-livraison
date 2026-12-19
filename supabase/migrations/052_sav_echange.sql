@@ -176,6 +176,7 @@ begin
   if not found then return json_build_object('ok', false, 'erreur', 'echange_introuvable'); end if;
   if e.retour_stock = 'remis' then return json_build_object('ok', false, 'erreur', 'retour_deja_remis'); end if;
   if p_etat = 'a_remettre' and e.produit_repris_id is null then return json_build_object('ok', false, 'erreur', 'produit_repris_requis'); end if;
+  insert into public.sav_echanges_journal (cmd_sav, par, avant, apres) values (p_cmd_sav, v_role, jsonb_build_object('retour_stock', e.retour_stock), jsonb_build_object('retour_stock', p_etat));
   update public.sav_echanges set retour_stock = p_etat where cmd_sav = p_cmd_sav;
   return json_build_object('ok', true, 'cmd_sav', p_cmd_sav, 'retour_stock', p_etat);
 end $$;
