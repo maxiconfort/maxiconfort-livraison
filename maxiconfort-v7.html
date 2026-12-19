@@ -24620,10 +24620,13 @@ function dossierPreuveHtml(c, extra) {
           ligne('Détail GLS', gls ? gls.gls_livraison_detail || '' : '') +
           ligne('Dernier contrôle du suivi', gls && gls.gls_livraison_verif_at ? new Date(gls.gls_livraison_verif_at).toLocaleString('fr-FR') : '')) : '') + '</table>' +
     '<h2>Livraison</h2><table>' + ligne('Date de livraison prévue', c.date || '') +
-      ligne('Heure de livraison (saisie à la signature)', arret && arret.heure ? arret.heure : '') +
-      ligne('Nom du signataire', arret && arret.signataire ? arret.signataire : '') +
+      (extra.arretVerif === 'impossible' || extra.arretVerif === 'absent'
+        ? ligne('Heure et signataire', extra.arretVerif === 'impossible' ? 'VÉRIFICATION IMPOSSIBLE : les tournées ne sont pas chargées dans l\'appli, ce n\'est PAS une absence de signature. Recharger l\'appli puis rouvrir le dossier.' : 'NON VÉRIFIÉ : cette commande ne figure dans aucune tournée chargée (arrêt non trouvé), ce n\'est pas la preuve d\'une absence de signature.')
+        : ligne('Heure de livraison (saisie à la signature)', arret && arret.heure ? arret.heure : '') +
+          ligne('Nom du signataire', arret && arret.signataire ? arret.signataire : '')) +
       ligne('Image de la signature', '') + ligne('Photo de livraison', '') + ligne('Position GPS à la livraison', '') + '</table>' +
     '<h2>Messages envoyés au client</h2>' +
+    (extra.smsCoupe ? '<div style="color:#B00020;font-weight:700">LISTE INCOMPLÈTE : plus de 50 messages existent, seuls les 50 premiers sont affichés.</div>' : '') +
     (extra.smsErreur ? '<div style="color:#B00020;font-weight:700">LECTURE IMPOSSIBLE des messages (réseau ou accès) : ce n\'est PAS une absence de message. Rouvrir le dossier.</div>' : '') +
     (envoyes.length ? '<table>' + envoyes.map(function(s){ return ligne('Enregistré sur la commande' + (s.at ? ' — ' + new Date(s.at).toLocaleString('fr-FR') : ''), s.type || 'SMS'); }).join('') + '</table>' : '') +
     (sms.length ? '<table>' + sms.map(function(s){ return ligne((s.date_sms || s.date || '') + ' ' + (s.heure || ''), (s.type || s.type_sms || 'SMS') + (s.statut ? ' — ' + s.statut : '')); }).join('') + '</table>' : (extra.smsErreur || envoyes.length ? '' : '<div style="color:#888"><em>Aucun message trouvé pour cette commande.</em></div>')) +
@@ -24639,18 +24642,24 @@ async function dossierPreuveOuvrir(cmdId) {
   if (!win) { toast('Popup bloquée — autorise les popups', 'err'); return; }
   win.document.write('<p style="font-family:Arial;padding:20px">Préparation du dossier…</p>');
   var hd = { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY };
-  var gls = null, sms = [], envoyes = [], arret = null, glsErreur = false, smsErreur = false;
-  try { (tournees || []).forEach(function(t) { (t.stops || []).forEach(function(s) { if (s && s.cmdId === cmdId && s.statut === 'livré') arret = s; }); }); } catch (er) {}
+  var gls = null, sms = [], envoyes = [], arret = null, glsErreur = false, smsErreur = false, smsCoupe = false, arretVerif = 'ok', arretVu = false;
+  try {
+    if (typeof tournees === 'undefined' || !Array.isArray(tournees) || !tournees.length) arretVerif = 'impossible';
+    else {
+      tournees.forEach(function(t) { (t.stops || []).forEach(function(s) { if (s && s.cmdId === cmdId) { arretVu = true; if (s.statut === 'livré') arret = s; } }); });
+      if (!arretVu) arretVerif = 'absent';
+    }
+  } catch (er) { arretVerif = 'impossible'; }
   try {
     var r1 = await fetch(SUPABASE_URL + '/rest/v1/commandes?select=gls_livraison_etat,gls_livraison_detail,gls_livraison_verif_at,sms_envoyes&id=eq.' + encodeURIComponent(cmdId), { headers: hd });
     if (r1.ok) { var j1 = await r1.json(); gls = (j1 && j1[0]) || null; if (gls && Array.isArray(gls.sms_envoyes)) envoyes = gls.sms_envoyes; }
     else { glsErreur = true; smsErreur = true; }
   } catch (er) { glsErreur = true; smsErreur = true; }
   try {
-    var r2 = await fetch(SUPABASE_URL + '/rest/v1/sms_historique?select=*&cmd_id=eq.' + encodeURIComponent(cmdId) + '&order=date_sms.asc,heure.asc&limit=50', { headers: hd });
-    if (r2.ok) sms = await r2.json(); else smsErreur = true;
+    var r2 = await fetch(SUPABASE_URL + '/rest/v1/sms_historique?select=*&cmd_id=eq.' + encodeURIComponent(cmdId) + '&order=date_sms.asc,heure.asc&limit=51', { headers: hd });
+    if (r2.ok) { sms = await r2.json(); if (!Array.isArray(sms)) { sms = []; smsErreur = true; } else if (sms.length > 50) { sms = sms.slice(0, 50); smsCoupe = true; } } else smsErreur = true;
   } catch (er) { smsErreur = true; }
-  win.document.open(); win.document.write(dossierPreuveHtml(c, { arret: arret, gls: gls, sms: sms, envoyes: envoyes, glsErreur: glsErreur, smsErreur: smsErreur })); win.document.close();
+  win.document.open(); win.document.write(dossierPreuveHtml(c, { arret: arret, gls: gls, sms: sms, envoyes: envoyes, glsErreur: glsErreur, smsErreur: smsErreur, smsCoupe: smsCoupe, arretVerif: arretVerif })); win.document.close();
   win.onload = function() { win.focus(); };
 }
 

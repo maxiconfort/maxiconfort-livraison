@@ -28,4 +28,34 @@ test('erreur de lecture GLS : message clair, jamais « non enregistré » à la 
 const hs = F(gls, { envoyes: [{ type: 'expedition', at: '2026-12-17T10:00:00Z' }, 'x'] });
 test('SMS enregistrés sur la commande (sms_envoyes) affichés même sans historique lié', /expedition/.test(hs) && !/Aucun message trouvé/.test(hs));
 test('sans aucun SMS et sans erreur : « Aucun message trouvé »', /Aucun message trouvé/.test(F(gls, {})));
-console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
+
+const hi = F(gls, { arretVerif: 'impossible' });
+test('tournées non chargées : « VÉRIFICATION IMPOSSIBLE », jamais « non enregistré » pour le signataire', /VÉRIFICATION IMPOSSIBLE/.test(hi) && /PAS une absence de signature/.test(hi) && !/Nom du signataire/.test(hi));
+const ha = F(gls, { arretVerif: 'absent' });
+test('commande absente des tournées chargées : « NON VÉRIFIÉ »', /NON VÉRIFIÉ/.test(ha) && !/Nom du signataire/.test(ha));
+test('liste SMS coupée : alerte « LISTE INCOMPLÈTE »', /LISTE INCOMPLÈTE/.test(F(gls, { smsCoupe: true, sms: [{ date_sms: '2026-12-01', heure: '10:00', type: 'x' }] })));
+test('liste SMS non coupée : pas d\'alerte', !/LISTE INCOMPLÈTE/.test(F(gls, { sms: [] })));
+// Logique d'ouverture, avec des réseaux simulés
+async function ouvrir(tourn, smsN, r2ok) {
+  const d2 = html.indexOf('async function dossierPreuveOuvrir('), f2 = html.indexOf('// FACTURE CLIENT (BMS');
+  let sortie = null, extraVu = null, urls = [];
+  const win = { document: { write(x) { sortie = x; }, open() {}, close() {} } };
+  const c2 = { commandes: [{ id: '#9', client: 'X', transporteur: 'RANOU' }], tournees: tourn, window: { open: () => win }, toast() {}, SUPABASE_URL: 'u', SUPABASE_KEY: 'k', litigeEsc: ctx.litigeEsc, encodeURIComponent,
+    dossierPreuveHtml: (c, e) => { extraVu = e; return "x"; },
+    fetch: async (u) => { urls.push(u); if (/sms_historique/.test(u)) return { ok: r2ok !== false, json: async () => Array.from({ length: smsN }, (_, i) => ({ heure: String(i) })) }; return { ok: true, json: async () => [{ sms_envoyes: [] }] }; } };
+  vm.createContext(c2); vm.runInContext(html.slice(d2, f2) + '\nresult = dossierPreuveOuvrir;', c2);
+  await c2.result("#9"); return { sortie: extraVu, urls };
+}
+(async () => {
+  let r = await ouvrir([], 3);
+  test('tournées vides : vérification impossible', r.sortie.arretVerif === 'impossible');
+  r = await ouvrir([{ stops: [{ cmdId: '#1', statut: 'livré' }] }], 3);
+  test('commande absente des tournées : « absent »', r.sortie.arretVerif === 'absent');
+  r = await ouvrir([{ stops: [{ cmdId: '#9', statut: 'livré', signataire: 'A' }] }], 3);
+  test('arrêt livré trouvé : ok + signataire', r.sortie.arretVerif === 'ok' && r.sortie.arret.signataire === 'A' && r.sortie.smsCoupe === false);
+  r = await ouvrir([{ stops: [{ cmdId: '#9', statut: 'livré' }] }], 51);
+  test('51 SMS reçus : coupé à 50 et signalé', r.sortie.smsCoupe === true && r.sortie.sms.length === 50 && /limit=51/.test(r.urls[1]));
+  r = await ouvrir([{ stops: [{ cmdId: '#9', statut: 'livré' }] }], 50);
+  test('50 SMS pile : non coupé', r.sortie.smsCoupe === false && r.sortie.sms.length === 50);
+  console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
+})();
