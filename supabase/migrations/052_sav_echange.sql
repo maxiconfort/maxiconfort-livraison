@@ -94,7 +94,8 @@ begin
   if s.ref_marketplace is distinct from p_cmd_origine then return json_build_object('ok', false, 'erreur', 'origine_differente'); end if;
   if p_credit > coalesce(o.prix, 0) then return json_build_object('ok', false, 'erreur', 'credit_superieur_commande'); end if;
   -- CUMUL : tous les échanges d'une même commande d'origine ensemble ne peuvent pas créditer plus que son prix
-  if p_credit + coalesce((select sum(x.credit_ttc) from public.sav_echanges x where x.cmd_origine = p_cmd_origine and x.cmd_sav <> p_cmd_sav), 0) > coalesce(o.prix, 0) + 0.005 then
+  if p_credit + coalesce((select sum(x.credit_ttc) from public.sav_echanges x join public.commandes cx on cx.id = x.cmd_sav
+       where x.cmd_origine = p_cmd_origine and x.cmd_sav <> p_cmd_sav and coalesce(cx.statut, '') not in ('annulé', 'annule')), 0) > coalesce(o.prix, 0) + 0.005 then
     return json_build_object('ok', false, 'erreur', 'credit_cumule_superieur_commande'); end if;
   if abs(coalesce(s.prix, 0) - (p_prix_livre + coalesce(p_frais, 0) - p_credit)) > 0.01 then
     return json_build_object('ok', false, 'erreur', 'montant_incoherent',

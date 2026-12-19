@@ -152,6 +152,12 @@ const { SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { REL
   test('premier SAV de la commande d\'origine (100 €) : crédit 60 accepté', r.ok === true, r);
   r = await enr('admin', '#SAV6666667', '#2266', 'pc1', 'Matelas', 1, 50, 'pe140', 259, 0, 'a_remettre');
   test('CUMUL : 2e SAV de la même origine, 60 + 50 > 100 : refusé', r.ok === false && r.erreur === 'credit_cumule_superieur_commande', r);
+  await q(P, "update public.commandes set statut = 'annulé' where id = '#SAV6666666'");
+  r = await enr('admin', '#SAV6666667', '#2266', 'pc1', 'Matelas', 1, 50, 'pe140', 259, 0, 'a_remettre');
+  test('échange ANNULÉ avant livraison : son crédit ne compte plus dans le cumul (50 accepté)', r.ok === true, r);
+  await q(P, "update public.commandes set statut = 'en-attente' where id = '#SAV6666666'");
+  await enr('admin', '#SAV6666667', '#2266', 'pc1', 'Matelas', 1, 50, 'pe140', 259, 0, 'a_remettre');
+  await q(P, "delete from public.sav_echanges where cmd_sav = '#SAV6666667'");
   r = await enr('admin', '#SAV6666668', '#2266', 'pc1', 'Matelas', 1, 40, 'pe140', 259, 0, 'a_remettre');
   test('2e SAV dans la limite (60 + 40 = 100) : accepté ; re-enregistrer le 1er (60) ne compte pas son propre crédit deux fois', r.ok === true
     && (await enr('admin', '#SAV6666666', '#2266', 'pc1', 'Matelas', 1, 60, 'pe140', 259, 0, 'a_remettre')).ok === true, r);
