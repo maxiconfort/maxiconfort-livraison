@@ -57,7 +57,8 @@ export function relierLignesExistantes(cmd: any, lineItems: any[], corr: Corresp
 }
 
 /** Variantes des lignes Shopify absentes de la correspondance « certaine » : une alerte par variante (clé stable). */
-export function variantesNonReliees(lineItems: any[], corr: Correspondance, numeroShopify: string): { cle: string; message: string }[] {
+export function variantesNonReliees(lineItems: any[], corr: Correspondance, _numeroShopify: string): { cle: string; message: string }[] {
+  const jour = new Date().toISOString().slice(0, 10);
   const vus = new Set<string>();
   const sortie: { cle: string; message: string }[] = [];
   for (const li of Array.isArray(lineItems) ? lineItems : []) {
@@ -68,8 +69,9 @@ export function variantesNonReliees(lineItems: any[], corr: Correspondance, nume
     vus.add(cle);
     sortie.push({
       cle,
+      // Message STABLE par variante (pas de numéro de commande) : au plus une réouverture par jour, jamais une par commande.
       message: 'Variante Shopify non reliée au catalogue : « ' + nomShopify(li) + ' »' + (vid ? ' (variante ' + vid + ')' : ' (ligne sans variante)') +
-        ' — commande site ' + numeroShopify + '. Aucune liaison automatique par le nom : valider la fiche dans stock_correspondance.',
+        ' — vue le ' + jour + '. Aucune liaison automatique par le nom : valider la fiche dans stock_correspondance.',
     });
   }
   return sortie;
@@ -96,7 +98,7 @@ export type EtatReliaison = { etat: 'rien' | 'fait' | 'perdu' | 'erreur'; reliee
 export async function appliquerReliaison(sb: any, enBase: any, lineItems: any[], corr: Correspondance, relire: () => Promise<any | null>, dryRun = false): Promise<EtatReliaison> {
   let cible = enBase;
   let rl = relierLignesExistantes(cible, lineItems, corr);
-  if (!rl.modifie) return { etat: 'rien', reliees: [] };
+  if (!rl.modifie) return { etat: 'rien', reliees: [], message: rl.restantes.length ? (rl.raison || 'variante sans correspondance certaine') : undefined };
   if (alignementAmbigu(lineItems)) return { etat: 'rien', reliees: [], message: 'alignement ambigu (libellés identiques, variantes différentes) : non relié' };
   if (dryRun) return { etat: 'fait', reliees: rl.reliees };
   for (let essai = 0; essai < 3; essai++) {
@@ -110,7 +112,7 @@ export async function appliquerReliaison(sb: any, enBase: any, lineItems: any[],
     if (!relu) return { etat: 'perdu', reliees: [] };
     cible = relu;
     rl = relierLignesExistantes(cible, lineItems, corr);
-    if (!rl.modifie) return { etat: 'rien', reliees: [] };
+    if (!rl.modifie) return { etat: 'rien', reliees: [], message: rl.restantes.length ? (rl.raison || 'variante sans correspondance certaine') : undefined };
   }
   return { etat: 'perdu', reliees: [] };
 }

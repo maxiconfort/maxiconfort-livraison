@@ -297,6 +297,7 @@ Deno.serve(async (req: Request) => {
     correspondanceErreur: undefined as string | undefined,
     reliees: [] as string[],                            // v7.1 : lignes de commandes existantes nouvellement reliées
     nonEligibles: [] as string[],                       // v7.1 : commandes existantes aux lignes non reliées, non modifiées (livrées…)
+    alerteCorrespondanceEchec: false as boolean,       // v7.1 : l'alerte « correspondance illisible » n'a pas pu être écrite
     alertes: 0,                                         // v7.1 : alertes « variante non reliée » enregistrées
   };
   const body: any = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
@@ -340,7 +341,8 @@ Deno.serve(async (req: Request) => {
     if (errCorr) {
       // v7.1 : lecture illisible = AUCUN import (jamais de lignes sans produit en silence) ; curseur non avancé, repassera au prochain tour
       result.correspondanceErreur = errCorr;
-      await alerter('correspondance_illisible', 'Lecture de stock_correspondance impossible : import des commandes du site suspendu (' + new Date().toISOString().slice(0, 10) + ' : ' + errCorr.slice(0, 120) + ').', null, dryRun);
+      const alerteOk = await alerter('correspondance_illisible', 'Lecture de stock_correspondance impossible : import des commandes du site suspendu (' + new Date().toISOString().slice(0, 10) + ' : ' + errCorr.slice(0, 120) + ').', null, dryRun);
+      if (!alerteOk) { result.alerteCorrespondanceEchec = true; console.error('ALERTE correspondance_illisible NON ECRITE : visible dans cette réponse 503 et dans les journaux de la fonction'); }
       return new Response(JSON.stringify({ error: 'stock_correspondance illisible : import suspendu', detail: errCorr, ...result }),
         { status: 503, headers: { 'Content-Type': 'application/json' } });
     }
@@ -436,7 +438,7 @@ Deno.serve(async (req: Request) => {
           ({ error } = await sb.from('commandes').insert(cmd));
         }
         if (error) {
-          result.errors++;
+          result.errors++; aReessayer = true; // v7.1 : curseur retenu, la commande sera retentée
           result.errorDetails.push(`${o.name}: ${error.message}`);
         } else {
           result.imported++;
@@ -444,7 +446,7 @@ Deno.serve(async (req: Request) => {
           for (const v of variantesNonReliees(o.line_items || [], corr, String(o.name || o.id))) { if (!(await alerter(v.cle, v.message, cmd.id, dryRun))) aReessayer = true; }
         }
       } catch (e: any) {
-        result.errors++;
+        result.errors++; aReessayer = true; // v7.1 : curseur retenu
         result.errorDetails.push(`${o.name || o.id}: ${e.message}`);
       }
     }

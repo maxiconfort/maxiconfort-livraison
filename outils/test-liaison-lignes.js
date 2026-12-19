@@ -66,6 +66,19 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   test('message différent : alerte rouverte', okA && f.log.upserts.length === 1);
   f = fake({ upsertErreur: true }); test('échec d\'écriture d\'alerte : renvoie faux (curseur retenu)', (await L.ecrireAlerte(f.sb, 'k', 'm', null)) === false);
   f = fake({ lireAlerteErreur: true }); test('échec de lecture d\'alerte : renvoie faux', (await L.ecrireAlerte(f.sb, 'k', 'm', null)) === false);
+
+  // ── avis 3 : raison propagée, alerte stable par variante ──
+  r = await L.appliquerReliaison(fake().sb, cmd({ statut: 'livré' }), items, corr, async () => cmd());
+  test('commande livrée : la raison est transmise (rapport nonEligibles)', r.etat === 'rien' && /non éligible/.test(r.message));
+  const c5 = cmd(); c5.lignes[0].produit = 'autre libellé';
+  r = await L.appliquerReliaison(fake().sb, c5, items, corr, async () => c5);
+  test('lignes mal alignées : la raison est transmise', r.etat === 'rien' && /alignement/.test(r.message));
+  r = await L.appliquerReliaison(fake().sb, cmd({ lignes: [{ produitId: 'pr11', produit: nom(items[0]) }, { produitId: 'pr22', produit: nom(items[1]) }] }), items, corr, async () => cmd());
+  test('commande déjà toute reliée : pas de message', r.etat === 'rien' && r.message === undefined);
+  const m1 = L.variantesNonReliees([items[1]], corr, '#1001')[0], m2 = L.variantesNonReliees([items[1]], corr, '#1002')[0];
+  test('même variante, deux commandes : MÊME message (alerte stable, pas de réouverture par commande)', m1.message === m2.message && m1.cle === m2.cle);
+  f = fake({ alertes: [{ message: m1.message }] }); await L.ecrireAlerte(f.sb, m2.cle, m2.message, '#1002');
+  test('passages répétés sur plusieurs commandes : aucune réécriture', f.log.upserts.length === 0);
   // garde-fous dans le code de la fonction
   const src = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'shopify-sync', 'index.ts'), 'utf8');
   test('lecture de correspondance illisible : 503 et aucun import', /status: 503/.test(src) && src.indexOf('status: 503') < src.indexOf('commandesShopify(url)'));
@@ -74,6 +87,8 @@ const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else {
   test('aucune liaison par le nom dans shopify-sync', !/l040_trouver_produit|ilike|\.like\(/.test(src));
   test('alertes en dryRun : rien n\'est écrit', /async function alerter[\s\S]{0,200}if \(dryRun\) return true;/.test(src));
   test('alerte écrite après l\'insertion de la commande', src.indexOf('await sb.from(\'commandes\').insert(cmd)') < src.indexOf('alerter(v.cle, v.message, cmd.id'));
+  test('erreur d\'insertion et exception : curseur retenu', /result\.errors\+\+; aReessayer = true; \/\/ v7\.1 : curseur retenu, la commande/.test(src) && /result\.errors\+\+; aReessayer = true; \/\/ v7\.1 : curseur retenu\n/.test(src));
+  test('alerte « correspondance illisible » en échec : signalée dans la réponse', /alerteCorrespondanceEchec = true/.test(src));
   test('erreur de re-liaison ou alerte en échec : curseur retenu', /aReessayer = true/.test(src) && /!jours && !aReessayer\) await setLastSync/.test(src));
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
 })();
