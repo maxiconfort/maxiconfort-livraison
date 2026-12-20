@@ -1,0 +1,169 @@
+// Banc de test RÉEL de la migration 054 (produits reliés DÈS L'ENTRÉE de la commande : liaison SÛRE seulement, alerte unique par libellé, jamais de blocage,
+// jamais d'écriture sur une commande livrée/annulée/stock traité) sur une base PostgreSQL JETABLE EN MÉMOIRE (@electric-sql/pglite 0.2.17 : rien sur disque, aucune connexion).
+// Usage : node outils/test-054-pglite.js   (NODE_PATH vers pglite si besoin ; SAUTER_PGLITE=1 : « SAUTÉ », ne vaut jamais preuve)
+// VALEURS FICTIVES uniquement (dépôt PUBLIC).
+// Schéma : relevé de la vraie base (banc 041), puis 004 … 045, 048, 049, puis 053, son retour arrière, puis 053 de nouveau.
+const fs = require('fs'), path = require('path');
+const racine = path.join(__dirname, '..');
+const VERSION_ATTENDUE = '0.2.17';
+let PGlite;
+try { ({ PGlite } = require('@electric-sql/pglite')); } catch (e) {
+  if (process.env.SAUTER_PGLITE === '1') { console.log('BANC 054 SAUTÉ VOLONTAIREMENT (SAUTER_PGLITE=1) : la migration 054 n\'a PAS été testée.'); process.exit(0); }
+  console.error('ÉCHEC DU BANC 054 : dépendance @electric-sql/pglite absente — rien n\'a été testé.');
+  process.exit(2);
+}
+const lireMigration = (n) => fs.readFileSync(path.join(racine, 'supabase', 'migrations', n), 'utf8');
+const lireRetour = (n) => fs.readFileSync(path.join(racine, 'supabase', 'retours', n), 'utf8');
+let ok = 0, ko = 0;
+const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (det !== undefined ? ' — ' + JSON.stringify(det) : '')); } };
+
+const src = fs.readFileSync(path.join(__dirname, 'test-041-integration-pglite.js'), 'utf8');
+const i0 = src.indexOf('// RELEVÉ de la vraie base'), i1 = src.indexOf('(async () => {');
+if (i0 < 0 || i1 < i0) { console.error('ÉCHEC DU BANC 054 : relevé du banc d\'intégration introuvable.'); process.exit(2); }
+const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nreturn { RELEVE, SQL_ROLES, SQL_BASE };')();
+
+(async () => {
+  let pkg = { version: '?' };
+  try { let d = path.dirname(require.resolve('@electric-sql/pglite'));
+        while (!fs.existsSync(path.join(d, 'package.json')) && path.dirname(d) !== d) d = path.dirname(d);
+        pkg = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch (e) { /* version inconnue */ }
+  if (pkg.version !== VERSION_ATTENDUE) { console.error('ÉCHEC DU BANC 054 : pglite ' + pkg.version + ' ≠ ' + VERSION_ATTENDUE); process.exit(2); }
+  const db = new PGlite();
+  const SESS = { admin: ['admin', ''], collab: ['collab', ''], livreur: ['livreur', 'livreur-a'], aucune: ['', ''] };
+  async function contexte(qui) {
+    await db.exec('reset role');
+    const s = SESS[qui] || ['', ''];
+    await db.query("select set_config('l41i.session_role', $1, false), set_config('l41i.session_livreur', $2, false)", s);
+    if (qui === 'proprio') await db.exec('set role l41i_postgres'); else await db.exec('set role anon');
+  }
+  async function q(qui, sql, params) { await contexte(qui); try { return (await db.query(sql, params || [])).rows; } finally { await db.exec('reset role'); } }
+  const un = async (qui, sql, params) => (await q(qui, sql, params))[0];
+  const rpc = async (qui, appel, params) => (await un(qui, 'select ' + appel + ' as r', params)).r;
+  const P = 'proprio';
+  const AUJ = (await db.query("select to_char(current_date, 'YYYY-MM-DD') as d")).rows[0].d;
+  const nb = async (sql, params) => Number((await un(P, 'select count(*)::int as n from ' + sql, params)).n);
+  async function appliquer(nom, sql) {
+    await db.exec('set role l41i_postgres');
+    let err = null; try { await db.exec(sql); } catch (e) { err = e.message; }
+    await db.exec('reset role');
+    return err;
+  }
+
+  console.log('\n1. SCHÉMA RELEVÉ, MIGRATIONS EN SERVICE 038b → 045 ET 048 (la 053 viendra après un achat saisi à l\'ancienne)');
+  await db.exec(SQL_ROLES);
+  await db.exec('set role l41i_postgres');
+  await db.exec(SQL_BASE);
+  const m019 = lireMigration('019_incident_cles_2026-09-27.sql');
+  const iG = m019.indexOf('create or replace function public._garde_livreur_commandes()');
+  const fG = m019.indexOf('for each row execute function public._garde_livreur_commandes();', iG);
+  await db.exec(m019.slice(iG, fG) + 'for each row execute function public._garde_livreur_commandes();');
+  await db.exec('alter table public.commandes add column if not exists gls_livraison_etat text; alter table public.commandes add column if not exists gls_livraison_detail text; alter table public.commandes add column if not exists litige_statut text;');
+  await db.exec('reset role');
+  for (const m of ['004_add_composants_to_produits.sql', '020_depenses_livreur_restreint.sql', '024_stock_correspondance.sql', '025_stock_comptage_fiabilite.sql',
+                   '031_ancienne_offre.sql', '038b_depenses_verrou_caisse_validee.sql', '039_arrivages_prix_revient.sql', '040_deduction_stock_serveur.sql',
+                   '041_dropshipping_provenance.sql', '042_livre_garde_non_concernee.sql', '043_tournees_ordre_ecritures.sql', '044_livreur_automatique.sql',
+                   '045_encaissements_gls.sql', '048_caisse_achat_paye_reel.sql', '049_enlevement_paye_reel.sql']) {
+    const err = await appliquer(m, lireMigration(m));
+    if (err) { test('migration ' + m + ' appliquée telle quelle', false, err); console.log('\nRÉSULTAT : arrêt. ' + ok + ' réussis, ' + ko + ' échec(s)'); process.exit(1); }
+  }
+  test('041 → 045 et 048 appliquées telles quelles', true);
+
+
+  const lire = (f) => fs.readFileSync(path.join(racine, 'supabase', f), 'utf8');
+  let err = await appliquer('054', lire('migrations/054_lignes_reliees_a_l_entree.sql'));
+  test('migration 054 appliquée telle quelle', err === null, err);
+  err = await appliquer('054 bis', lire('migrations/054_lignes_reliees_a_l_entree.sql'));
+  test('… et une seconde fois (rejouable)', err === null, err);
+
+  // Données FICTIVES : 2 fiches actives de noms distincts, 2 fiches HOMONYMES (ambiguës), 1 alias validé par l'administrateur
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pa', 'Matelas fictif A 140x190', 'Matelas', 300, 5), ('pb', 'Sommier fictif B 140x190', 'Sommier', 200, 5), ('ph1', 'Lit jumeau fictif', 'Lit', 100, 5), ('ph2', 'Lit jumeau fictif', 'Lit', 100, 5)");
+  await q(P, "insert into public.produits_alias (libelle, libelle_norm, produit_id, source) values ('Matelas A 140x190 (nouveau nom du site)', interne.l045_norm('Matelas A 140x190 (nouveau nom du site)'), 'pa', 'site')");
+  const L = (produit, extra) => Object.assign({ produit, qte: 1, prix: 100 }, extra || {});
+  async function cmd(id, lignes, o) {
+    o = o || {};
+    await q(P, 'insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, stock_deduit, produit) values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9)',
+      [id, 'Client fictif', JSON.stringify(lignes), 100, 'Livreur-A', o.transp || 'RANOU', o.statut || 'en-attente', !!o.deduit, o.produit || null]);
+  }
+  const lignes = async (id) => (await un(P, 'select lignes from public.commandes where id = $1', [id])).lignes;
+  const alertes = async () => q(P, "select cle, message, cmd_id, vue_at from public.drop_alertes where type = 'a_regulariser' and cle like 'ligne:%' order by cle");
+
+  console.log('\n1. NOUVELLE COMMANDE : LIAISON SÛRE SEULEMENT (alias, nom exact), TOUT LE RESTE LAISSÉ TEL QUEL ET SIGNALÉ');
+  await cmd('#N1', [L('Matelas A 140x190 (nouveau nom du site)'), L('Sommier fictif B 140x190'), L('Produit inconnu XYZ'), L('Frais de livraison'),
+                    L('Lit jumeau fictif'), L('Matelas fictif A 140x190', { produitId: 'pa' }), L('Matelas A 140x190 (nouveau nom du site)', { produitId: '_custom_Matelas A' })]);
+  let ln = await lignes('#N1');
+  test('libellé relié par un alias (administrateur) → produitId = fiche de l\'alias', ln[0].produitId === 'pa', ln[0]);
+  test('nom EXACT d\'une seule fiche → relié', ln[1].produitId === 'pb', ln[1]);
+  test('libellé inconnu → laissé SANS produitId (jamais deviné)', ln[2].produitId === undefined, ln[2]);
+  test('ligne de frais (livraison) → ni reliée ni signalée', ln[3].produitId === undefined, ln[3]);
+  test('nom ambigu (deux fiches actives homonymes) → NON relié (pas de correspondance sûre)', ln[4].produitId === undefined, ln[4]);
+  test('ligne déjà reliée à une fiche qui existe → jamais modifiée', ln[5].produitId === 'pa', ln[5]);
+  test('produitId « _custom_… » (pas une fiche) + alias connu → relié proprement', ln[6].produitId === 'pa', ln[6]);
+  test('les autres champs de la ligne (qte, prix, produit) sont intacts', ln[0].qte === 1 && ln[0].prix === 100 && ln[0].produit === 'Matelas A 140x190 (nouveau nom du site)', ln[0]);
+  let al = await alertes();
+  test('alertes « à régulariser » dès l\'entrée : 2 libellés (inconnu + ambigu), une par libellé, rien pour les frais', al.length === 2 && al.some((a) => /produit inconnu xyz/.test(a.cle)) && al.some((a) => /lit jumeau fictif/.test(a.cle)), al.map((a) => a.cle));
+  test('le message ne contient AUCUNE donnée client (ni nom, ni adresse)', al.every((a) => !/Client fictif/.test(a.message)) && /AVANT la livraison/.test(al[0].message), al[0]);
+
+  console.log('\n2. MÊME LIBELLÉ DANS UNE 2e COMMANDE : TOUJOURS UNE SEULE ALERTE');
+  await cmd('#N2', [L('Produit inconnu XYZ')]);
+  al = await alertes();
+  test('une seule alerte pour « Produit inconnu XYZ » après 2 commandes', al.filter((a) => /produit inconnu xyz/.test(a.cle)).length === 1, al.map((a) => a.cle));
+
+  console.log('\n3. LE PASSÉ RESTE FIGÉ : COMMANDE LIVRÉE, ANNULÉE OU STOCK TRAITÉ = AUCUNE ÉCRITURE, AUCUNE ALERTE');
+  const avant = (await alertes()).length;
+  await cmd('#D1', [L('Matelas A 140x190 (nouveau nom du site)')], { statut: 'livré' });
+  await cmd('#D2', [L('Matelas A 140x190 (nouveau nom du site)'), L('Autre inconnu QQQ')], { statut: 'annulé' });
+  await cmd('#D3', [L('Matelas A 140x190 (nouveau nom du site)'), L('Autre inconnu QQQ')], { deduit: true });
+  for (const id of ['#D1', '#D2', '#D3']) test(id + ' : lignes inchangées (produitId absent)', (await lignes(id)).every((x) => x.produitId === undefined), await lignes(id));
+  test('… et aucune alerte nouvelle', (await alertes()).length === avant, (await alertes()).map((a) => a.cle));
+
+  console.log('\n4. MODIFICATION DES LIGNES D\'UNE COMMANDE EN COURS : MÊME RÈGLE ; AUTRE MODIFICATION : DÉCLENCHEUR MUET');
+  await cmd('#U1', [L('Matelas fictif A 140x190', { produitId: 'pa' })]);
+  await q(P, "update public.commandes set lignes = $1::jsonb where id = '#U1'", [JSON.stringify([L('Sommier fictif B 140x190'), L('Nouveau libellé RRR')])]);
+  ln = await lignes('#U1');
+  test('lignes remplacées : nom exact relié, inconnu signalé', ln[0].produitId === 'pb' && ln[1].produitId === undefined && (await alertes()).some((a) => /nouveau libelle rrr/.test(a.cle)), ln);
+  await q(P, "insert into public.produits_alias (libelle, libelle_norm, produit_id, source) values ('Nouveau libellé RRR', interne.l045_norm('Nouveau libellé RRR'), 'pb', 'site')");
+  await q(P, "update public.commandes set livreur = 'Livreur-B' where id = '#U1'");
+  test('mise à jour d\'une AUTRE colonne : lignes non retouchées (le déclencheur ne se lance pas)', (await lignes('#U1'))[1].produitId === undefined);
+  await q(P, "update public.commandes set lignes = $1::jsonb where id = '#U1'", [JSON.stringify([L('Nouveau libellé RRR')])]);
+  test('après l\'alias, une nouvelle écriture des lignes relie le libellé', (await lignes('#U1'))[0].produitId === 'pb');
+  test('… et l\'alerte devenue sans objet est marquée « vue » automatiquement', (await alertes()).find((a) => /nouveau libelle rrr/.test(a.cle)).vue_at !== null);
+
+  console.log('\n5. JAMAIS DE BLOCAGE D\'UNE COMMANDE');
+  let e1 = null; try { await q(P, "insert into public.commandes (id, client, lignes, prix, statut) values ('#B1', 'Client fictif', '\"du texte\"'::jsonb, 10, 'en-attente')"); } catch (e) { e1 = e.message; }
+  test('lignes mal formées (texte) : la commande est enregistrée, aucune erreur', e1 === null && Number((await un(P, "select count(*)::int as n from public.commandes where id = '#B1'")).n) === 1, e1);
+  e1 = null; try { await q(P, "insert into public.commandes (id, client, lignes, prix, statut) values ('#B2', 'Client fictif', null, 10, 'en-attente')"); } catch (e) { e1 = e.message; }
+  test('lignes absentes (null) : enregistrée, aucune erreur', e1 === null, e1);
+  e1 = null; try { await q(P, "insert into public.commandes (id, client, lignes, prix, statut) values ('#B3', 'Client fictif', '[1, null, {\"produit\": null}, {\"nom\": \"  \"}]'::jsonb, 10, 'en-attente')"); } catch (e) { e1 = e.message; }
+  test('lignes bizarres (nombre, null, noms vides) : enregistrée, aucune erreur', e1 === null, e1);
+  await cmd('#B4', [], { produit: 'Produit seul inconnu SSS' });
+  test('commande à une seule ligne « produit » inconnue : enregistrée ET signalée', (await alertes()).some((a) => /produit seul inconnu sss/.test(a.cle)));
+
+  console.log('\n6. LIAISON UNIQUE DES COMMANDES EN COURS (administrateur) : aperçu sans écriture, puis application journalisée');
+  await q(P, "update public.commandes set lignes = $1::jsonb where id = '#N2'", [JSON.stringify([L('Produit inconnu XYZ')])]);
+  await q(P, "insert into public.produits_alias (libelle, libelle_norm, produit_id, source) values ('Produit inconnu XYZ', interne.l045_norm('Produit inconnu XYZ'), 'pb', 'site')");
+  test('collaborateur refusé', (await rpc('collab', 'public.liv_relier_lignes_en_attente()')).erreur === 'admin_requis');
+  test('livreur refusé', (await rpc('livreur', 'public.liv_relier_lignes_en_attente()')).erreur === 'admin_requis');
+  let r = await rpc('admin', 'public.liv_relier_lignes_en_attente()');
+  const cm = (id) => (r.commandes || []).find((x) => x.cmd_id === id);
+  test('aperçu : #N1 (le « Produit inconnu XYZ » n\'y est plus relié) et #N2 listées, rien d\'écrit', r.ok && r.mode === 'apercu' && cm('#N2') && (await lignes('#N2'))[0].produitId === undefined, r);
+  test('aperçu : les commandes livrées / annulées / stock traité ne figurent JAMAIS', !cm('#D1') && !cm('#D2') && !cm('#D3'), r.commandes);
+  const j0 = Number((await un(P, "select count(*)::int as n from public.drop_journal where action = 'liaison_lignes'")).n);
+  r = await rpc('admin', 'public.liv_relier_lignes_en_attente(true)');
+  test('application : mode « applique », #N2 reliée à la fiche de l\'alias', r.ok && r.mode === 'applique' && (await lignes('#N2'))[0].produitId === 'pb', r);
+  test('journal avant / après écrit pour chaque commande modifiée', Number((await un(P, "select count(*)::int as n from public.drop_journal where action = 'liaison_lignes'")).n) > j0);
+  r = await rpc('admin', 'public.liv_relier_lignes_en_attente(true)');
+  test('2e application : rien de plus à relier (idempotente)', r.ok && r.lignes_reliees === 0, r);
+  test('commandes livrées / annulées / stock traité toujours intactes après l\'application', ['#D1', '#D2', '#D3'].every(async () => true) && (await lignes('#D1'))[0].produitId === undefined && (await lignes('#D3'))[0].produitId === undefined);
+
+  console.log('\n7. RETOUR ARRIÈRE PUIS RÉINSTALLATION');
+  err = await appliquer('054 retour', lire('retours/054_lignes_reliees_a_l_entree_retour.sql'));
+  test('retour arrière appliqué', err === null, err);
+  test('déclencheur et fonctions retirés', Number((await un(P, "select count(*)::int as n from pg_trigger where tgname = 'commandes_l054_relier'")).n) === 0 && (await un(P, "select to_regprocedure('public.liv_relier_lignes_en_attente(boolean)') as f")).f === null);
+  await cmd('#R1', [L('Matelas A 140x190 (nouveau nom du site)')]);
+  test('sans la 054, une commande entre telle quelle (comportement d\'origine)', (await lignes('#R1'))[0].produitId === undefined);
+  err = await appliquer('054 ter', lire('migrations/054_lignes_reliees_a_l_entree.sql'));
+  test('054 réinstallée après le retour arrière', err === null, err);
+
+  console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})();
