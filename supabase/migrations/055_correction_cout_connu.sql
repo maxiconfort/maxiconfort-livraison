@@ -50,6 +50,8 @@ begin
   if p_piece is null or p_cout_ht is null or p_cout_ht < 0 or p_cout_ht > 100000 or length(btrim(coalesce(p_motif, ''))) < 5 then
     return json_build_object('ok', false, 'erreur', 'parametres_invalides', 'detail', 'pièce, coût HT (≥ 0) et motif (5 caractères au moins) obligatoires'); end if;
   if p_appliquer then
+    -- la COMMANDE est verrouillée AVANT de vérifier son statut et son transporteur (un changement simultané attend, puis le périmètre est revérifié)
+    perform 1 from public.commandes where id = (select cmd_id from public.commande_pieces where id = p_piece) for update;
     perform 1 from public.commande_pieces where id = p_piece for update;
     perform 1 from public.pieces_couts where piece_id = p_piece for update;
   end if;
@@ -60,9 +62,9 @@ begin
                when q.source is null then 'sans_cout_fige'
                when coalesce(q.livraison, 'livree') <> 'livree' or coalesce(q.statut, '') not in ('livré', 'livre') or q.cmd_id like '#TEST%'
                     or upper(coalesce(nullif(btrim(q.transporteur), ''), 'RANOU')) <> 'RANOU' then 'hors_perimetre'
-               when q.source not in ('revient', 'revient_camion') then 'source_non_corrigeable'
-               when q.cout_ht = p_cout_ht then 'deja_a_cette_valeur'
-               else 'corrigeable' end;
+               when q.source in ('revient', 'revient_camion') then 'corrigeable'   -- même à coût égal : la SOURCE devient « achat » (coût réel confirmé)
+               when q.source = 'achat' and q.cout_ht = p_cout_ht then 'deja_a_cette_valeur'
+               else 'source_non_corrigeable' end;
   if v_st = 'corrigeable' and p_appliquer then
     perform set_config('l055.corr', '1', true);
     update public.pieces_couts set cout_ht = p_cout_ht, source = 'achat' where piece_id = q.id and cycle = q.cycle and source in ('revient', 'revient_camion') and cout_ht = q.cout_ht;
@@ -76,7 +78,7 @@ begin
     end if;
   end if;
   return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'piece_id', p_piece, 'cmd_id', q.cmd_id, 'libelle', q.libelle,
-    'statut', v_st, 'cout_ht_avant', q.cout_ht, 'source_avant', q.source, 'cout_ht_apres', case when v_st in ('corrigeable') or (v_st = 'deja_a_cette_valeur') then p_cout_ht end, 'motif', btrim(p_motif));
+    'statut', v_st, 'cout_ht_avant', q.cout_ht, 'source_avant', q.source, 'cout_ht_apres', case when v_st in ('corrigeable', 'deja_a_cette_valeur') then p_cout_ht end, 'motif', btrim(p_motif));
 end $$;
 revoke all on function public.liv_corriger_cout_connu(bigint, numeric, text, boolean) from public, anon, authenticated;
 grant execute on function public.liv_corriger_cout_connu(bigint, numeric, text, boolean) to anon;   -- rôle administrateur vérifié dans la fonction

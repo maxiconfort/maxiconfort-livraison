@@ -113,7 +113,14 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('appliquée : 185 source « achat »', r.ok && r.mode === 'applique' && r.statut === 'corrigeable' && Number((await cout(p1)).cout_ht) === 185 && (await cout(p1)).source === 'achat', r);
   test('journal avant / après écrit (70 revient → 185 achat)', (await jn()) === 1 && (await un(P, "select details from public.drop_journal where action = 'correction_cout'")).details.avant.cout_ht == 70);
   r = await F(p1, 185, 'dropshipping réel, plus de stock propre', true);
-  test('second appel : source « achat » donc plus corrigeable, aucun doublon de journal', r.statut === 'source_non_corrigeable' && (await jn()) === 1, r);
+  test('second appel à la même valeur : deja_a_cette_valeur, aucun doublon de journal', r.statut === 'deja_a_cette_valeur' && (await jn()) === 1, r);
+  r = await F(p1, 190, 'dropshipping réel, plus de stock propre', true);
+  test('source « achat » avec une autre valeur : source_non_corrigeable (jamais écrasée ici)', r.statut === 'source_non_corrigeable' && Number((await cout(p1)).cout_ht) === 185, r);
+  const p6 = await cmd('#E6', { cout: 185 });                    // grille égale au coût réel saisi : la source doit passer à « achat »
+  r = await F(p6, 185, 'dropshipping réel confirmé', true);
+  test('coût réel ÉGAL au coût figé : la source passe à « achat » et c\'est journalisé', r.statut === 'corrigeable' && (await cout(p6)).source === 'achat' && (await jn()) === 2, r);
+  const src = (await un(P, "select pg_get_functiondef('public.liv_corriger_cout_connu(bigint, numeric, text, boolean)'::regprocedure) as d")).d;
+  test('la commande est verrouillée (for update) AVANT la vérification du statut et du transporteur (contrôle du code ; deux sessions simultanées non simulables sur la base jetable à une connexion)', /from public\.commandes where id = \(select cmd_id from public\.commande_pieces where id = p_piece\) for update/.test(src) && src.indexOf('public.commandes where id') < src.indexOf('select qq.id, qq.cmd_id'));
   console.log('\n6. LE DÉCLENCHEUR RESTE FERMÉ AILLEURS');
   let e1 = null; try { await q('admin', "update public.pieces_couts set cout_ht = 1 where piece_id = $1", [p2]); } catch (e) { e1 = e.message; }
   test('modification directe par une session de l\'appli : refusée', e1 !== null && /ajout seul|permission|policy/i.test(e1), e1);
