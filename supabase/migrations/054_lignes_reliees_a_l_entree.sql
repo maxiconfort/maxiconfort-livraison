@@ -50,6 +50,8 @@ begin
       v_out := v_out || jsonb_build_array(l); continue;       -- déjà reliée à une fiche qui existe : jamais modifiée
     end if;
     v_pid := interne.l045_produit_sur(null, v_nom);            -- libellé relié par l'administrateur, ou nom EXACT d'une seule fiche
+    -- fiche NON VENDABLE (garde de la migration 039) : jamais reliée ici (la commande serait refusée) ; la ligne reste sans liaison et SIGNALÉE
+    if v_pid is not null and interne.produit_non_vendable(v_pid) then v_pid := null; end if;
     if v_pid is not null then
       v_out := v_out || jsonb_build_array(l || jsonb_build_object('produitId', v_pid)); v_n := v_n + 1;
       if not v_rec @> to_jsonb(v_nom) then v_rec := v_rec || jsonb_build_array(to_jsonb(v_nom)); end if;
@@ -129,7 +131,7 @@ begin
       for v_x in select value from jsonb_array_elements(new.lignes) loop
         if jsonb_typeof(v_x) <> 'object' then continue; end if;
         v_nom := coalesce(nullif(v_x ->> 'nom', ''), v_x ->> 'produit');
-        if interne.l045_norm(v_nom) is not null and interne.l045_produit_sur(null, v_nom) is not null
+        if interne.l045_norm(v_nom) is not null and interne.l045_produit_sur(null, v_nom) is not null and not interne.produit_non_vendable(interne.l045_produit_sur(null, v_nom))
            and not interne.l054_libelle_ouvert(interne.l045_norm(v_nom), new.id) then
           update public.drop_alertes set vue_par = 'liaison-automatique', vue_at = now()
            where type = 'a_regulariser' and cle = 'ligne:' || interne.l045_norm(v_nom) and vue_at is null;

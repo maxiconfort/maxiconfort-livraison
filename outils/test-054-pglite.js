@@ -212,6 +212,15 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await cmd('#Q5', [L('Livraison'), L('Frais de port')]);
   test('« Livraison » / « Frais de port » sans fiche : jamais signalés', !(await alertes()).some((a) => /^ligne:(livraison|frais de port)$/.test(a.cle)), (await alertes()).map((a) => a.cle));
 
+  console.log('\n6 quater. fiche non vendable : jamais reliée, ligne gardée et signalée');
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock, vendable, prix_vente_defini) values ('pnv', 'Produit fictif non vendable', 'Test', null, 0, false, false)");
+  await q(P, "insert into public.produits_alias (libelle, libelle_norm, produit_id, source) values ('Libellé fictif vers non vendable', interne.l045_norm('Libellé fictif vers non vendable'), 'pnv', 'site')");
+  let okNV = true, errNV = null; try { await cmd('#NV1', [L('Libellé fictif vers non vendable')]); } catch (e) { okNV = false; errNV = String(e.message); }
+  test('commande vers une fiche non vendable : acceptée (pas de refus)', okNV, errNV);
+  ln = await lignes('#NV1');
+  const anv = await alertes0('ligne:' + (await un(P, "select interne.l045_norm('Libellé fictif vers non vendable') as n")).n);
+  test('… ligne laissée sans liaison et signalée (alerte ouverte)', ln[0].produitId === undefined && anv && anv.vue_at === null, [ln[0], anv]);
+
   console.log('\n7. RETOUR ARRIÈRE PUIS RÉINSTALLATION');
   err = await appliquer('054 retour', lire('retours/054_lignes_reliees_a_l_entree_retour.sql'));
   test('retour arrière appliqué', err === null, err);
