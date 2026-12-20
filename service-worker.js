@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
-// v7.5.240 - Stock : design epure inspire d Apple, texte horizontal plus grand, designation complete jamais coupee (retour de Borhen 19/12)
+// v7.5.241 - Point de caisse : bouton « J ai rembourse X euros au livreur » quand les depenses depassent les especes (la caisse generale baisse, une seule fois)
 // v7.5.239 - Stock d un coup d oeil : libelle sur deux lignes, DIMENSION toujours entiere (retour de Borhen 19/12)
 // v7.5.238 - Page Encaissements : graphique « Stock d un coup d oeil » (une barre par produit physique, nombre de pieces au-dessus, reference en bas, rouge = rupture, orange = sous le seuil) ; LECTURE SEULE, aucune ecriture (19/12/2026, demande de Borhen)
 // v7.5.237 - SAV Pieces / depannage : nouveau type (pieces a charger, aucune deduction de stock) compte dans le chargement du livreur ; alerte rouge « NOUVEAU A CHARGER » quand le chargement du matin est deja valide et qu un produit/SAV s ajoute ensuite, liste rouvrable sans blocage (19/12/2026, demande de Borhen)
@@ -94,7 +94,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-240';
+const CACHE_VERSION = 'maxiconfort-v7-5-241';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)
