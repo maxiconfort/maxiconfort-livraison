@@ -19243,7 +19243,7 @@ function finRender() {
       // v7.5.217 : tournées d'avant le départ de la caisse → repli archivé (lecture seule) ; « à traiter », « à remettre », alerte
       // d'arrêts sans résultat et retours validés ne portent que sur les tournées datées du départ ou après
       var retRep = caisseRepartir(retInfos), retCour = retRep.courants;
-      var aTraiter = retCour.filter(function(r){ return !r.dejaRemis && (r.aRemettre > 0 || ((r.t.date || '') <= _rtAuj && r.point.arrets > 0)); })
+      var aTraiter = retCour.filter(function(r){ return rtPointATraiter(r, _rtAuj); })
                              .sort(function(a,b){ return (b.t.date||'').localeCompare(a.t.date||''); });
       var traitees = retCour.filter(function(r){ return r.dejaRemis; })
                              .sort(function(a,b){ return (b.t.date||'').localeCompare(a.t.date||''); });
@@ -19480,6 +19480,14 @@ function rtLignesDepenses(r) {
 // v7.5.241 (20/12/2026, demande Borhen) : bouton du point de caisse d'une tournée de la page détaillée. Dépenses > espèces (« X € à rembourser au livreur ») :
 // le bouton enregistre le REMBOURSEMENT (remise négative −X, une seule ligne par tournée : même clé, jamais en double) qui BAISSE la caisse générale
 // et règle la tournée ; sinon le bouton habituel (espèces remises).
+// v7.5.241 : une tournée non validée est « à traiter » (avec son bouton de point de caisse) si elle a des espèces à remettre, des arrêts à vérifier
+// (jour passé ou du jour) OU une dette au livreur (dépenses > espèces) : sans ce dernier cas, une tournée passée en négatif (15, 16, 17/12…) tombait dans
+// la ligne compacte sans bouton et ne pouvait pas être régularisée.
+function rtPointATraiter(r, auj) {
+  if (!r || r.dejaRemis) return false;
+  var p = r.point || {};
+  return (parseFloat(r.aRemettre) || 0) > 0 || (parseFloat(p.aRembourser) || 0) > 0.004 || (String((r.t && r.t.date) || '') <= String(auj || '') && (p.arrets || 0) > 0);
+}
 function rtBoutonPointCaisse(caisseKey, aRembourser, eur) {
   var fe = eur || function(n) { return String(n) + ' €'; };
   var rb = Math.round((parseFloat(aRembourser) || 0) * 100) / 100;

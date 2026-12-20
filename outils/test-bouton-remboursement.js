@@ -22,7 +22,7 @@ const bac = { console, Math, Date, JSON, parseFloat, parseInt, String, Array, Ob
   commandes: [], tournees: [], depenses: [], caissesRemises: {}, role: 'admin', findStopForCmd: () => null, window: {} };
 vm.createContext(bac);
 vm.runInContext(extraireBloc('var PAI_MODE_SITE', '// PAI-FIN'), bac);
-for (const f of ['function getMontantEspecesCmd(c)', 'function getCmdsLivresParTournee(t)', 'function rtDepenseDeTournee(d, t, listeTournees)', 'function rtArrondi(', 'function rtResteARemettre(', 'function rtBoutonPointCaisse(']) vm.runInContext(extraireFonction(f), bac);
+for (const f of ['function getMontantEspecesCmd(c)', 'function getCmdsLivresParTournee(t)', 'function rtDepenseDeTournee(d, t, listeTournees)', 'function rtArrondi(', 'function rtResteARemettre(', 'function rtBoutonPointCaisse(', 'function rtPointATraiter(']) vm.runInContext(extraireFonction(f), bac);
 vm.runInContext(extraireBloc('// ── CAISSE-DEPART-DEBUT', '// CAISSE-DEPART-FIN'), bac);
 const eur = (n) => n + ' €';
 
@@ -57,7 +57,24 @@ bac.caissesRemises['t_T-1'] = Object.assign({}, REMB);   // 2e validation : mêm
 const deux = TOT();
 test('une 2e validation de la même tournée n\'ajoute rien : toujours −100 € (pas −200 €)', deux.solde === -100 && Object.keys(bac.caissesRemises).length === 1, deux);
 
+console.log('\n3 bis. TOURNÉES PASSÉES EN NÉGATIF (15, 16, 17/12) : UN BOUTON CHACUNE, LE 19/12 (POSITIF) AUSSI');
+const auj = '2026-12-20';
+const info = (date, aRemettre, aRembourser, arrets, dejaRemis) => ({ t: { id: 'T-' + date, date }, aRemettre, dejaRemis: !!dejaRemis, point: { aRembourser, arrets } });
+for (const d of ['2026-12-15', '2026-12-16', '2026-12-17']) test('tournée du ' + d + ' en négatif (0 à remettre, 40 € à rembourser, aucun arrêt à vérifier) → à traiter, donc avec son bouton', bac.rtPointATraiter(info(d, 0, 40, 0), auj) === true);
+test('tournée du 19/12 en positif (85 € à remettre) → à traiter (validation habituelle, +85 €)', bac.rtPointATraiter(info('2026-12-19', 85, 0, 0), auj) === true);
+test('tournée déjà validée → jamais à traiter (pas de 2e écriture)', bac.rtPointATraiter(info('2026-12-17', 0, 40, 0, true), auj) === false && bac.rtPointATraiter(info('2026-12-19', 85, 0, 0, true), auj) === false);
+test('tournée passée sans rien (ni espèces, ni dette, ni arrêt) → ligne compacte comme avant', bac.rtPointATraiter(info('2026-12-16', 0, 0, 0), auj) === false);
+test('arrêts à vérifier un jour passé → à traiter comme avant ; jour futur sans espèces → non', bac.rtPointATraiter(info('2026-12-17', 0, 0, 2), auj) === true && bac.rtPointATraiter(info('2026-12-22', 0, 0, 2), auj) === false);
+// Résultat attendu sur la caisse générale, une écriture par tournée : négatifs sortent, positif entre
+bac.commandes = []; bac.depenses = []; bac.tournees = [];
+const rm = (att, remis) => ({ validee: true, date: '2026-12-20T10:00:00Z', par: 'admin', attendu: att, remis, ecart: 0, cb: 0, commentaire: '' });
+bac.caissesRemises = { 't_T-15': rm(-40, -40), 't_T-16': rm(-25, -25), 't_T-17': rm(-100, -100), 't_T-19': rm(85, 85) };
+bac.tournees = ['15', '16', '17', '19'].map((j) => ({ id: 'T-' + j, date: '2026-12-' + j, livreur: 'LIVREUR1', statut: 'terminée', stops: [] }));
+const rg = bac.caisseTotaux({ tournees: bac.tournees, depenses: [], remises: bac.caissesRemises });
+test('exemple fictif (−40, −25, −100 et +85) : caisse générale = −80 €, soit la somme des 4 écritures, une par tournée', rg.soldeRemises === -80 && rg.solde === -80, rg);
+
 console.log('\n4. CÂBLAGE DANS LA PAGE');
+test('la liste « à traiter » utilise rtPointATraiter', /var aTraiter = retCour\.filter\(function\(r\)\{ return rtPointATraiter\(r, _rtAuj\); \}\)/.test(html));
 test('la carte de la tournée utilise rtBoutonPointCaisse(clé, r.point.aRembourser)', /rtBoutonPointCaisse\(r\.caisseKey, r\.point && r\.point\.aRembourser, eur\)/.test(html));
 test('l\'ancien bouton « espèces remises » codé en dur a disparu de la carte (un seul point de définition)', (html.match(/✅ Valider le point de caisse \(espèces remises\)/g) || []).length === 1);
 test('la confirmation du remboursement dit que la caisse générale baisse', /Cela retire ' \+ paiEur\(_rb\) \+ ' de la caisse générale/.test(html));
