@@ -82,15 +82,22 @@ language sql stable security definer set search_path = public, interne, pg_catal
        )) $$;
 revoke all on function interne.l054_libelle_ouvert(text, text) from public, anon, authenticated;
 
+-- verrou (jusqu'à la fin de la transaction) posé AVANT de vérifier si d'autres commandes portent encore le libellé : deux écritures simultanées se suivent
+create or replace function interne.l054_verrou(p_norm text) returns boolean
+language plpgsql volatile security definer set search_path = pg_catalog as $$
+begin perform pg_advisory_xact_lock(hashtext('l054:ligne:' || p_norm)); return true; end $$;
+revoke all on function interne.l054_verrou(text) from public, anon, authenticated;
+
 -- alerte unique par libellé (message stable : pas de n° de commande dedans, sinon chaque commande la ferait réapparaître).
 -- Une alerte fermée AUTOMATIQUEMENT puis de nouveau nécessaire est ROUVERTE (l041_alerte conserve vue_at si le message ne change pas).
 create or replace function interne.l054_alerter(p_libelle text, p_cmd text, p_detail text default null) returns void
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare v_cle text := 'ligne:' || interne.l045_norm(p_libelle);
 begin
+  perform pg_advisory_xact_lock(hashtext('l054:' || v_cle));   -- sérialise avec la fermeture d'une alerte commune (écritures simultanées)
   perform interne.l041_alerte('a_regulariser', v_cle, p_cmd, null, null,
     coalesce(p_detail, 'Produit non relié au catalogue : « ' || left(p_libelle, 120) || ' ». À relier (écran « libellés à relier ») ou à créer dans le catalogue, AVANT la livraison.'), null);
-  update public.drop_alertes set vue_par = null, vue_at = null
+  update public.drop_alertes set vue_par = null, vue_at = null, cmd_id = p_cmd   -- rattachée à la commande ENCORE concernée (le bouton « Voir » ouvre celle-ci)
    where type = 'a_regulariser' and cle = v_cle and vue_at is not null;   -- tout nouveau besoin rouvre l'alerte, fermée par la machine ou par une personne
 end $$;
 revoke all on function interne.l054_alerter(text, text, text) from public, anon, authenticated;
@@ -103,6 +110,8 @@ begin
   begin
     if tg_op = 'UPDATE' and new.lignes is not distinct from old.lignes and new.produit is not distinct from old.produit then return new; end if;
     if coalesce(new.stock_deduit, false) or coalesce(new.statut, '') in ('livré', 'livre', 'annulé', 'annule') then return new; end if;
+    -- l'ANCIEN état compte aussi : une commande déjà livrée / annulée / au stock déduit n'est jamais reliée, même si le statut change dans la même écriture
+    if tg_op = 'UPDATE' and (coalesce(old.stock_deduit, false) or coalesce(old.statut, '') in ('livré', 'livre', 'annulé', 'annule')) then return new; end if;
     v_pieces := exists (select 1 from public.commande_pieces where cmd_id = new.id);
     if jsonb_typeof(new.lignes) = 'array' and jsonb_array_length(new.lignes) > 0 then
       r := interne.l054_relier(new.lignes);
@@ -133,6 +142,7 @@ begin
         if jsonb_typeof(v_x) <> 'object' then continue; end if;
         v_nom := coalesce(nullif(v_x ->> 'nom', ''), v_x ->> 'produit');
         if interne.l045_norm(v_nom) is not null and interne.l045_produit_sur(null, v_nom) is not null and not interne.produit_non_vendable(interne.l045_produit_sur(null, v_nom))
+           and interne.l054_verrou(interne.l045_norm(v_nom))
            and not interne.l054_libelle_ouvert(interne.l045_norm(v_nom), new.id) then
           update public.drop_alertes set vue_par = 'liaison-automatique', vue_at = now()
            where type = 'a_regulariser' and cle = 'ligne:' || interne.l045_norm(v_nom) and vue_at is null;

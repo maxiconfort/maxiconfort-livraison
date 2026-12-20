@@ -5,5 +5,6 @@ drop function if exists public.liv_relier_lignes_en_attente(boolean);
 drop function if exists interne.l054_commandes_relier();
 drop function if exists interne.l054_alerter(text, text, text);
 drop function if exists interne.l054_libelle_ouvert(text, text);
+drop function if exists interne.l054_verrou(text);
 drop function if exists interne.l054_relier(jsonb);
 drop function if exists interne.l054_pas_un_produit(text);

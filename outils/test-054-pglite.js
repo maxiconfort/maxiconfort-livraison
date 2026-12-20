@@ -231,6 +231,23 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const anv = await alertes0('ligne:' + (await un(P, "select interne.l045_norm('Libellé fictif vers non vendable') as n")).n);
   test('… ligne laissée sans liaison et signalée (alerte ouverte)', ln[0].produitId === undefined && anv && anv.vue_at === null, [ln[0], anv]);
 
+  console.log('\n6 quinquies. ancien état, verrou, commande rattachée');
+  await cmd('#RV1', [L('Sommier fictif B 140x190', { z: 9 })]);
+  await q(P, "update public.commandes set statut = 'livré' where id = '#RV1'");
+  await q(P, "update public.commandes set statut = 'en-attente', lignes = $1::jsonb where id = '#RV1'", [JSON.stringify([L('Matelas A 140x190 (nouveau nom du site)')])]);
+  ln = await lignes('#RV1');
+  test('commande déjà LIVRÉE dont le statut repasse « en attente » dans la même écriture : jamais reliée (ancien état vérifié)', ln[0].produitId === undefined, ln[0]);
+  const srcT = (await un(P, "select pg_get_functiondef('interne.l054_commandes_relier()'::regprocedure) as d")).d;
+  const srcA = (await un(P, "select pg_get_functiondef('interne.l054_alerter(text, text, text)'::regprocedure) as d")).d;
+  test('verrou consultatif posé avant la vérification de fermeture et lors du signalement (contrôle du code ; deux sessions simultanées non simulables sur la base jetable à une connexion)', /l054_verrou/.test(srcT) && srcT.indexOf('l054_verrou') < srcT.indexOf('l054_libelle_ouvert') && /pg_advisory_xact_lock/.test(srcA));
+  await q(P, "delete from public.drop_alertes where cle = 'ligne:libelle rattache fictif'");
+  await cmd('#RV2', [L('Libellé rattaché fictif')]);
+  await q(P, "update public.drop_alertes set vue_par = 'Sandrine', vue_at = now() where cle = 'ligne:libelle rattache fictif'");
+  await cmd('#RV3', [L('Libellé rattaché fictif')]);
+  const rt = await alertes0('ligne:libelle rattache fictif');
+  const cmR = (await un(P, "select cmd_id from public.drop_alertes where cle = 'ligne:libelle rattache fictif'")).cmd_id;
+  test('alerte rouverte : rattachée à la commande ENCORE concernée (#RV3), pas l ancienne', rt && rt.vue_at === null && cmR === '#RV3', [rt, cmR]);
+
   console.log('\n7. RETOUR ARRIÈRE PUIS RÉINSTALLATION');
   err = await appliquer('054 retour', lire('retours/054_lignes_reliees_a_l_entree_retour.sql'));
   test('retour arrière appliqué', err === null, err);
