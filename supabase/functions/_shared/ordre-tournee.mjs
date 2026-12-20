@@ -85,8 +85,20 @@ export function causeNominatim(statut, donnees, adresse, commune = false) {
   }
   return 'refusé pour une raison inconnue';
 }
+// Décision PURE sur la réponse du service de géocodage (testable) : le STATUT HTTP est examiné d'abord (une réponse en erreur n'est jamais acceptée, même avec
+// un corps qui ressemble à un résultat ; un 429 au corps illisible reste « HTTP 429 »), puis la lisibilité du corps, puis la précision.
+// Renvoie des coordonnées { lat, lng } ou un refus { refus } portant une cause courte, sans donnée client.
+export function decisionNominatim(statut, donnees, adresse, commune = false, illisible = false) {
+  if (!(statut >= 200 && statut < 300)) return { refus: causeNominatim(statut, null, adresse, commune) };
+  if (illisible) return { refus: 'service de géocodage : réponse illisible (HTTP ' + statut + ')' };
+  if (Array.isArray(donnees) && donnees.length && (commune ? resultatNominatimCommune(donnees[0]) : resultatNominatimPrecis(donnees[0], adresse))) return { lat: parseFloat(donnees[0].lat), lng: parseFloat(donnees[0].lon) };
+  return { refus: causeNominatim(statut, donnees, adresse, commune) };
+}
+
+// Liste FERMÉE de noms d'erreurs connus (jamais un nom libre : un nom de client ne doit jamais pouvoir être journalisé).
+const ERREURS_CONNUES = ['TimeoutError', 'AbortError', 'TypeError', 'SyntaxError', 'RangeError', 'NetworkError', 'Error'];
 export function causeException(e) {
-  return 'service de géocodage : exception ' + (e && /^[A-Za-z]{1,40}$/.test(String(e.name)) ? e.name : 'inconnue');   // le nom seulement (TimeoutError…), jamais le message qui peut contenir l'adresse
+  return 'service de géocodage : exception ' + (e && ERREURS_CONNUES.includes(e.name) ? e.name : 'inconnue');   // le nom seulement, jamais le message qui peut contenir l'adresse
 }
 
 // Distance à vol d'oiseau (km) et temps de repli quand le service de routes ne répond pas (×1,3 route, 35 km/h en ville).
