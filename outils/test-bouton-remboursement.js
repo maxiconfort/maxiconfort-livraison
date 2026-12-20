@@ -78,5 +78,52 @@ test('la liste « à traiter » utilise rtPointATraiter', /var aTraiter = retCou
 test('la carte de la tournée utilise rtBoutonPointCaisse(clé, r.point.aRembourser)', /rtBoutonPointCaisse\(r\.caisseKey, r\.point && r\.point\.aRembourser, eur\)/.test(html));
 test('l\'ancien bouton « espèces remises » codé en dur a disparu de la carte (un seul point de définition)', (html.match(/✅ Valider le point de caisse \(espèces remises\)/g) || []).length === 1);
 test('la confirmation du remboursement dit que la caisse générale baisse', /Cela retire ' \+ paiEur\(_rb\) \+ ' de la caisse générale/.test(html));
-console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
-process.exit(ko ? 1 : 0);
+console.log('\n3 ter. CHEMIN RÉEL : validerRemiseCaisse exécutée (2 fois), écritures capturées (avis chatgpt-review sur 4dca5e0 et dffe64e)');
+function bacValidation(opt) {
+  opt = opt || {};
+  const appels = [], toasts = [];
+  const stockage = {};
+  const b2 = { console, Math, Date, JSON, parseFloat, parseInt, String, Array, Object, Number, isNaN, isFinite, RegExp, Promise,
+    commandes: [], tournees: [{ id: 'T-1', date: '2026-12-17', livreur: 'LIVREUR1', statut: 'terminée', stops: [] }], depenses: [], caissesRemises: {}, role: 'admin',
+    SUPABASE_URL: 'https://exemple.invalide', SUPABASE_KEY: 'cle-fictive',
+    window: { _encAttendu: { 't_T-1': { especes: 0, cb: 0, tournee: 'T-1', livreur: 'LIVREUR1', depEsp: 239, arrets: [], aRembourser: 100 } }, _paiRemisesAttendu: {} },
+    localStorage: { setItem: (k, v) => { stockage[k] = v; }, getItem: (k) => stockage[k] || null },
+    confirm: (m) => { b2._confirms.push(m); return opt.confirm !== false; }, prompt: () => { b2._prompts++; return '0'; }, _confirms: [], _prompts: 0,
+    toast: (m, t) => toasts.push([m, t]), finRender: () => {}, sbRechargerTournee: async () => {}, sbLoadDepenses: async () => {},
+    fetch: async (url, init) => { appels.push({ url, init }); return opt.refus ? { ok: false, status: 500, text: async () => 'erreur' } : { ok: true, status: 201, text: async () => '' }; } };
+  vm.createContext(b2);
+  vm.runInContext(extraireBloc('var PAI_MODE_SITE', '// PAI-FIN'), b2);
+  for (const f of ['function getMontantEspecesCmd(c)', 'function getCmdsLivresParTournee(t)', 'function rtDepenseDeTournee(d, t, listeTournees)', 'function rtArrondi(', 'function paiEur(', 'function rtRefusCaisseChangee(', 'function rtInfosRemise(', 'function paiCalculRemise(', 'async function validerRemiseCaisse(']) vm.runInContext(extraireFonction(f), b2);
+  vm.runInContext("var RT_MSG_CAISSE_CHANGEE = 'changé';", b2);
+  vm.runInContext(extraireBloc('// ── CAISSE-DEPART-DEBUT', '// CAISSE-DEPART-FIN'), b2);
+  return { b2, appels, toasts };
+}
+(async () => {
+  const { b2, appels, toasts } = bacValidation();
+  await b2.validerRemiseCaisse('t_T-1', 'remboursement');
+  test('1re validation : UNE écriture envoyée à la base (upsert sur la clé de la tournée)', appels.length === 1 && /\/caisse_remises$/.test(appels[0].url) && appels[0].init.headers.Prefer === 'resolution=merge-duplicates', appels.map((x) => x.url));
+  const c1 = JSON.parse(appels[0].init.body);
+  test('l\'écriture est un REMBOURSEMENT : attendu −100, remis −100, écart 0, validée, clé t_T-1', c1.key_remise === 't_T-1' && c1.especes_attendues === -100 && c1.especes_remises === -100 && c1.ecart === 0 && c1.validee === true && c1.livreur === 'LIVREUR1', c1);
+  test('commentaire « Remboursement au livreur : 100 € » et confirmation mentionnant la caisse générale', /Remboursement au livreur/.test(c1.commentaire) && b2._confirms.length === 1 && /retire .*100.* de la caisse générale/.test(b2._confirms[0]) && b2._prompts === 0, [c1.commentaire, b2._confirms]);
+  test('en mémoire : une seule entrée caissesRemises pour la tournée, −100', Object.keys(b2.caissesRemises).length === 1 && b2.caissesRemises['t_T-1'].remis === -100);
+  const g1 = b2.caisseTotaux({ tournees: b2.tournees, depenses: [], remises: b2.caissesRemises });
+  test('caisse générale après la 1re validation : −100 €', g1.solde === -100, g1);
+  await b2.validerRemiseCaisse('t_T-1', 'remboursement');
+  test('2e validation : MÊME clé (t_T-1) réécrite en upsert, mêmes montants (jamais une 2e ligne ni −200)', appels.length === 2 && JSON.parse(appels[1].init.body).key_remise === 't_T-1' && JSON.parse(appels[1].init.body).especes_remises === -100 && Object.keys(b2.caissesRemises).length === 1, appels.length);
+  const g2 = b2.caisseTotaux({ tournees: b2.tournees, depenses: [], remises: b2.caissesRemises });
+  test('caisse générale après la 2e validation : toujours −100 €', g2.solde === -100, g2);
+  // base qui refuse : rien n'est gardé, la caisse ne bouge pas
+  const r = bacValidation({ refus: true });
+  await r.b2.validerRemiseCaisse('t_T-1', 'remboursement');
+  test('base qui refuse (HTTP 500) : validation NON gardée, caisse inchangée (0 €), message d\'erreur', Object.keys(r.b2.caissesRemises).length === 0 && r.b2.caisseTotaux({ tournees: r.b2.tournees, depenses: [], remises: r.b2.caissesRemises }).solde === 0 && /NON validée/.test(JSON.stringify(r.toasts)), r.toasts);
+  // l'administrateur refuse la confirmation : aucune écriture
+  const n = bacValidation({ confirm: false });
+  await n.b2.validerRemiseCaisse('t_T-1', 'remboursement');
+  test('confirmation refusée : aucune écriture, caisse inchangée', n.appels.length === 0 && Object.keys(n.b2.caissesRemises).length === 0);
+  // rien à rembourser : refus clair
+  const z = bacValidation(); z.b2.window._encAttendu['t_T-1'].aRembourser = 0;
+  await z.b2.validerRemiseCaisse('t_T-1', 'remboursement');
+  test('mode remboursement sans dette : refus clair, aucune écriture', z.appels.length === 0 && /Rien à rembourser/.test(JSON.stringify(z.toasts)), z.toasts);
+  console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})();
