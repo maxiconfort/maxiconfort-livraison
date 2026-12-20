@@ -177,6 +177,12 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   let e2 = null; try { await cmd('#F1', [L('Quelconque')]); } catch (e) { e2 = e.message; }
   test('panne interne : la commande est enregistrée sans erreur', e2 === null && Number((await un(P, "select count(*)::int as n from public.commandes where id = '#F1'")).n) === 1, e2);
   const fa = (await alertes0('echec-liaison:#F1'));
+  const defAl = (await un(P, "select pg_get_functiondef('interne.l041_alerte(text, text, text, bigint, bigint, text, numeric)'::regprocedure) as d")).d;
+  await db.exec('set role l41i_postgres'); await db.exec("create or replace function interne.l041_alerte(p_type text, p_cle text, p_cmd text, p_piece bigint, p_achat bigint, p_message text, p_montant numeric) returns void language plpgsql as $f$ begin raise exception 'panne alerte'; end $f$"); await db.exec('reset role');
+  let e3 = null; try { await cmd('#F2', [L('Quelconque 2')]); } catch (e) { e3 = e.message; }
+  const jn2 = await un(P, "select count(*)::int as n from public.drop_journal where action = 'echec_liaison' and cmd_id = '#F2'");
+  test('double panne (liaison ET alerte) : commande enregistrée, échec consigné dans le journal', e3 === null && Number(jn2.n) === 1, [e3, jn2]);
+  await db.exec('set role l41i_postgres'); await db.exec(defAl); await db.exec('reset role');
   test('… et l\'ÉCHEC est signalé (alerte « echec-liaison », code d\'erreur, aucune donnée client)', fa && /ÉCHOUÉ/.test(fa.message) && !/Client fictif/.test(fa.message), fa);
   err = await appliquer('054 réinstallée après panne simulée', lire('migrations/054_lignes_reliees_a_l_entree.sql'));
   test('054 réinstallée (fonction d\'origine restaurée)', err === null, err);
@@ -208,7 +214,11 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await cmd('#Q4', [L('Transport de meubles fictif'), L('Port fictif inconnu')]);
   ln = await lignes('#Q4');
   test('« Transport… » avec une fiche du même nom : relié (pas ignoré comme frais)', ln[0].produitId === 'pt', ln[0]);
-  test('frais sans fiche : ni lié ni signalé (frais de port réels)', ln[1].produitId === undefined && !(await alertes()).some((a) => /port fictif inconnu/.test(a.cle)), ln[1]);
+  test('« Port fictif inconnu » (pas un libellé de frais exact) : produit inconnu, SIGNALÉ', ln[1].produitId === undefined && (await alertes()).some((a) => /port fictif inconnu/.test(a.cle)), ln[1]);
+  await q(P, "update public.drop_alertes set vue_par = 'Sandrine', vue_at = now() where cle = 'ligne:port fictif inconnu'");
+  await cmd('#Q4b', [L('Port fictif inconnu')]);
+  const rv = await alertes0('ligne:port fictif inconnu');
+  test('alerte marquée « vue » par une personne : ROUVERTE quand le libellé revient sans fiche', rv && rv.vue_at === null, rv);
   await cmd('#Q5', [L('Livraison'), L('Frais de port')]);
   test('« Livraison » / « Frais de port » sans fiche : jamais signalés', !(await alertes()).some((a) => /^ligne:(livraison|frais de port)$/.test(a.cle)), (await alertes()).map((a) => a.cle));
 

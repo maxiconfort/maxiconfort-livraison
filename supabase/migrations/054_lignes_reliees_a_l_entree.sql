@@ -31,7 +31,8 @@ end $$;
 -- ligne qui n'est pas un produit (frais, remise, acompte…) : jamais reliée, jamais signalée
 create or replace function interne.l054_pas_un_produit(p_nom text) returns boolean
 language sql immutable set search_path = pg_catalog as $$
-  select coalesce(interne.l045_norm(p_nom) ~ '^(frais|livraison|remise|reduction|code promo|promo|acompte|transport|port)( |$)', false) $$;
+  -- LISTE EXACTE de libellés de frais / remises (plus de préfixe : « Transport de meubles… » est un produit) ; « frais … » n'est jamais un produit
+  select coalesce(interne.l045_norm(p_nom) ~ '^(frais( .*)?|livraison|livraison (gratuite|offerte|express|standard)|transport|port|remise|remise globale|reduction|code promo|promo|acompte)$', false) $$;
 revoke all on function interne.l054_pas_un_produit(text) from public, anon, authenticated;
 
 -- lignes → { lignes: tableau relié, reliees: n, non_reliees: [libellés distincts] }. Ne touche QUE les lignes sans fiche valide.
@@ -90,7 +91,7 @@ begin
   perform interne.l041_alerte('a_regulariser', v_cle, p_cmd, null, null,
     coalesce(p_detail, 'Produit non relié au catalogue : « ' || left(p_libelle, 120) || ' ». À relier (écran « libellés à relier ») ou à créer dans le catalogue, AVANT la livraison.'), null);
   update public.drop_alertes set vue_par = null, vue_at = null
-   where type = 'a_regulariser' and cle = v_cle and vue_par = 'liaison-automatique';
+   where type = 'a_regulariser' and cle = v_cle and vue_at is not null;   -- tout nouveau besoin rouvre l'alerte, fermée par la machine ou par une personne
 end $$;
 revoke all on function interne.l054_alerter(text, text, text) from public, anon, authenticated;
 drop function if exists interne.l054_alerter(text, text);
@@ -143,7 +144,13 @@ begin
     begin
       perform interne.l041_alerte('a_regulariser', 'echec-liaison:' || new.id, new.id, null, null,
         'La liaison automatique des produits a ÉCHOUÉ pour cette commande (code ' || sqlstate || ') : relier les lignes à la main avant la livraison.', null);
-    exception when others then null;
+    exception when others then
+      -- double panne : repli sur le journal (ajout seul), puis avertissement du serveur ; jamais d'échec silencieux
+      begin
+        perform interne.l041_journal('echec_liaison', new.id, null, null, null, jsonb_build_object('code', sqlstate));
+      exception when others then
+        raise warning 'l054 : liaison ET signalement en échec pour la commande % (code %)', new.id, sqlstate;
+      end;
     end;
     return new;
   end;
