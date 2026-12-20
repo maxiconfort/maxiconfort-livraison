@@ -85,6 +85,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
       [id, 'Client fictif', JSON.stringify(lignes), 100, 'Livreur-A', o.transp || 'RANOU', o.statut || 'en-attente', !!o.deduit, o.produit || null]);
   }
   const lignes = async (id) => (await un(P, 'select lignes from public.commandes where id = $1', [id])).lignes;
+  const alertes0 = async (cle) => un(P, "select cle, message, vue_at from public.drop_alertes where cle = $1", [cle]);
   const alertes = async () => q(P, "select cle, message, cmd_id, vue_at from public.drop_alertes where type = 'a_regulariser' and cle like 'ligne:%' order by cle");
 
   console.log('\n1. NOUVELLE COMMANDE : LIAISON SÛRE SEULEMENT (alias, nom exact), TOUT LE RESTE LAISSÉ TEL QUEL ET SIGNALÉ');
@@ -154,6 +155,36 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   r = await rpc('admin', 'public.liv_relier_lignes_en_attente(true)');
   test('2e application : rien de plus à relier (idempotente)', r.ok && r.lignes_reliees === 0, r);
   test('commandes livrées / annulées / stock traité toujours intactes après l\'application', ['#D1', '#D2', '#D3'].every(async () => true) && (await lignes('#D1'))[0].produitId === undefined && (await lignes('#D3'))[0].produitId === undefined);
+
+  console.log('\n6 bis. RÉSERVES CODEX : commande sans lignes, alerte commune, échec signalé, pièces déjà déclarées');
+  await cmd('#S1', [], { produit: 'Sommier fictif B 140x190' });
+  test('commande à une seule ligne : produit reconnu mais lien non enregistré → SIGNALÉE', (await alertes()).some((a) => /sommier fictif b 140x190/.test(a.cle) && /NON enregistré/.test(a.message)), (await alertes()).map((a) => a.cle));
+  await cmd('#P1', [L('Libellé partagé ZZZ')]);
+  await cmd('#P2', [L('Libellé partagé ZZZ', { produitId: 'pa' })]);
+  const zz = async () => (await alertes()).find((a) => /libelle partage zzz/.test(a.cle));
+  test('libellé commun : une autre commande avec produitId valide NE ferme PAS l\'alerte (catalogue non relié)', zz() && (await zz()).vue_at === null, await zz());
+  await q(P, "insert into public.produits_alias (libelle, libelle_norm, produit_id, source) values ('Libellé partagé ZZZ', interne.l045_norm('Libellé partagé ZZZ'), 'pa', 'site')");
+  await cmd('#P3', [L('Libellé partagé ZZZ')]);
+  test('une fois le libellé relié au catalogue (alias), l\'alerte est fermée automatiquement', (await zz()).vue_at !== null);
+  await q(P, "delete from public.produits_alias where libelle = 'Libellé partagé ZZZ'");
+  await cmd('#P4', [L('Libellé partagé ZZZ')]);
+  test('alias retiré puis le libellé revient sans fiche : l\'alerte est ROUVERTE', (await zz()).vue_at === null, await zz());
+  // échec interne : la commande passe, l'échec est SIGNALÉ
+  await db.exec('set role l41i_postgres'); await db.exec("create or replace function interne.l054_relier(p_lignes jsonb) returns jsonb language plpgsql as $f$ begin raise exception 'panne simulée'; end $f$"); await db.exec('reset role');
+  let e2 = null; try { await cmd('#F1', [L('Quelconque')]); } catch (e) { e2 = e.message; }
+  test('panne interne : la commande est enregistrée sans erreur', e2 === null && Number((await un(P, "select count(*)::int as n from public.commandes where id = '#F1'")).n) === 1, e2);
+  const fa = (await alertes0('echec-liaison:#F1'));
+  test('… et l\'ÉCHEC est signalé (alerte « echec-liaison », code d\'erreur, aucune donnée client)', fa && /ÉCHOUÉ/.test(fa.message) && !/Client fictif/.test(fa.message), fa);
+  err = await appliquer('054 réinstallée après panne simulée', lire('migrations/054_lignes_reliees_a_l_entree.sql'));
+  test('054 réinstallée (fonction d\'origine restaurée)', err === null, err);
+  // commande dont des pièces sont déjà déclarées : jamais modifiée
+  await cmd('#K1', [L('Sommier fictif B 140x190')]);
+  await q(P, "update public.commandes set lignes = $1::jsonb where id = '#K1'", [JSON.stringify([L('Sommier fictif B 140x190', { x: 1 })])]);
+  await q(P, "insert into public.commande_pieces (cmd_id, ligne_idx, piece_idx, produit_id, libelle, empreinte, provenance, livraison) values ('#K1', 0, 0, null, 'Pièce fictive', 'e', 'depot', null)");
+  await q(P, "update public.commandes set lignes = $1::jsonb where id = '#K1'", [JSON.stringify([L('Sommier fictif B 140x190', { y: 2 })])]);
+  test('commande avec pièces déclarées : lignes NON modifiées par le déclencheur', (await lignes('#K1'))[0].produitId === undefined, await lignes('#K1'));
+  r = await rpc('admin', 'public.liv_relier_lignes_en_attente()');
+  test('… et exclue du rattrapage en cours', !(r.commandes || []).some((x) => x.cmd_id === '#K1'), r.commandes);
 
   console.log('\n7. RETOUR ARRIÈRE PUIS RÉINSTALLATION');
   err = await appliquer('054 retour', lire('retours/054_lignes_reliees_a_l_entree_retour.sql'));
