@@ -158,7 +158,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
 
   console.log('\n6 bis. RÉSERVES CODEX : commande sans lignes, alerte commune, échec signalé, pièces déjà déclarées');
   await cmd('#S1', [], { produit: 'Sommier fictif B 140x190' });
-  test('commande à une seule ligne : produit reconnu mais lien non enregistré → SIGNALÉE', (await alertes()).some((a) => /sommier fictif b 140x190/.test(a.cle) && /NON enregistré/.test(a.message)), (await alertes()).map((a) => a.cle));
+  test('commande à une seule ligne : produit reconnu mais lien non enregistré → SIGNALÉE ET VISIBLE (vue_at vide : la vue « À régulariser » ne montre que les alertes non vues)', (await alertes()).some((a) => /sommier fictif b 140x190/.test(a.cle) && /NON enregistré/.test(a.message) && a.vue_at === null), (await alertes()).map((a) => a.cle));
   await cmd('#P1', [L('Libellé partagé ZZZ')]);
   await cmd('#P2', [L('Libellé partagé ZZZ', { produitId: 'pa' })]);
   const zz = async () => (await alertes()).find((a) => /libelle partage zzz/.test(a.cle));

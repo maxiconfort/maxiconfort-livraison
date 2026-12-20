@@ -100,7 +100,8 @@ begin
     end loop;
     -- une alerte n'est fermée automatiquement QUE si le libellé est SÛREMENT relié au niveau du catalogue (alias ou nom exact d'une seule fiche),
     -- jamais parce qu'une autre commande porte un produitId : on vérifie le catalogue, pas la commande courante.
-    for v_x in select value from jsonb_array_elements(case when jsonb_typeof(new.lignes) = 'array' then new.lignes else coalesce(v_pseudo, '[]'::jsonb) end) loop
+    -- (commande SANS tableau de lignes : aucune fermeture automatique, le lien n'y est jamais enregistré)
+    for v_x in select value from jsonb_array_elements(case when jsonb_typeof(new.lignes) = 'array' then new.lignes else '[]'::jsonb end) loop
       if jsonb_typeof(v_x) <> 'object' then continue; end if;
       v_nom := coalesce(nullif(v_x ->> 'nom', ''), v_x ->> 'produit');
       if interne.l045_norm(v_nom) is not null and interne.l045_produit_sur(null, v_nom) is not null then
