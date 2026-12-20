@@ -75,7 +75,7 @@ language sql stable security definer set search_path = public, interne, pg_catal
      where c.id is distinct from p_sauf and not coalesce(c.stock_deduit, false) and coalesce(c.statut, '') not in ('livré', 'livre', 'annulé', 'annule')
        and (
          (case when jsonb_typeof(c.lignes) = 'array' then jsonb_array_length(c.lignes) > 0 else false end
-          and exists (select 1 from jsonb_array_elements(c.lignes) l
+          and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lignes) = 'array' then c.lignes else '[]'::jsonb end) l
                        where jsonb_typeof(l) = 'object' and interne.l045_norm(coalesce(nullif(l ->> 'nom', ''), l ->> 'produit')) = p_norm
                          and not exists (select 1 from public.produits p where p.id = l ->> 'produitId')))
          or (not (case when jsonb_typeof(c.lignes) = 'array' then jsonb_array_length(c.lignes) > 0 else false end) and interne.l045_norm(c.produit) = p_norm)
@@ -110,6 +110,10 @@ begin
   begin
     if tg_op = 'UPDATE' and new.lignes is not distinct from old.lignes and new.produit is not distinct from old.produit then return new; end if;
     if coalesce(new.stock_deduit, false) or coalesce(new.statut, '') in ('livré', 'livre', 'annulé', 'annule') then return new; end if;
+    -- upsert de l'appli (INSERT ... ON CONFLICT) : le déclencheur INSERT voit la ligne proposée AVANT la détection du conflit ; si la commande existe
+    -- déjà et est livrée / annulée / au stock déduit, elle n'est jamais reliée (son ancien état est lu dans la table)
+    if tg_op = 'INSERT' and exists (select 1 from public.commandes e where e.id = new.id
+         and (coalesce(e.stock_deduit, false) or coalesce(e.statut, '') in ('livré', 'livre', 'annulé', 'annule'))) then return new; end if;
     -- l'ANCIEN état compte aussi : une commande déjà livrée / annulée / au stock déduit n'est jamais reliée, même si le statut change dans la même écriture
     if tg_op = 'UPDATE' and (coalesce(old.stock_deduit, false) or coalesce(old.statut, '') in ('livré', 'livre', 'annulé', 'annule')) then return new; end if;
     v_pieces := exists (select 1 from public.commande_pieces where cmd_id = new.id);

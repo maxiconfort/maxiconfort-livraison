@@ -248,6 +248,16 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const cmR = (await un(P, "select cmd_id from public.drop_alertes where cle = 'ligne:libelle rattache fictif'")).cmd_id;
   test('alerte rouverte : rattachée à la commande ENCORE concernée (#RV3), pas l ancienne', rt && rt.vue_at === null && cmR === '#RV3', [rt, cmR]);
 
+  console.log('\n6 sexies. upsert d\'une commande livrée, commande à lignes mal formées déjà présente');
+  await cmd('#UP1', [L('Sommier fictif B 140x190', { u: 1 })], { statut: 'livré' });
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, stock_deduit, produit) values ('#UP1', 'Client fictif', $1::jsonb, 100, 'Livreur-A', 'RANOU', 'en-attente', false, null) on conflict (id) do update set statut = excluded.statut, lignes = excluded.lignes", [JSON.stringify([L('Sommier fictif B 140x190', { u: 2 })])]);
+  ln = await lignes('#UP1');
+  test('upsert d\'une commande déjà LIVRÉE remise « en attente » : jamais reliée (chemin réel de sauvegarde)', ln[0].produitId === undefined, ln[0]);
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, stock_deduit, produit) values ('#MF1', 'Client fictif', '\"texte seul\"'::jsonb, 100, 'Livreur-A', 'RANOU', 'en-attente', false, null)");
+  let eMF = null; try { await cmd('#MF2', [L('Libellé voisin mal formé fictif')]); await cmd('#MF3', [L('Sommier fictif B 140x190', { m: 1 })]); } catch (e) { eMF = e.message; }
+  test('commande à « lignes » mal formée déjà présente : les commandes voisines sont enregistrées et traitées normalement', eMF === null && (await lignes('#MF3'))[0].produitId !== undefined, [eMF]);
+  test('… et aucune alerte « echec-liaison » n\'a été créée pour elles', !(await alertes0('echec-liaison:#MF2')) && !(await alertes0('echec-liaison:#MF3')));
+
   console.log('\n7. RETOUR ARRIÈRE PUIS RÉINSTALLATION');
   err = await appliquer('054 retour', lire('retours/054_lignes_reliees_a_l_entree_retour.sql'));
   test('retour arrière appliqué', err === null, err);
