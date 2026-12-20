@@ -19243,7 +19243,7 @@ function finRender() {
       // v7.5.217 : tournées d'avant le départ de la caisse → repli archivé (lecture seule) ; « à traiter », « à remettre », alerte
       // d'arrêts sans résultat et retours validés ne portent que sur les tournées datées du départ ou après
       var retRep = caisseRepartir(retInfos), retCour = retRep.courants;
-      var aTraiter = retCour.filter(function(r){ return !r.dejaRemis && (r.aRemettre > 0 || ((r.t.date || '') <= _rtAuj && r.point.arrets > 0)); })
+      var aTraiter = retCour.filter(function(r){ return rtPointATraiter(r, _rtAuj); })
                              .sort(function(a,b){ return (b.t.date||'').localeCompare(a.t.date||''); });
       var traitees = retCour.filter(function(r){ return r.dejaRemis; })
                              .sort(function(a,b){ return (b.t.date||'').localeCompare(a.t.date||''); });
@@ -19288,7 +19288,7 @@ function finRender() {
             '</div>' +
             (dejaEnc.length ? '<div style="font-size:11px;color:var(--t3);margin:6px 0 12px">ℹ️ Déjà encaissé, rien à rendre : ' + dejaEnc.join(' · ') + '</div>' : '<div style="margin-bottom:12px"></div>') +
             rtLignesPoint(r.point, eur) + // v7.5.129 : CB encaissé livreur, déjà payés, reportés, absents, reste à encaisser
-            '<button class="rt-valider" onclick="validerRemiseCaisse(\'' + r.caisseKey + '\')" style="width:100%;padding:13px;border-radius:12px;border:none;background:var(--green);color:var(--sur-vert);font-size:14px;font-weight:800;cursor:pointer;font-family:var(--font)">✅ Valider le point de caisse (espèces remises)</button>' +
+            rtBoutonPointCaisse(r.caisseKey, r.point && r.point.aRembourser, eur) + // v7.5.241 : remboursement au livreur = bouton dédié qui baisse la caisse générale
           '</div></div>';
       }).join('');
       // Tournées sans espèces à remettre (non validées) — lignes compactes discrètes
@@ -19477,6 +19477,25 @@ function rtLignesDepenses(r) {
   if (rtAchatsMixtes(toutes)) h += '<div style="margin-top:6px;font-weight:800;color:var(--orange)">⚠️ Achat automatique ET achat saisi à la main sur cette tournée : vérifiez qu\'il n\'y a pas de double compte</div>'; // v7.5.212
   return h + '</div>';
 }
+// v7.5.241 (20/12/2026, demande Borhen) : bouton du point de caisse d'une tournée de la page détaillée. Dépenses > espèces (« X € à rembourser au livreur ») :
+// le bouton enregistre le REMBOURSEMENT (remise négative −X, une seule ligne par tournée : même clé, jamais en double) qui BAISSE la caisse générale
+// et règle la tournée ; sinon le bouton habituel (espèces remises).
+// v7.5.241 : une tournée non validée est « à traiter » (avec son bouton de point de caisse) si elle a des espèces à remettre, des arrêts à vérifier
+// (jour passé ou du jour) OU une dette au livreur (dépenses > espèces) : sans ce dernier cas, une tournée passée en négatif (15, 16, 17/12…) tombait dans
+// la ligne compacte sans bouton et ne pouvait pas être régularisée.
+function rtPointATraiter(r, auj) {
+  if (!r || r.dejaRemis) return false;
+  var p = r.point || {};
+  return (parseFloat(r.aRemettre) || 0) > 0 || (parseFloat(p.aRembourser) || 0) > 0.004 || (String((r.t && r.t.date) || '') <= String(auj || '') && (p.arrets || 0) > 0);
+}
+function rtBoutonPointCaisse(caisseKey, aRembourser, eur) {
+  var fe = eur || function(n) { return String(n) + ' €'; };
+  var rb = Math.round((parseFloat(aRembourser) || 0) * 100) / 100;
+  var base = 'width:100%;padding:13px;border-radius:12px;border:none;font-size:14px;font-weight:800;cursor:pointer;font-family:var(--font)';
+  if (rb > 0.004) return '<div style="font-size:12px;font-weight:700;color:var(--rd);margin:0 0 8px">💸 Le livreur a avancé plus que ses espèces : ' + fe(rb) + ' à lui rendre. Valider inscrit −' + fe(rb) + ' dans la caisse générale (remboursement, une seule fois pour cette tournée).</div>' +
+    '<button class="rt-valider rt-rembourser" onclick="validerRemiseCaisse(\'' + caisseKey + '\', \'remboursement\')" style="' + base + ';background:var(--red);color:#fff">💸 J\'ai remboursé ' + fe(rb) + ' au livreur — valider le point de caisse</button>';
+  return '<button class="rt-valider" onclick="validerRemiseCaisse(\'' + caisseKey + '\')" style="' + base + ';background:var(--green);color:var(--sur-vert)">✅ Valider le point de caisse (espèces remises)</button>';
+}
 function rtLignesPoint(p, eur) {
   if (!p) return '';
   var ligne = function(lbl, val, coul, detail) {
@@ -19572,7 +19591,7 @@ async function validerRemiseCaisse(key, mode) {
   if (mode === 'remboursement') {
     var _rb = Math.round((parseFloat(att.aRembourser) || 0) * 100) / 100;
     if (!(_rb > 0)) { toast('Rien à rembourser sur cette tournée (dépenses relues)', 'err'); return; }
-    if (!confirm('Vous avez remboursé ' + paiEur(_rb) + ' au livreur (ses dépenses dépassaient ses espèces) ?\nLa tournée sera réglée.')) return;
+    if (!confirm('Vous avez remboursé ' + paiEur(_rb) + ' au livreur (ses dépenses dépassaient ses espèces) ?\nCela retire ' + paiEur(_rb) + ' de la caisse générale (une seule fois) et la tournée sera réglée.')) return;
     calc = { attendu: -_rb, remis: -_rb, ecart: 0 };
     commentaire = 'Remboursement au livreur : ' + paiEur(_rb);
   }
