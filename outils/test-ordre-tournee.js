@@ -239,6 +239,20 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('ordre choisi par l\'administrateur dans l\'appli : respecté', r.action === 'ignorée' && /administrateur/.test(r.raison) && w.ecrit.length === 0, r);
   w = monde({ adresseInconnue: '2 rue Paris17' }); r = await lancer(w, T());
   test('adresse introuvable avec précision : tournée intacte', r.action === 'ignorée' && /introuvable/.test(r.raison) && w.ecrit.length === 0, r);
+  // Cause du refus du géocodage journalisée (20/12) : elle voyage AVEC le résultat, texte court, jamais l'adresse
+  w = monde({ adresseInconnue: '2 rue Paris17' }); const geoNul = w.geocoder; w.geocoder = async (ad) => (ad === '2 rue Paris17' ? { refus: 'service de géocodage : HTTP 429' } : geoNul(ad)); r = await lancer(w, T());
+  test('cause du refus ajoutée à la raison (« HTTP 429 »), sans l\'adresse', r.action === 'ignorée' && /\(service de géocodage : HTTP 429\)/.test(r.raison) && !/Paris17/.test(r.raison) && w.ecrit.length === 0, r);
+  w = monde({ adresseInconnue: '2 rue Paris17' }); r = await lancer(w, T());
+  test('refus sans cause (null) : raison inchangée, aucune erreur', r.action === 'ignorée' && /introuvable avec précision : #3 — tournée/.test(r.raison), r);
+  // deux tournées traitées EN MÊME TEMPS : chaque raison porte SA cause (aucun état partagé)
+  const wA = monde({ adresseInconnue: '1 rue Lagny' }), wB = monde({ adresseInconnue: '1 rue Lagny' });
+  const geoBase = wA.geocoder;
+  const geoSimul = async (ad) => { await new Promise((ok2) => setTimeout(ok2, ad === '3 rue Poissy' ? 30 : 5)); return ad === '3 rue Poissy' ? { refus: 'service de géocodage : HTTP 403' } : ad === '1 rue Lagny' ? { refus: 'service de géocodage : aucun résultat' } : geoBase(ad); };
+  wA.geocoder = geoSimul; wB.geocoder = geoSimul;
+  const tA = T({ id: 'T-A', stops: [{ cmdId: '#A', statut: 'en-attente', adresse: '3 rue Poissy', instr: '' }, { cmdId: '#A2', statut: 'en-attente', adresse: '2 rue Paris17', instr: '' }] });
+  const tB = T({ id: 'T-B', stops: [{ cmdId: '#B', statut: 'en-attente', adresse: '1 rue Lagny', instr: '' }, { cmdId: '#B2', statut: 'en-attente', adresse: '2 rue Paris17', instr: '' }] });
+  const [rA, rB] = await Promise.all([lancer(wA, tA), lancer(wB, tB)]);
+  test('2 tournées simultanées : chacune garde SA cause (403 et aucun résultat), jamais mélangées', /HTTP 403/.test(rA.raison) && !/aucun résultat/.test(rA.raison) && /aucun résultat/.test(rB.raison) && !/HTTP 403/.test(rB.raison), [rA.raison, rB.raison]);
   w = monde({ domicileHttp: 500 }); r = await lancer(w, T());
   test('domicile du livreur illisible : tournée intacte', r.action === 'ignorée' && w.ecrit.length === 0, r);
   w = monde({ domicileIntrouvable: true }); r = await lancer(w, T());
@@ -264,11 +278,29 @@ const url = (f) => require('url').pathToFileURL(path.join(racine, 'supabase', 'f
   test('créneau tenable : #1 (Poissy) passe en premier et la tournée est écrite', r.action === 'ordonnée' && r.nouvelOrdre[0] === '#1', r);
   const idx = fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8');
   test('le handler applique la fenêtre locale (sauf essai à blanc)', /!dryRun && !fenetreOuverte\(now\)/.test(idx));
-  test('appel réservé aux tâches internes, interrupteur ordre_auto_actif, jamais de repli sur le code postal, précision Nominatim contrôlée', /appelInterne\(req\)\)\s*return refus\(\)/.test(idx) && /=== '1'/.test(idx) && !/approx/.test(idx) && /resultatNominatimPrecis\(d\[0\], adresse\)/.test(idx) && /geocoderDomicile/.test(idx) && /'impossible'/.test(idx));
+  test('appel réservé aux tâches internes, interrupteur ordre_auto_actif, jamais de repli sur le code postal, précision Nominatim contrôlée', /appelInterne\(req\)\)\s*return refus\(\)/.test(idx) && /=== '1'/.test(idx) && !/approx/.test(idx) && /decisionNominatim\(r\.status/.test(idx) && /resultatNominatimPrecis\(donnees\[0\], adresse\)/.test(fs.readFileSync(path.join(racine, 'supabase', 'functions', '_shared', 'ordre-tournee.mjs'), 'utf8')) && /geocoderDomicile/.test(idx) && /'impossible'/.test(idx));
   const mig = fs.readFileSync(path.join(racine, 'supabase', 'migrations', '051_ordre_tournee_auto.sql'), 'utf8');
   test('migration : interrupteur créé ÉTEINT (0) et non appliquée par la fusion', /'ordre_auto_actif', '0'/.test(mig) && /NON APPLIQUÉE/.test(mig));
   test('l\'appli marque les ordres choisis par l\'administrateur (ordreAdmin) dans les deux chemins', (html.match(/ordreAdmin = true/g) || []).length === 2);
 
+  // causeNominatim / causeException : textes courts, jamais d'adresse
+  const ad = '28 Promenade Maxime Gorki, 78500 Sartrouville';
+  const rN = (rang, cp) => ({ lat: '48.9', lon: '2.19', place_rank: rang, address: cp ? { postcode: cp } : {} });
+  test('cause : HTTP 429 / 403 / 500', /HTTP 429/.test(L.causeNominatim(429, null, ad)) && /HTTP 403/.test(L.causeNominatim(403, 'x', ad)) && /HTTP 500/.test(L.causeNominatim(500, [], ad)));
+  test('cause : réponse inattendue, aucun résultat, coordonnées invalides', /inattendue/.test(L.causeNominatim(200, { a: 1 }, ad)) && /aucun résultat/.test(L.causeNominatim(200, [], ad)) && /coordonnées invalides/.test(L.causeNominatim(200, [{ lat: 'x', lon: 'y' }], ad)));
+  test('cause : précision insuffisante avec le rang (rue 26, commune 12)', /rang 21, il faut 26/.test(L.causeNominatim(200, [rN(21, '78500')], ad)) && /rang 8, il faut 12/.test(L.causeNominatim(200, [rN(8, '78500')], 'Conflans', true)));
+  test('cause : code postal différent / résultat sans code postal', /code postal différent/.test(L.causeNominatim(200, [rN(26, '75001')], ad)) && /sans code postal/.test(L.causeNominatim(200, [rN(26, '')], ad)));
+  test('cause : aucune donnée client dans le texte (ni adresse, ni nom de rue, ni code postal)', [429, 200].every((st) => [null, [], [rN(21, '75001')], [rN(26, '75001')]].every((d) => { const c = L.causeNominatim(st, d, ad); return !/Gorki|Promenade|Sartrouville|78500|75001/.test(c); })));
+  test('cause : exception = un NOM CONNU seulement (TimeoutError, TypeError…), jamais le message ni un nom libre (nom de client)', /TimeoutError/.test(L.causeException({ name: 'TimeoutError', message: 'fetch https://x?q=28 Promenade Maxime Gorki failed' })) && /TypeError/.test(L.causeException({ name: 'TypeError', message: 'q=28 rue X' })) && !/Gorki|fetch|rue X/.test(L.causeException({ name: 'TypeError', message: 'q=28 Promenade Maxime Gorki' })) && /inconnue/.test(L.causeException(null)) && /inconnue/.test(L.causeException({ name: '28 Promenade Gorki' })) && /inconnue/.test(L.causeException({ name: 'Borhen' })) && !/Borhen|Dupont/.test(L.causeException({ name: 'Dupont' })) && /inconnue/.test(L.causeException({ name: 'Dupont' })));
+  const rOk = { lat: '48.9449988', lon: '2.1973629', place_rank: 26, address: { postcode: '78500' } };
+  test('décision : 429 au corps illisible = « HTTP 429 » (pas « réponse illisible »)', /HTTP 429/.test(L.decisionNominatim(429, null, ad, false, true).refus) && !/illisible/.test(L.decisionNominatim(429, null, ad, false, true).refus));
+  test('décision : une réponse HTTP en ERREUR (403, 429, 500) avec un corps qui ressemble à un résultat valide n\'est JAMAIS acceptée', [403, 429, 500].every((st) => { const x = L.decisionNominatim(st, [rOk], ad); return x.refus && /HTTP/.test(x.refus) && x.lat === undefined; }));
+  test('décision : 200 + résultat précis → coordonnées ; 200 corps illisible → refus « illisible » ; 200 vide → « aucun résultat »', L.decisionNominatim(200, [rOk], ad).lat === 48.9449988 && /illisible/.test(L.decisionNominatim(200, null, ad, false, true).refus) && /aucun résultat/.test(L.decisionNominatim(200, [], ad).refus));
+  test('décision : 200 + rang insuffisant ou autre code postal → refus avec la cause', /rang 21/.test(L.decisionNominatim(200, [{ ...rOk, place_rank: 21 }], ad).refus) && /code postal différent/.test(L.decisionNominatim(200, [{ ...rOk, address: { postcode: '75001' } }], ad).refus));
+  test('décision : le domicile (commune) est accepté au rang 12, refusé en dessous', L.decisionNominatim(200, [{ ...rOk, place_rank: 12 }], 'Conflans-Sainte-Honorine', true).lat === 48.9449988 && /rang 8/.test(L.decisionNominatim(200, [{ ...rOk, place_rank: 8 }], 'Conflans', true).refus));
+  const src = fs.readFileSync(path.join(racine, 'supabase', 'functions', 'tournee-ordre-auto', 'index.ts'), 'utf8');
+  test('index.ts : la décision est prise par decisionNominatim (statut → corps → précision), la cause voyage avec le résultat, aucune variable partagée', /return decisionNominatim\(r\.status, d, adresse, commune, illisible\)/.test(src) && /if \(r\.ok\) \{ try \{ d = await r\.json\(\)/.test(src) && /return \{ refus: causeException\(e\) \}/.test(src) && !/causeGeo/.test(src.replace(/\/\/[^\n]*/g, '')));
+  test('index.ts : un refus { refus } n\'est jamais pris pour des coordonnées (le service exige lat et lng numériques)', /typeof c\.lat !== 'number'/.test(fs.readFileSync(path.join(racine, 'supabase', 'functions', '_shared', 'ordre-tournee-service.mjs'), 'utf8')));
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.log('ÉCHEC exception : ' + (e && e.stack)); process.exit(1); });

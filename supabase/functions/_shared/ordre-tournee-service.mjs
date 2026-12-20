@@ -26,11 +26,12 @@ export async function traiterTournee(t, aujourdhui, maintenantMin, dryRun, deps)
   for (const s of stops) {
     if (typeof s._lat === 'number' && typeof s._lng === 'number' && s._geoAdresse === s.adresse && !s._geoApprox) continue;
     const c = await geocoder(String(s.adresse));
-    if (!c) return { tournee: t.id, action: 'ignorée', raison: 'adresse introuvable avec précision : ' + s.cmdId + ' — tournée non touchée' };
+    // Le géocodage renvoie des coordonnées {lat,lng} ou null, ou un refus { refus: 'cause courte, sans donnée client' } : la cause voyage AVEC le résultat (jamais un état partagé)
+    if (!c || typeof c.lat !== 'number' || typeof c.lng !== 'number') return { tournee: t.id, action: 'ignorée', raison: 'adresse introuvable avec précision : ' + s.cmdId + (c && typeof c.refus === 'string' && c.refus ? ' (' + c.refus + ')' : '') + ' — tournée non touchée' };
     s._lat = c.lat; s._lng = c.lng; s._geoAdresse = s.adresse; s._geoApprox = false;
   }
   const domicile = await geocoderDomicile(adrDom);
-  if (!domicile) return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur introuvable : tournée non touchée' };
+  if (!domicile || typeof domicile.lat !== 'number' || typeof domicile.lng !== 'number') return { tournee: t.id, action: 'ignorée', raison: 'domicile du livreur introuvable' + (domicile && typeof domicile.refus === 'string' && domicile.refus ? ' (' + domicile.refus + ')' : '') + ' : tournée non touchée' };
 
   const points = [DEPOT, ...stops.map((s) => ({ lat: s._lat, lng: s._lng }))];
   points.push(domicile);
