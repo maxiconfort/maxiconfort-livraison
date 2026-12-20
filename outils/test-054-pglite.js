@@ -165,7 +165,10 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('libellé commun : une autre commande avec produitId valide NE ferme PAS l\'alerte (catalogue non relié)', zz() && (await zz()).vue_at === null, await zz());
   await q(P, "insert into public.produits_alias (libelle, libelle_norm, produit_id, source) values ('Libellé partagé ZZZ', interne.l045_norm('Libellé partagé ZZZ'), 'pa', 'site')");
   await cmd('#P3', [L('Libellé partagé ZZZ')]);
-  test('une fois le libellé relié au catalogue (alias), l\'alerte est fermée automatiquement', (await zz()).vue_at !== null);
+  test('alias posé mais #P1 (même libellé) toujours sans liaison enregistrée : l\'alerte reste OUVERTE', (await zz()).vue_at === null, await zz());
+  await rpc('admin', 'public.liv_relier_lignes_en_attente(true)');
+  await cmd('#P3b', [L('Libellé partagé ZZZ')]);
+  test('plus aucune commande en cours sans liaison : l\'alerte est fermée automatiquement', (await zz()).vue_at !== null, await zz());
   await q(P, "delete from public.produits_alias where libelle = 'Libellé partagé ZZZ'");
   await cmd('#P4', [L('Libellé partagé ZZZ')]);
   test('alias retiré puis le libellé revient sans fiche : l\'alerte est ROUVERTE', (await zz()).vue_at === null, await zz());
@@ -185,6 +188,29 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('commande avec pièces déclarées : lignes NON modifiées par le déclencheur', (await lignes('#K1'))[0].produitId === undefined, await lignes('#K1'));
   r = await rpc('admin', 'public.liv_relier_lignes_en_attente()');
   test('… et exclue du rattrapage en cours', !(r.commandes || []).some((x) => x.cmd_id === '#K1'), r.commandes);
+
+  console.log('\n6 ter. RÉSERVES CODEX (2e tour) : pièces déclarées signalées, alerte commune gardée, frais reconnus par la fiche d\'abord');
+  // 1) pièces déclarées : liaison non enregistrée mais SIGNALÉE (alerte visible)
+  await cmd('#Q1', [L('Sommier fictif B 140x190')]);
+  await q(P, "insert into public.commande_pieces (cmd_id, ligne_idx, piece_idx, produit_id, libelle, empreinte, provenance, livraison) values ('#Q1', 0, 0, null, 'Pièce fictive', 'e', 'depot', null)");
+  await q(P, "delete from public.drop_alertes where cle = 'ligne:sommier fictif b 140x190'");
+  await q(P, "update public.commandes set lignes = $1::jsonb where id = '#Q1'", [JSON.stringify([L('Sommier fictif B 140x190', { z: 1 })])]);
+  const aq = await alertes0('ligne:sommier fictif b 140x190');
+  test('pièces déclarées : produit reconnu, lien NON enregistré → alerte visible', aq && /pièces déjà déclarées/.test(aq.message) && aq.vue_at === null, aq);
+  test('… et les lignes de cette commande restent inchangées', (await lignes('#Q1'))[0].produitId === undefined);
+  // 2) alerte commune : une commande sans lignes détaillées (ou avec pièces) reste concernée → l'alerte n'est PAS fermée par une autre commande
+  await cmd('#Q2', [], { produit: 'Sommier fictif B 140x190' });   // sans lignes détaillées, produit reconnu → alerte « non enregistré »
+  await cmd('#Q3', [L('Sommier fictif B 140x190')]);               // détaillée, reliée par nom exact
+  const aq2 = await alertes0('ligne:sommier fictif b 140x190');
+  test('une autre commande liée NE ferme PAS l\'alerte tant qu\'une commande sans lignes détaillées reste concernée', aq2 && aq2.vue_at === null, aq2);
+  // 3) frais : un produit dont le nom commence par un préfixe de frais est RELIÉ s'il a une fiche ; sans fiche il reste signalé
+  await q(P, "insert into public.produits (id, nom, cat, prix, stock) values ('pt', 'Transport de meubles fictif', 'Service', 50, 0)");
+  await cmd('#Q4', [L('Transport de meubles fictif'), L('Port fictif inconnu')]);
+  ln = await lignes('#Q4');
+  test('« Transport… » avec une fiche du même nom : relié (pas ignoré comme frais)', ln[0].produitId === 'pt', ln[0]);
+  test('frais sans fiche : ni lié ni signalé (frais de port réels)', ln[1].produitId === undefined && !(await alertes()).some((a) => /port fictif inconnu/.test(a.cle)), ln[1]);
+  await cmd('#Q5', [L('Livraison'), L('Frais de port')]);
+  test('« Livraison » / « Frais de port » sans fiche : jamais signalés', !(await alertes()).some((a) => /^ligne:(livraison|frais de port)$/.test(a.cle)), (await alertes()).map((a) => a.cle));
 
   console.log('\n7. RETOUR ARRIÈRE PUIS RÉINSTALLATION');
   err = await appliquer('054 retour', lire('retours/054_lignes_reliees_a_l_entree_retour.sql'));

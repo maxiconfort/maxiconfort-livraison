@@ -37,29 +37,47 @@ revoke all on function interne.l054_pas_un_produit(text) from public, anon, auth
 -- lignes → { lignes: tableau relié, reliees: n, non_reliees: [libellés distincts] }. Ne touche QUE les lignes sans fiche valide.
 create or replace function interne.l054_relier(p_lignes jsonb) returns jsonb
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
-declare l jsonb; v_out jsonb := '[]'::jsonb; v_non jsonb := '[]'::jsonb; v_nom text; v_pid text; v_n integer := 0;
+declare l jsonb; v_out jsonb := '[]'::jsonb; v_non jsonb := '[]'::jsonb; v_rec jsonb := '[]'::jsonb; v_nom text; v_pid text; v_n integer := 0;
 begin
   if jsonb_typeof(p_lignes) is distinct from 'array' then
-    return jsonb_build_object('lignes', p_lignes, 'reliees', 0, 'non_reliees', '[]'::jsonb);
+    return jsonb_build_object('lignes', p_lignes, 'reliees', 0, 'non_reliees', '[]'::jsonb, 'reconnues', '[]'::jsonb);
   end if;
   for l in select x.value from jsonb_array_elements(p_lignes) with ordinality as x(value, o) order by x.o loop
     if jsonb_typeof(l) <> 'object' then v_out := v_out || jsonb_build_array(l); continue; end if;
     v_nom := coalesce(nullif(l ->> 'nom', ''), l ->> 'produit');
-    if interne.l045_norm(v_nom) is null or interne.l054_pas_un_produit(v_nom) then v_out := v_out || jsonb_build_array(l); continue; end if;
+    if interne.l045_norm(v_nom) is null then v_out := v_out || jsonb_build_array(l); continue; end if;
     if coalesce(l ->> 'produitId', '') <> '' and exists (select 1 from public.produits where id = l ->> 'produitId') then
       v_out := v_out || jsonb_build_array(l); continue;       -- déjà reliée à une fiche qui existe : jamais modifiée
     end if;
     v_pid := interne.l045_produit_sur(null, v_nom);            -- libellé relié par l'administrateur, ou nom EXACT d'une seule fiche
     if v_pid is not null then
       v_out := v_out || jsonb_build_array(l || jsonb_build_object('produitId', v_pid)); v_n := v_n + 1;
+      if not v_rec @> to_jsonb(v_nom) then v_rec := v_rec || jsonb_build_array(to_jsonb(v_nom)); end if;
+    elsif interne.l054_pas_un_produit(v_nom) then
+      v_out := v_out || jsonb_build_array(l);                  -- frais, remise… : seulement APRÈS avoir cherché une fiche du même nom
     else
       v_out := v_out || jsonb_build_array(l);
       if not v_non @> to_jsonb(v_nom) then v_non := v_non || jsonb_build_array(to_jsonb(v_nom)); end if;
     end if;
   end loop;
-  return jsonb_build_object('lignes', v_out, 'reliees', v_n, 'non_reliees', v_non);
+  return jsonb_build_object('lignes', v_out, 'reliees', v_n, 'non_reliees', v_non, 'reconnues', v_rec);
 end $$;
 revoke all on function interne.l054_relier(jsonb) from public, anon, authenticated;
+
+-- ce libellé est-il ENCORE sans liaison enregistrée dans une AUTRE commande en cours ? (clé = libellé normalisé)
+create or replace function interne.l054_libelle_ouvert(p_norm text, p_sauf text) returns boolean
+language sql stable security definer set search_path = public, interne, pg_catalog as $$
+  select exists (
+    select 1 from public.commandes c
+     where c.id is distinct from p_sauf and not coalesce(c.stock_deduit, false) and coalesce(c.statut, '') not in ('livré', 'livre', 'annulé', 'annule')
+       and (
+         (case when jsonb_typeof(c.lignes) = 'array' then jsonb_array_length(c.lignes) > 0 else false end
+          and exists (select 1 from jsonb_array_elements(c.lignes) l
+                       where jsonb_typeof(l) = 'object' and interne.l045_norm(coalesce(nullif(l ->> 'nom', ''), l ->> 'produit')) = p_norm
+                         and not exists (select 1 from public.produits p where p.id = l ->> 'produitId')))
+         or (not (case when jsonb_typeof(c.lignes) = 'array' then jsonb_array_length(c.lignes) > 0 else false end) and interne.l045_norm(c.produit) = p_norm)
+       )) $$;
+revoke all on function interne.l054_libelle_ouvert(text, text) from public, anon, authenticated;
 
 -- alerte unique par libellé (message stable : pas de n° de commande dedans, sinon chaque commande la ferait réapparaître).
 -- Une alerte fermée AUTOMATIQUEMENT puis de nouveau nécessaire est ROUVERTE (l041_alerte conserve vue_at si le message ne change pas).
@@ -77,16 +95,22 @@ drop function if exists interne.l054_alerter(text, text);
 
 create or replace function interne.l054_commandes_relier() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare r jsonb; v_lib text; v_pseudo jsonb; v_x jsonb; v_nom text;
+declare r jsonb; v_lib text; v_pseudo jsonb; v_x jsonb; v_nom text; v_pieces boolean; v_msg text;
 begin
   begin
     if tg_op = 'UPDATE' and new.lignes is not distinct from old.lignes and new.produit is not distinct from old.produit then return new; end if;
     if coalesce(new.stock_deduit, false) or coalesce(new.statut, '') in ('livré', 'livre', 'annulé', 'annule') then return new; end if;
+    v_pieces := exists (select 1 from public.commande_pieces where cmd_id = new.id);
     if jsonb_typeof(new.lignes) = 'array' and jsonb_array_length(new.lignes) > 0 then
       r := interne.l054_relier(new.lignes);
       -- une commande dont des pièces sont DÉJÀ déclarées garde ses lignes telles quelles (sinon « decoupage_perime » à la livraison) :
-      -- la liaison y est laissée au découpage (pièces) ; on ne modifie rien, les libellés non reliés restent signalés.
-      if (r ->> 'reliees')::integer > 0 and not exists (select 1 from public.commande_pieces where cmd_id = new.id) then new.lignes := r -> 'lignes'; end if;
+      -- les liaisons calculées NE SONT PAS enregistrées, donc chaque libellé reconnu est SIGNALÉ « lien non enregistré » (alerte gardée ouverte)
+      if (r ->> 'reliees')::integer > 0 and not v_pieces then new.lignes := r -> 'lignes'; end if;
+      if v_pieces then
+        for v_lib in select jsonb_array_elements_text(r -> 'reconnues') loop
+          perform interne.l054_alerter(v_lib, new.id, 'Commande avec pièces déjà déclarées : produit « ' || left(v_lib, 120) || ' » reconnu mais lien NON enregistré (pièces à reprendre). À régulariser avant la livraison.');
+        end loop;
+      end if;
     else
       -- commande à une seule ligne « produit / quantité » : aucun tableau où ENREGISTRER la liaison → toujours SIGNALÉE
       v_pseudo := jsonb_build_array(jsonb_build_object('produit', new.produit));
@@ -98,17 +122,20 @@ begin
     for v_lib in select jsonb_array_elements_text(r -> 'non_reliees') loop
       perform interne.l054_alerter(v_lib, new.id);
     end loop;
-    -- une alerte n'est fermée automatiquement QUE si le libellé est SÛREMENT relié au niveau du catalogue (alias ou nom exact d'une seule fiche),
-    -- jamais parce qu'une autre commande porte un produitId : on vérifie le catalogue, pas la commande courante.
-    -- (commande SANS tableau de lignes : aucune fermeture automatique, le lien n'y est jamais enregistré)
-    for v_x in select value from jsonb_array_elements(case when jsonb_typeof(new.lignes) = 'array' then new.lignes else '[]'::jsonb end) loop
-      if jsonb_typeof(v_x) <> 'object' then continue; end if;
-      v_nom := coalesce(nullif(v_x ->> 'nom', ''), v_x ->> 'produit');
-      if interne.l045_norm(v_nom) is not null and interne.l045_produit_sur(null, v_nom) is not null then
-        update public.drop_alertes set vue_par = 'liaison-automatique', vue_at = now()
-         where type = 'a_regulariser' and cle = 'ligne:' || interne.l045_norm(v_nom) and vue_at is null;
-      end if;
-    end loop;
+    -- une alerte n'est fermée automatiquement QUE si le libellé est SÛREMENT relié au niveau du catalogue (alias ou nom exact d'une seule fiche)
+    -- ET qu'AUCUNE autre commande en cours ne porte encore ce libellé sans liaison enregistrée (sans lignes détaillées comprises) ;
+    -- la commande courante n'est jamais fermée si ses liaisons ne sont pas enregistrées (pièces déclarées, pas de lignes détaillées).
+    if jsonb_typeof(new.lignes) = 'array' and not v_pieces then
+      for v_x in select value from jsonb_array_elements(new.lignes) loop
+        if jsonb_typeof(v_x) <> 'object' then continue; end if;
+        v_nom := coalesce(nullif(v_x ->> 'nom', ''), v_x ->> 'produit');
+        if interne.l045_norm(v_nom) is not null and interne.l045_produit_sur(null, v_nom) is not null
+           and not interne.l054_libelle_ouvert(interne.l045_norm(v_nom), new.id) then
+          update public.drop_alertes set vue_par = 'liaison-automatique', vue_at = now()
+           where type = 'a_regulariser' and cle = 'ligne:' || interne.l045_norm(v_nom) and vue_at is null;
+        end if;
+      end loop;
+    end if;
   exception when others then
     -- jamais de blocage de la commande, mais l'ÉCHEC est SIGNALÉ (code d'erreur seulement : aucune donnée de la commande dans le message)
     begin
