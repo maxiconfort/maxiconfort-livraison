@@ -77,6 +77,18 @@ test('« A|B » / « C » et « A » / « B|C » permutés : permutation détect
 r = cmp([B1, B2], [B1, B2]);
 test('mêmes arrêts à séparateur, même ordre : « même ordre »', r.identique, r);
 
+console.log('\n5 quater. IDENTITÉ PROPRE À CHAQUE ARRÊT (avis chatgpt-review sur 737e25b)');
+const M1 = { idx: 0, cmdId: 'C9', client: 'Client', adresse: 'a', produit: 'P', montant: 100, instr: 'portail bleu' }, M2 = { idx: 1, cmdId: 'C9', client: 'Client', adresse: 'a', produit: 'P', montant: 100, instr: 'appeler avant' };
+r = cmp([M1, M2], [M2, M1]);
+test('deux arrêts identiques sauf leurs instructions, permutés : permutation DÉTECTÉE grâce à l\'identité d\'origine (idx), anciens rangs 2 puis 1', !r.identique && r.lignes[0].etaitRang === 2 && r.lignes[1].etaitRang === 1, r);
+const N1 = { idx: 0, cmdId: 'C9', client: 'Client', adresse: 'a', produit: 'P', montant: 100 }, N2 = { idx: 1, cmdId: 'C9', client: 'Client', adresse: 'a', produit: 'P', montant: 100 };
+r = cmp([N1, N2], [N2, N1]);
+test('deux arrêts de contenu strictement identique mais d\'origines différentes, permutés : détecté (identité d\'origine)', !r.identique, r);
+r = cmp([Object.assign({}, M1, { instr: 'x' }), Object.assign({}, M2, { instr: 'y' })].map(s => { delete s.idx; return s; }), [Object.assign({}, M2, { instr: 'y' }), Object.assign({}, M1, { instr: 'x' })].map(s => { delete s.idx; return s; }));
+test('sans idx, les instructions entrent dans la clé de repli : permutation détectée', !r.identique, r);
+r = cmp([M1, M2], [M1, M2]);
+test('même ordre avec idx : « même ordre »', r.identique, r);
+
 console.log('\n6. LA PAGE CALCULE TOUJOURS UNE PROPOSITION, MÊME QUAND L\'ORDRE EST FIGÉ (avis chatgpt-review sur 78350cb)');
 const corpsCalcul = tr('async function optimCharger()', 'function optimSetStatus(') + tr('async function optimCalculer()', 'function optimCalculerETAs()');
 test('ni le chargement ni le calcul de la page ne consultent « ordreAdmin » pour s\'arrêter (la garde « figé » est dans la fonction du matin, pas dans la page)', !/ordreAdmin/.test(corpsCalcul.replace("ordreAdmin: !!s.ordreAdmin, // v7.5.242", '')), corpsCalcul.match(/.{40}ordreAdmin.{40}/));
