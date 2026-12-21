@@ -70,6 +70,13 @@ test('même cmdId, même ordre : « même ordre »', r.identique, r);
 r = cmp([K1, Z], [Z, K1]);
 test('un arrêt à identifiant seul permuté avec un autre : détecté', !r.identique, r);
 
+console.log('\n5 ter. SÉPARATEUR DANS LES NOMS (avis chatgpt-review sur 790987f)');
+const B1 = { client: 'A|B', adresse: 'C' }, B2 = { client: 'A', adresse: 'B|C' };
+r = cmp([B1, B2], [B2, B1]);
+test('« A|B » / « C » et « A » / « B|C » permutés : permutation détectée (clés non ambiguës)', !r.identique && r.nbDifferents === 2, r);
+r = cmp([B1, B2], [B1, B2]);
+test('mêmes arrêts à séparateur, même ordre : « même ordre »', r.identique, r);
+
 console.log('\n6. LA PAGE CALCULE TOUJOURS UNE PROPOSITION, MÊME QUAND L\'ORDRE EST FIGÉ (avis chatgpt-review sur 78350cb)');
 const corpsCalcul = tr('async function optimCharger()', 'function optimSetStatus(') + tr('async function optimCalculer()', 'function optimCalculerETAs()');
 test('ni le chargement ni le calcul de la page ne consultent « ordreAdmin » pour s\'arrêter (la garde « figé » est dans la fonction du matin, pas dans la page)', !/ordreAdmin/.test(corpsCalcul.replace("ordreAdmin: !!s.ordreAdmin, // v7.5.242", '')), corpsCalcul.match(/.{40}ordreAdmin.{40}/));

@@ -21609,7 +21609,7 @@ function minToTime(min) {
 
 // ── v7.5.242 : COMPARAISON « ordre enregistré / proposition » (20/12/2026, demande Borhen) ──
 // LECTURE SEULE : ne modifie ni la tournée ni optimStops. L'ordre enregistré reste en vigueur tant que « Appliquer cet ordre » n'est pas cliqué.
-function optimCleStop(s) { return s && ((s.cmdId || '') + '|' + (s.client || '') + '|' + (s.adresse || '') + '|' + (s.produit || '') + '|' + (s.montant == null ? '' : s.montant)); } // identifiant de commande + nom + adresse + produit + montant : deux arrêts d'une même commande se distinguent aussi (avis chatgpt-review sur fbe96da et 3918ac1)
+function optimCleStop(s) { return s && JSON.stringify([s.cmdId || '', s.client || '', s.adresse || '', s.produit || '', s.montant == null ? '' : s.montant]); } // identifiant de commande + nom + adresse + produit + montant : deux arrêts d'une même commande se distinguent aussi (avis chatgpt-review sur fbe96da et 3918ac1)
 // Clés UNIQUES dans une liste : deux arrêts sans identifiant, de même nom et même adresse, se distinguent par leur numéro d'occurrence (avis chatgpt-review sur 78350cb)
 function optimClesStops(liste) {
   var vus = {};
