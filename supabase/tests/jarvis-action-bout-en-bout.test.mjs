@@ -139,3 +139,20 @@ test('revue #32 (d976bbb1, point 2) : recherche approchée — jamais de « tota
     assert.equal(m.total, undefined); assert.equal(m.affichees, 1); assert.equal(m.liste_coupee, false); assert.equal(m.parcours_coupe, false);
   } finally { globalThis.__FAUSSE_BASE = avant; }
 });
+
+test('bout en bout lire_stock : 60 produits = liste complète ; 61 = 60 lignes, vrai total et liste annoncée coupée (revue #40)', async () => {
+  const produits = (n) => Array.from({ length: n }, (_, i) => ({ id: 'pr' + String(i).padStart(3, '0'), nom: 'Matelas 140×190 Fictif ' + i, prix: 100, actif: true }));
+  const avant = globalThis.__FAUSSE_BASE;
+  try {
+    for (const [n, coupee] of [[60, false], [61, true]]) {
+      // un produit d'une autre taille : ni dans la liste, ni dans le total
+      globalThis.__FAUSSE_BASE = { commandes: [], produits: [...produits(n), { id: 'zz', nom: 'Matelas 90×190 Autre', prix: 100, actif: true }] };
+      const { http, j } = await appeler({ action: 'lire_stock', produit: 'matelas 140x190' });
+      assert.equal(http, 200, JSON.stringify(j));
+      assert.equal(j.stock.length, 60, n + ' produits'); assert.equal(j.produits_total, n); assert.equal(j.liste_coupee, coupee);
+      // chaque ligne porte « nom » ET « produit » (identifiant, posé par estimerStock) : l'exclusion se vérifie sur les deux
+      assert.ok(j.stock.every((l) => /^pr\d{3}$/.test(l.produit) && /140×190/.test(l.nom)));
+      assert.ok(!j.stock.some((l) => l.produit === 'zz' || l.nom === 'Matelas 90×190 Autre'));
+    }
+  } finally { globalThis.__FAUSSE_BASE = avant; }
+});
