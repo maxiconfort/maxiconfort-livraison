@@ -12,7 +12,7 @@
 --       - motif de 5 caractères au moins ; coût HT de 0 à 100 000 ;
 --       - bénéfice recalculé avec LA MÊME formule que la 045 (vente HT × (1 − taux) − coût − colis × coût du colis), valeurs déjà
 --         figées (vente, colis, taux, coût du colis) JAMAIS modifiées ; réglage manquant → l'état le dit, le bénéfice reste vide ;
---       - seul p_appliquer = true écrit (NULL = aperçu) ; une valeur déjà figée mais invalide (taux, coût du colis, colis) : REFUS, jamais effacée ;
+--       - répétition d'un appel déjà appliqué (mêmes coûts) : « deja_applique », rien écrit ; seul p_appliquer = true écrit (NULL = aperçu) ; une valeur déjà figée mais invalide (taux, coût du colis, colis) : REFUS, jamais effacée ;
 --       - SAUVEGARDE avant écriture (public.sauv_couts_gls, ligne entière de la livraison) ET JOURNAL avant / après
 --         (drop_journal, action « regularisation_cout_gls ») ; idempotente : un second appel ne trouve plus rien à faire.
 -- Aucune donnée n'est modifiée à l'installation. RETOUR ARRIÈRE : supabase/retours/056_regularisation_couts_gls_retour.sql
@@ -48,7 +48,7 @@ language plpgsql volatile security definer set search_path = public, interne, pg
 declare v_app boolean := coalesce(p_appliquer, false);   -- NULL = aperçu : seul « true » écrit
   e record; c record; b jsonb; el jsonb; v_p jsonb; v_neuves jsonb := '[]'::jsonb; v_n integer; v_i integer := 0; v_pos integer;
   v_cout numeric; v_vus integer[] := '{}'; v_inc integer := 0; v_somme numeric := 0; v_tx numeric; v_ch numeric; v_colis integer; v_vht numeric;
-  v_vttc numeric; v_etat text; v_ben numeric; v_gls numeric; v_detail jsonb := '[]'::jsonb; v_apres jsonb;
+  v_vttc numeric; v_etat text; v_ben numeric; v_gls numeric; v_detail jsonb := '[]'::jsonb; v_apres jsonb; v_deja integer := 0;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if p_cmd is null or p_couts is null or jsonb_typeof(p_couts) <> 'array' or jsonb_array_length(p_couts) < 1 or jsonb_array_length(p_couts) > 20
@@ -88,7 +88,11 @@ begin
 
   for v_p in select x.value from jsonb_array_elements(e.couts_pieces) with ordinality as x(value, o) order by x.o loop
     if v_i = any (v_vus) then
+      select (y.value ->> 'cout_ht')::numeric into v_cout from jsonb_array_elements(p_couts) y where (y.value ->> 'position')::integer = v_i;
       if v_p ->> 'cout' is not null then
+        -- MÊME valeur déjà posée par cette fonction (répétition d'un appel) : rien à refaire (idempotence) ; toute autre valeur connue n'est jamais écrasée
+        if coalesce((v_p ->> 'manuel')::boolean, false) and (v_p ->> 'cout')::numeric = v_cout then
+          v_deja := v_deja + 1; v_somme := v_somme + v_cout; v_neuves := v_neuves || jsonb_build_array(v_p); v_i := v_i + 1; continue; end if;
         return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'cout_deja_connu', 'position', v_i); end if;
       if v_p ->> 'piece_id' is not null then
         return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'piece_reliee_ailleurs', 'position', v_i,
@@ -101,6 +105,8 @@ begin
     v_neuves := v_neuves || jsonb_build_array(v_p);
     v_i := v_i + 1;
   end loop;
+  if v_deja = cardinality(v_vus) then
+    return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'deja_applique', 'detail', 'ces coûts sont déjà posés : rien à faire'); end if;
   v_somme := round(v_somme, 2);
 
   -- mêmes valeurs figées et même formule que interne.l045_gls_completer (045) : une valeur déjà figée n'est JAMAIS modifiée

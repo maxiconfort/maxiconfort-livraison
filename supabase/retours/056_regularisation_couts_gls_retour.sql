@@ -1,40 +1,55 @@
 -- RETOUR ARRIÈRE de la 056 : remet chaque livraison GLS régularisée dans l'état d'AVANT son cycle de régularisation en cours, puis retire la fonction.
--- CYCLE : on utilise la plus ancienne sauvegarde NON ANNULÉE de la livraison (public.sauv_couts_gls.annule_at is null) ; chaque sauvegarde utilisée est marquée annulée,
--- de sorte qu'une réinstallation de la 056 repart de l'état du moment (jamais d'une sauvegarde d'un cycle précédent) ; plusieurs compléments successifs d'un même cycle
--- sont annulés d'un coup vers l'état d'avant le premier. Le journal retenu est la dernière régularisation POSTÉRIEURE à cette sauvegarde.
--- GARDES : une livraison n'est restaurée QUE si TOUS les champs qui seraient réécrits (vente TTC/HT, colis, coût, coûts par pièce, taux, coût du colis, frais GLS,
--- bénéfice, état) sont EXACTEMENT ceux produits par cette régularisation (details.apres) ; sinon elle a changé depuis (autre correction, régularisation GLS de la 045,
--- nouveau cycle) : elle est LAISSÉE telle quelle et signalée (NOTICE). Les RETRAITS (retour, annulation, litige) inscrits après cette livraison, avant la livraison suivante
--- de la commande, ne sont remis aux valeurs d'avant que si TOUS leurs champs recopiés sont encore ceux de details.apres ; les cycles de livraison suivants ne sont jamais touchés.
+-- CYCLE : plus ancienne sauvegarde NON ANNULÉE de la livraison (public.sauv_couts_gls.annule_at is null) ; toutes les sauvegardes utilisées sont marquées annulées,
+-- une réinstallation de la 056 repart donc de l'état du moment ; plusieurs compléments d'un même cycle sont annulés d'un coup.
+-- TOUT OU RIEN par livraison : elle n'est restaurée (avec ses retraits) que si TOUTES ces conditions sont réunies, sinon elle est LAISSÉE telle quelle et signalée (NOTICE) :
+--   * CONTINUITÉ : chaque complément du cycle part exactement de l'état laissé par le précédent (sauvegarde n = « apres » du journal n-1) : aucune modification extérieure
+--     (régularisation de la 045, autre correction) ne s'est intercalée ;
+--   * l'état ACTUEL de la livraison (vente TTC/HT, colis, coût, pièces, taux, coût du colis, frais GLS, bénéfice, état) est celui du dernier « apres » ;
+--   * CHAQUE retrait (retour, annulation, litige) inscrit après cette livraison et avant la suivante porte encore toutes les valeurs corrigées ; un seul retrait modifié
+--     suffit à refuser la restauration de la livraison ET de ses retraits (jamais une livraison restaurée avec un retrait resté aux anciens montants).
+-- La commande est VERROUILLÉE avant toute lecture (le suivi d'une commande est sérialisé avec les transitions GLS, comme dans la fonction d'application).
 -- La table de sauvegarde et le journal sont CONSERVÉS : à supprimer à la main, plus tard, sur décision de l'administrateur.
 begin;
-do $$ declare s record; e record; j record; r record; k text; v_diff boolean; v_ok integer := 0; v_skip integer := 0;
+do $$ declare s record; e record; r record; k text; v_av jsonb[]; v_ap jsonb[]; v_t timestamptz; v_n integer; v_i integer; v_diff boolean;
+  v_ok integer := 0; v_skip integer := 0;
   v_cles text[] := array['vente_ttc', 'vente_ht', 'colis', 'cout_ht', 'cout_inconnu', 'couts_pieces', 'taux_pct', 'colis_ht', 'gls_ht', 'benefice', 'etat'];
 begin
-  for s in select distinct on (evenement_id) id, evenement_id, cmd_id, avant, sauv_at from public.sauv_couts_gls where annule_at is null order by evenement_id, id loop
+  for s in select distinct on (evenement_id) evenement_id, cmd_id, avant from public.sauv_couts_gls where annule_at is null order by evenement_id, id loop
+    perform 1 from public.commandes where id = s.cmd_id for update;
     select * into e from public.gls_benefice_evenements where id = s.evenement_id for update;
-    select details into j from public.drop_journal where action = 'regularisation_cout_gls' and (details ->> 'evenement')::bigint = s.evenement_id and cree_at >= s.sauv_at order by id desc limit 1;
-    v_diff := not found or j.details is null;
-    if not v_diff then foreach k in array v_cles loop
-      if (to_jsonb(e) -> k) is distinct from (j.details -> 'apres' -> k) then v_diff := true; end if;
-    end loop; end if;
-    if v_diff then
-      v_skip := v_skip + 1; raise notice '056 retour : livraison % (commande %) modifiée depuis la régularisation : NON restaurée', s.evenement_id, s.cmd_id; continue; end if;
-    -- retraits dérivés de CETTE livraison (aucune livraison de la commande entre eux et elle) : remis à l'avant seulement s'ils portent encore TOUTES les valeurs corrigées
-    for r in select * from public.gls_benefice_evenements y where y.cmd_id = s.cmd_id and y.nature = 'retour' and y.id > s.evenement_id
-               and not exists (select 1 from public.gls_benefice_evenements z where z.cmd_id = s.cmd_id and z.nature = 'livre' and z.id > s.evenement_id and z.id < y.id) order by y.id for update loop
-      v_diff := false;
-      foreach k in array v_cles loop
-        if k <> 'couts_pieces' and (to_jsonb(r) -> k) is distinct from (j.details -> 'apres' -> k) then v_diff := true; end if;
+    select array_agg(x.avant order by x.id), min(x.sauv_at) into v_av, v_t from public.sauv_couts_gls x where x.evenement_id = s.evenement_id and x.annule_at is null;
+    select array_agg(j.details -> 'apres' order by j.id) into v_ap from public.drop_journal j
+     where j.action = 'regularisation_cout_gls' and (j.details ->> 'evenement')::bigint = s.evenement_id and j.cree_at >= v_t;
+    v_n := coalesce(cardinality(v_av), 0);
+    v_diff := v_n = 0 or coalesce(cardinality(v_ap), 0) <> v_n;
+    if not v_diff then
+      -- continuité : sauvegarde i+1 = « apres » du journal i
+      for v_i in 1 .. v_n - 1 loop
+        foreach k in array v_cles loop
+          if (v_av[v_i + 1] -> k) is distinct from (v_ap[v_i] -> k) then v_diff := true; end if;
+        end loop;
       end loop;
-      if v_diff then raise notice '056 retour : retrait % de la commande % modifié depuis : NON restauré', r.id, s.cmd_id; continue; end if;
-      update public.gls_benefice_evenements x
-         set vente_ttc = (s.avant ->> 'vente_ttc')::numeric, vente_ht = (s.avant ->> 'vente_ht')::numeric, colis = (s.avant ->> 'colis')::integer,
-             cout_ht = (s.avant ->> 'cout_ht')::numeric, cout_inconnu = (s.avant ->> 'cout_inconnu')::integer,
-             taux_pct = (s.avant ->> 'taux_pct')::numeric, colis_ht = (s.avant ->> 'colis_ht')::numeric, gls_ht = (s.avant ->> 'gls_ht')::numeric,
-             benefice = (s.avant ->> 'benefice')::numeric, etat = s.avant ->> 'etat'
-       where x.id = r.id;
-    end loop;
+      -- état actuel = dernier « apres »
+      foreach k in array v_cles loop
+        if (to_jsonb(e) -> k) is distinct from (v_ap[v_n] -> k) then v_diff := true; end if;
+      end loop;
+      -- chaque retrait dérivé porte encore les valeurs corrigées
+      for r in select * from public.gls_benefice_evenements y where y.cmd_id = s.cmd_id and y.nature = 'retour' and y.id > s.evenement_id
+                 and not exists (select 1 from public.gls_benefice_evenements z where z.cmd_id = s.cmd_id and z.nature = 'livre' and z.id > s.evenement_id and z.id < y.id) for update loop
+        foreach k in array v_cles loop
+          if k <> 'couts_pieces' and (to_jsonb(r) -> k) is distinct from (v_ap[v_n] -> k) then v_diff := true; end if;
+        end loop;
+      end loop;
+    end if;
+    if v_diff then
+      v_skip := v_skip + 1; raise notice '056 retour : livraison % (commande %) : chaîne de compléments rompue ou état modifié depuis (livraison ou retrait) : NON restaurée', s.evenement_id, s.cmd_id; continue; end if;
+    update public.gls_benefice_evenements x
+       set vente_ttc = (s.avant ->> 'vente_ttc')::numeric, vente_ht = (s.avant ->> 'vente_ht')::numeric, colis = (s.avant ->> 'colis')::integer,
+           cout_ht = (s.avant ->> 'cout_ht')::numeric, cout_inconnu = (s.avant ->> 'cout_inconnu')::integer,
+           taux_pct = (s.avant ->> 'taux_pct')::numeric, colis_ht = (s.avant ->> 'colis_ht')::numeric, gls_ht = (s.avant ->> 'gls_ht')::numeric,
+           benefice = (s.avant ->> 'benefice')::numeric, etat = s.avant ->> 'etat'
+     where x.cmd_id = s.cmd_id and x.nature = 'retour' and x.id > s.evenement_id
+       and not exists (select 1 from public.gls_benefice_evenements z where z.cmd_id = s.cmd_id and z.nature = 'livre' and z.id > s.evenement_id and z.id < x.id);
     update public.gls_benefice_evenements x
        set vente_ttc = (s.avant ->> 'vente_ttc')::numeric, vente_ht = (s.avant ->> 'vente_ht')::numeric, colis = (s.avant ->> 'colis')::integer,
            cout_ht = (s.avant ->> 'cout_ht')::numeric, cout_inconnu = (s.avant ->> 'cout_inconnu')::integer, couts_pieces = s.avant -> 'couts_pieces',

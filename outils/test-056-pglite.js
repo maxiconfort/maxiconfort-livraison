@@ -90,7 +90,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const DEUX = [{ position: 0, cout_ht: 40 }, { position: 1, cout_ht: 40 }];
   await cmd('#G1'); await cmd('#G2', { pieces: [{ ligne_idx: 0, libelle: 'Pièce reliée', cout: null, piece_id: 5 }] });
   await cmd('#G3', { pieces: [{ ligne_idx: 0, libelle: 'Pièce connue', cout: 10 }, { ligne_idx: 0, libelle: 'Pièce vide', cout: null }] });
-  await cmd('#G4', { transp: 'RANOU' }); await cmd('#G5', { retrait: true }); await cmd('#G6'); await cmd('#G7'); await cmd('#G8'); await cmd('#G9'); await cmd('#G10'); await cmd('#G11');
+  await cmd('#G4', { transp: 'RANOU' }); await cmd('#G5', { retrait: true }); await cmd('#G6'); await cmd('#G7'); await cmd('#G8'); await cmd('#G9'); await cmd('#G10'); await cmd('#G11'); await cmd('#G12'); await cmd('#G13');
   await q(P, "update public.gls_benefice_evenements set taux_pct = 150 where cmd_id = '#G9'");   // taux FIGÉ invalide
   console.log('\n2. GARDES');
   test('collaborateur refusé', (await rpc('collab', 'public.liv_regulariser_couts_gls($1, $2::jsonb, $3, false)', ['#G1', JSON.stringify(DEUX), 'prix de grille'])).erreur === 'admin_requis');
@@ -122,6 +122,8 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   console.log('\n5. COMPLÉMENT PARTIEL : une pièce sur deux');
   r = await F('#G6', [{ position: 0, cout_ht: 40 }], 'prix de grille', true);
   test('partiel appliqué : reste 1 inconnu, état incomplet, bénéfice vide', r.ok && r.mode === 'applique' && Number(r.apres.cout_inconnu) === 1 && r.apres.etat === 'incomplet' && r.apres.benefice === null, r);
+  r = await F('#G6', [{ position: 0, cout_ht: 40 }], 'prix de grille', true);
+  test('répétition du même appel après complément partiel : deja_applique, rien écrit (idempotent)', r.statut === 'deja_applique' && (await nbSauv()) === 1 && (await jn()) === 1, r);
   console.log('\n6. APPLICATION : sauvegardée, journalisée, idempotente');
   r = await F('#G1', DEUX, 'prix de grille du matelas', true);
   const e1 = await ev('#G1');
@@ -145,6 +147,13 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q(P, "insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, colis, taux_pct, colis_ht, gls_ht, cout_ht, cout_inconnu, etat, benefice) values ('#G8', 'retour', '2026-12-20', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     [g8.vente_ttc, g8.vente_ht, g8.colis, g8.taux_pct, g8.colis_ht, g8.gls_ht, g8.cout_ht, g8.cout_inconnu, g8.etat, g8.benefice]);   // retrait dérivé : recopie les montants corrigés
   await q(P, "update public.gls_benefice_evenements set benefice = 99 where cmd_id = '#G7' and nature = 'livre'");   // modifiée APRÈS la régularisation
+  r = await F('#G12', [{ position: 0, cout_ht: 40 }], 'prix de grille, 1er complément', true);
+  await q(P, "update public.gls_benefice_evenements set colis_ht = 25 where cmd_id = '#G12' and nature = 'livre'");   // modification extérieure INTERCALÉE (ex. « Régulariser » de la 045)
+  r = await F('#G12', [{ position: 1, cout_ht: 40 }], 'prix de grille, 2e complément', true);
+  test('#G12 : 2 compléments successifs avec une modification extérieure entre les deux', r.ok && Number((await ev('#G12')).cout_ht) === 80 && Number((await ev('#G12')).colis_ht) === 25, r);
+  r = await F('#G13', [{ position: 0, cout_ht: 40 }], 'prix de grille, 1er complément', true);
+  r = await F('#G13', [{ position: 1, cout_ht: 40 }], 'prix de grille, 2e complément', true);
+  test('#G13 : 2 compléments successifs sans rien entre les deux : complet', r.ok && Number((await ev('#G13')).cout_ht) === 80 && (await ev('#G13')).etat === 'complet', r);
   r = await F('#G10', DEUX, 'prix de grille du matelas', true);
   await q(P, "update public.gls_benefice_evenements set taux_pct = 30 where cmd_id = '#G10' and nature = 'livre'");   // autre valeur figée modifiée après (ex. « Régulariser » de la 045)
   r = await F('#G11', DEUX, 'prix de grille du matelas', true);
@@ -165,11 +174,14 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('#G8 restaurée ET son retrait dérivé remis aux valeurs d\'avant (coût 0, bénéfice vide, incomplet)', Number(e8.cout_ht) === 0 && e8.benefice === null && Number(r8.cout_ht) === 0 && r8.benefice === null && r8.etat === 'incomplet', [e8, r8]);
   test('livraisons remises dans leur état d\'avant (coût 0, 2 inconnus, incomplet, bénéfice vide)', Number(e2.cout_ht) === 0 && Number(e2.cout_inconnu) === 2 && e2.etat === 'incomplet' && e2.benefice === null
     && e2.couts_pieces.every((p) => p.cout === null) && e3.etat === 'incomplet' && Number(e3.cout_inconnu) === 2, [e2, e3]);
-  test('fonction retirée, sauvegarde et journal conservés', (await un(P, "select to_regprocedure('public.liv_regulariser_couts_gls(text, jsonb, text, boolean)') as f")).f === null && (await nbSauv()) === 6 && (await jn()) === 6);
+  test('fonction retirée, sauvegarde et journal conservés', (await un(P, "select to_regprocedure('public.liv_regulariser_couts_gls(text, jsonb, text, boolean)') as f")).f === null && (await nbSauv()) === 10 && (await jn()) === 10);
   test('autre valeur figée modifiée après (#G10, taux) : NON restaurée', Number((await ev('#G10')).taux_pct) === 30 && Number((await ev('#G10')).cout_ht) === 80);
   const e11 = await ev('#G11'), r11 = await un(P, "select * from public.gls_benefice_evenements where cmd_id = '#G11' and nature = 'retour'");
-  test('#G11 restaurée, mais son retrait à vente modifiée est LAISSÉ tel quel', Number(e11.cout_ht) === 0 && e11.benefice === null && Number(r11.vente_ht) === 999 && Number(r11.cout_ht) === 80, [e11, r11]);
-  test('sauvegardes utilisées marquées annulées (G1, G6, G8, G11) ; celles des livraisons laissées (G7, G10) restent actives', Number((await un(P, 'select count(*)::int as n from public.sauv_couts_gls where annule_at is not null')).n) === 4);
+  test('#G11 : un retrait a changé depuis (vente) : la livraison N\'EST PAS restaurée non plus (tout ou rien, jamais un retrait resté aux anciens montants)', Number(e11.cout_ht) === 80 && Number(e11.benefice) === 31.2 && Number(r11.vente_ht) === 999 && Number(r11.cout_ht) === 80, [e11, r11]);
+  const e12 = await ev('#G12'), e13 = await ev('#G13');
+  test('#G12 : modification extérieure intercalée entre deux compléments : chaîne rompue, NON restaurée (taux/colis figés conservés)', Number(e12.cout_ht) === 80 && Number(e12.colis_ht) === 25, e12);
+  test('#G13 : deux compléments continus : restaurée d\'un coup à l\'état d\'avant le premier (coût 0, incomplet)', Number(e13.cout_ht) === 0 && e13.benefice === null && e13.etat === 'incomplet', e13);
+  test('sauvegardes utilisées marquées annulées (G1, G6, G8, G13 = 5 lignes) ; celles des livraisons laissées (G7, G10, G11, G12) restent actives', Number((await un(P, 'select count(*)::int as n from public.sauv_couts_gls where annule_at is not null')).n) === 5);
   err = await appliquer('056 ter', lire('migrations/056_regularisation_couts_gls.sql'));
   test('056 réinstallée', err === null, err);
   console.log('\n9. DEUX CYCLES COMPLETS (régularisation, retour arrière, réinstallation, nouvelle régularisation, retour arrière)');
