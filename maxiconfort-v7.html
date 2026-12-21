@@ -1872,6 +1872,9 @@ html .nav-plus .ni{font-size:14.5px}
       <!-- Résumé -->
       <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:18px" id="optim-kpis"></div>
 
+      <!-- v7.5.242 : ordre ENREGISTRÉ de la tournée à côté de la PROPOSITION (lecture seule, rien n'est modifié) -->
+      <div id="optim-comparaison" style="margin-bottom:18px"></div>
+
       <!-- Timeline visuelle -->
       <div style="margin-bottom:18px">
         <div style="font-size:12px;font-weight:700;color:var(--t2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;display:flex;justify-content:space-between">
@@ -21365,6 +21368,7 @@ async function optimCharger() {
       trajetVersSuivant: 0,
       alerteEnvoyee: false,
       instr: noteTxt,
+      ordreAdmin: !!s.ordreAdmin, // v7.5.242 : l'ordre enregistré a été choisi par l'administrateur (affiché dans la comparaison)
     };
   });
   optimStopsOrig = optimStops.map(function(s){ return Object.assign({},s); });
@@ -21603,11 +21607,50 @@ function minToTime(min) {
   return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0');
 }
 
+// ── v7.5.242 : COMPARAISON « ordre enregistré / proposition » (20/12/2026, demande Borhen) ──
+// LECTURE SEULE : ne modifie ni la tournée ni optimStops. L'ordre enregistré reste en vigueur tant que « Appliquer cet ordre » n'est pas cliqué.
+function optimCleStop(s) { return s && (s.cmdId || ((s.client || '') + '|' + (s.adresse || ''))); }
+function optimComparerOrdres(enreg, prop) {
+  enreg = enreg || []; prop = prop || [];
+  var rangEnreg = {};
+  enreg.forEach(function(s, i) { rangEnreg[optimCleStop(s)] = i + 1; });
+  var n = Math.max(enreg.length, prop.length), lignes = [], diff = 0;
+  for (var i = 0; i < n; i++) {
+    var a = enreg[i] || null, b = prop[i] || null;
+    var meme = !!(a && b && optimCleStop(a) === optimCleStop(b));
+    if (!meme) diff++;
+    lignes.push({ rang: i + 1, enreg: a, prop: b, meme: meme, etaitRang: (b && rangEnreg[optimCleStop(b)]) || null });
+  }
+  var nbAdmin = enreg.filter(function(s) { return s && s.ordreAdmin; }).length;
+  return { lignes: lignes, nbDifferents: diff, identique: diff === 0, ordreAdmin: enreg.length > 0 && nbAdmin === enreg.length, ordreAdminPartiel: nbAdmin > 0 && nbAdmin < enreg.length };
+}
+function optimRendreComparaison() {
+  var el = document.getElementById('optim-comparaison'); if (!el) return;
+  if (!optimStopsOrig || !optimStopsOrig.length) { el.innerHTML = ''; return; }
+  var c = optimComparerOrdres(optimStopsOrig, optimStops);
+  var msg;
+  if (c.identique) msg = '<div style="background:var(--gl);color:var(--gd);padding:8px 12px;border-radius:8px;font-size:12px;font-weight:700">✅ La proposition donne le même ordre que l\'ordre enregistré.</div>';
+  else msg = '<div style="background:var(--ol);color:var(--od);padding:8px 12px;border-radius:8px;font-size:12px;font-weight:700">🟡 ' + c.nbDifferents + ' place(s) différente(s). L\'ordre enregistré reste en vigueur : rien ne change tant que vous ne cliquez pas sur « Appliquer cet ordre ».</div>';
+  var admin = c.ordreAdmin ? '<span class="bdg b-blue" style="font-size:10px">🔒 Ordre choisi par l\'administrateur : l\'ordre automatique du matin n\'y touche pas</span>' : (c.ordreAdminPartiel ? '<span class="bdg b-orange" style="font-size:10px">🔒 Ordre choisi par l\'administrateur pour une partie des arrêts</span>' : '<span class="bdg b-gray" style="font-size:10px">Ordre non figé : l\'ordre automatique du matin peut le calculer</span>');
+  var cell = function(s, extra) { return s ? '<div style="flex:1;min-width:0"><strong>' + arrEsc(s.client || '—') + '</strong>' + (extra || '') + '<div style="font-size:11px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + arrEsc(s.adresse || '') + '</div></div>' : '<div style="flex:1">—</div>'; };
+  var lignes = c.lignes.map(function(l) {
+    var bouge = !l.meme && l.prop && l.etaitRang ? ' <span style="font-size:10px;color:var(--od)">(était n° ' + l.etaitRang + ')</span>' : '';
+    return '<div style="display:flex;gap:10px;padding:6px 8px;border-bottom:1px solid var(--brd);font-size:12px;' + (l.meme ? '' : 'background:var(--ol)') + '">' +
+      '<div style="width:24px;font-weight:800;color:var(--t3)">' + l.rang + '</div>' + cell(l.enreg) + '<div style="width:18px;text-align:center">' + (l.meme ? '=' : '≠') + '</div>' + cell(l.prop, bouge) + '</div>';
+  }).join('');
+  el.innerHTML = '<div style="font-size:12px;font-weight:700;color:var(--t2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">Ordre enregistré ou proposition ? (comparaison, rien n\'est modifié)</div>' +
+    '<div style="margin-bottom:8px">' + msg + '</div><div style="margin-bottom:8px">' + admin + '</div>' +
+    '<div style="border:1px solid var(--brd);border-radius:var(--r);overflow:hidden">' +
+      '<div style="display:flex;gap:10px;padding:6px 8px;background:var(--bg2);font-size:11px;font-weight:800;color:var(--t2)"><div style="width:24px">N°</div><div style="flex:1">Ordre enregistré (en vigueur)</div><div style="width:18px"></div><div style="flex:1">Proposition (ordre affiché ci-dessous)</div></div>' + lignes + '</div>';
+}
+
 // ── RENDER ──
 function optimRendrePage() {
   const t = tournees.find(x => x.id === optimTourneeId);
   if (!t) return;
   const dureeStop = parseInt(document.getElementById('optim-duree')?.value) || 15;
+
+  try { optimRendreComparaison(); } catch (e) { console.warn('comparaison ordre', e); } // v7.5.242 : lecture seule
 
   // KPIs
   const totalTrajets = optimStops.reduce((s, x) => s + (x.trajetVersSuivant||0), 0);
