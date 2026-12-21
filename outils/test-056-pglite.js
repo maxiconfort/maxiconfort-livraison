@@ -90,7 +90,8 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const DEUX = [{ position: 0, cout_ht: 40 }, { position: 1, cout_ht: 40 }];
   await cmd('#G1'); await cmd('#G2', { pieces: [{ ligne_idx: 0, libelle: 'Pièce reliée', cout: null, piece_id: 5 }] });
   await cmd('#G3', { pieces: [{ ligne_idx: 0, libelle: 'Pièce connue', cout: 10 }, { ligne_idx: 0, libelle: 'Pièce vide', cout: null }] });
-  await cmd('#G4', { transp: 'RANOU' }); await cmd('#G5', { retrait: true }); await cmd('#G6');
+  await cmd('#G4', { transp: 'RANOU' }); await cmd('#G5', { retrait: true }); await cmd('#G6'); await cmd('#G7'); await cmd('#G8'); await cmd('#G9');
+  await q(P, "update public.gls_benefice_evenements set taux_pct = 150 where cmd_id = '#G9'");   // taux FIGÉ invalide
   console.log('\n2. GARDES');
   test('collaborateur refusé', (await rpc('collab', 'public.liv_regulariser_couts_gls($1, $2::jsonb, $3, false)', ['#G1', JSON.stringify(DEUX), 'prix de grille'])).erreur === 'admin_requis');
   test('livreur refusé', (await rpc('livreur', 'public.liv_regulariser_couts_gls($1, $2::jsonb, $3, false)', ['#G1', JSON.stringify(DEUX), 'prix de grille'])).erreur === 'admin_requis');
@@ -132,6 +133,18 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('journal avant / après (avant incomplet, après complet) + motif', j && j.details.avant.etat === 'incomplet' && j.details.apres.etat === 'complet' && j.details.motif === 'prix de grille du matelas', j);
   r = await F('#G1', DEUX, 'prix de grille du matelas', true);
   test('second appel : deja_complete, aucun doublon de sauvegarde ni de journal', r.statut === 'deja_complete' && (await nbSauv()) === 2 && (await jn()) === 2, r);
+  console.log('\n6 bis. NULL = APERÇU, VALEURS FIGÉES INVALIDES, DONNÉES POSTÉRIEURES');
+  r = await rpc('admin', 'public.liv_regulariser_couts_gls($1, $2::jsonb, $3, null)', ['#G7', JSON.stringify(DEUX), 'prix de grille du matelas']);
+  test('p_appliquer NULL : aperçu, RIEN écrit', r.ok && r.mode === 'apercu' && (await ev('#G7')).benefice === null && (await nbSauv()) === 2 && (await jn()) === 2, r);
+  r = await F('#G9', DEUX, 'prix de grille du matelas', true);
+  test('taux figé invalide : refus valeur_figee_invalide, taux conservé (jamais effacé), rien écrit', r.statut === 'valeur_figee_invalide' && Number((await ev('#G9')).taux_pct) === 150 && (await ev('#G9')).benefice === null && (await nbSauv()) === 2, r);
+  r = await F('#G7', DEUX, 'prix de grille du matelas', true);
+  test('#G7 régularisée', r.ok && r.mode === 'applique' && Number((await ev('#G7')).benefice) === 31.2, r);
+  r = await F('#G8', DEUX, 'prix de grille du matelas', true);
+  const g8 = await ev('#G8');
+  await q(P, "insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, colis, taux_pct, colis_ht, gls_ht, cout_ht, cout_inconnu, etat, benefice) values ('#G8', 'retour', '2026-12-20', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    [g8.vente_ttc, g8.vente_ht, g8.colis, g8.taux_pct, g8.colis_ht, g8.gls_ht, g8.cout_ht, g8.cout_inconnu, g8.etat, g8.benefice]);   // retrait dérivé : recopie les montants corrigés
+  await q(P, "update public.gls_benefice_evenements set benefice = 99 where cmd_id = '#G7' and nature = 'livre'");   // modifiée APRÈS la régularisation
   console.log('\n7. TABLE DE SAUVEGARDE ET FONCTION FERMÉES AUX SESSIONS DE L\'APPLI');
   let eX = null; try { await q('admin', 'select * from public.sauv_couts_gls'); } catch (e) { eX = e.message; }
   test('lecture directe de la sauvegarde par une session de l\'appli : refusée', eX !== null && /permission|policy/i.test(eX), eX);
@@ -141,9 +154,12 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   err = await appliquer('056 retour', lire('retours/056_regularisation_couts_gls_retour.sql'));
   test('retour arrière appliqué', err === null, err);
   const e2 = await ev('#G1'), e3 = await ev('#G6');
+  test('livraison modifiée depuis la régularisation (#G7) : NON restaurée', Number((await ev('#G7')).benefice) === 99 && Number((await ev('#G7')).cout_ht) === 80);
+  const e8 = await ev('#G8'), r8 = await un(P, "select * from public.gls_benefice_evenements where cmd_id = '#G8' and nature = 'retour'");
+  test('#G8 restaurée ET son retrait dérivé remis aux valeurs d\'avant (coût 0, bénéfice vide, incomplet)', Number(e8.cout_ht) === 0 && e8.benefice === null && Number(r8.cout_ht) === 0 && r8.benefice === null && r8.etat === 'incomplet', [e8, r8]);
   test('livraisons remises dans leur état d\'avant (coût 0, 2 inconnus, incomplet, bénéfice vide)', Number(e2.cout_ht) === 0 && Number(e2.cout_inconnu) === 2 && e2.etat === 'incomplet' && e2.benefice === null
     && e2.couts_pieces.every((p) => p.cout === null) && e3.etat === 'incomplet' && Number(e3.cout_inconnu) === 2, [e2, e3]);
-  test('fonction retirée, sauvegarde et journal conservés', (await un(P, "select to_regprocedure('public.liv_regulariser_couts_gls(text, jsonb, text, boolean)') as f")).f === null && (await nbSauv()) === 2 && (await jn()) === 2);
+  test('fonction retirée, sauvegarde et journal conservés', (await un(P, "select to_regprocedure('public.liv_regulariser_couts_gls(text, jsonb, text, boolean)') as f")).f === null && (await nbSauv()) === 4 && (await jn()) === 4);
   err = await appliquer('056 ter', lire('migrations/056_regularisation_couts_gls.sql'));
   test('056 réinstallée', err === null, err);
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');

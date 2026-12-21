@@ -12,6 +12,7 @@
 --       - motif de 5 caractères au moins ; coût HT de 0 à 100 000 ;
 --       - bénéfice recalculé avec LA MÊME formule que la 045 (vente HT × (1 − taux) − coût − colis × coût du colis), valeurs déjà
 --         figées (vente, colis, taux, coût du colis) JAMAIS modifiées ; réglage manquant → l'état le dit, le bénéfice reste vide ;
+--       - seul p_appliquer = true écrit (NULL = aperçu) ; une valeur déjà figée mais invalide (taux, coût du colis, colis) : REFUS, jamais effacée ;
 --       - SAUVEGARDE avant écriture (public.sauv_couts_gls, ligne entière de la livraison) ET JOURNAL avant / après
 --         (drop_journal, action « regularisation_cout_gls ») ; idempotente : un second appel ne trouve plus rien à faire.
 -- Aucune donnée n'est modifiée à l'installation. RETOUR ARRIÈRE : supabase/retours/056_regularisation_couts_gls_retour.sql
@@ -42,7 +43,8 @@ revoke all on public.sauv_couts_gls from public, anon, authenticated;
 
 create or replace function public.liv_regulariser_couts_gls(p_cmd text, p_couts jsonb, p_motif text, p_appliquer boolean default false) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare e record; c record; b jsonb; el jsonb; v_p jsonb; v_neuves jsonb := '[]'::jsonb; v_n integer; v_i integer := 0; v_pos integer;
+declare v_app boolean := coalesce(p_appliquer, false);   -- NULL = aperçu : seul « true » écrit
+  e record; c record; b jsonb; el jsonb; v_p jsonb; v_neuves jsonb := '[]'::jsonb; v_n integer; v_i integer := 0; v_pos integer;
   v_cout numeric; v_vus integer[] := '{}'; v_inc integer := 0; v_somme numeric := 0; v_tx numeric; v_ch numeric; v_colis integer; v_vht numeric;
   v_vttc numeric; v_etat text; v_ben numeric; v_gls numeric; v_detail jsonb := '[]'::jsonb; v_apres jsonb;
 begin
@@ -58,36 +60,36 @@ begin
     end if;
     v_vus := v_vus || (el ->> 'position')::integer;
   end loop;
-  if p_appliquer then
+  if v_app then
     -- la COMMANDE est verrouillée AVANT de lire son suivi (un changement simultané attend, puis le périmètre est revérifié)
     perform 1 from public.commandes where id = p_cmd for update;
   end if;
   select id, transporteur, statut into c from public.commandes where id = p_cmd;
-  if not found then return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'commande_introuvable'); end if;
+  if not found then return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'commande_introuvable'); end if;
   if upper(btrim(coalesce(c.transporteur, ''))) <> 'GLS' then
-    return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'hors_perimetre', 'detail', 'commande non GLS (c''est la 053)'); end if;
-  if p_appliquer then
+    return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'hors_perimetre', 'detail', 'commande non GLS (c''est la 053)'); end if;
+  if v_app then
     select * into e from public.gls_benefice_evenements where cmd_id = p_cmd order by id desc limit 1 for update;
   else
     select * into e from public.gls_benefice_evenements where cmd_id = p_cmd order by id desc limit 1;
   end if;
-  if not found then return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'aucune_livraison_inscrite'); end if;
+  if not found then return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'aucune_livraison_inscrite'); end if;
   if e.nature <> 'livre' then
-    return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'commande_retiree', 'detail', 'dernière entrée du suivi = retrait'); end if;
+    return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'commande_retiree', 'detail', 'dernière entrée du suivi = retrait'); end if;
   if e.benefice is not null then
-    return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'deja_complete', 'benefice', e.benefice, 'etat', e.etat); end if;
+    return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'deja_complete', 'benefice', e.benefice, 'etat', e.etat); end if;
   if e.couts_pieces is null or jsonb_typeof(e.couts_pieces) <> 'array' or jsonb_array_length(e.couts_pieces) = 0 then
-    return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'pieces_absentes'); end if;
+    return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'pieces_absentes'); end if;
   v_n := jsonb_array_length(e.couts_pieces);
   if exists (select 1 from unnest(v_vus) u where u >= v_n) then
-    return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'position_invalide', 'pieces', v_n); end if;
+    return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'position_invalide', 'pieces', v_n); end if;
 
   for v_p in select x.value from jsonb_array_elements(e.couts_pieces) with ordinality as x(value, o) order by x.o loop
     if v_i = any (v_vus) then
       if v_p ->> 'cout' is not null then
-        return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'cout_deja_connu', 'position', v_i); end if;
+        return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'cout_deja_connu', 'position', v_i); end if;
       if v_p ->> 'piece_id' is not null then
-        return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'statut', 'piece_reliee_ailleurs', 'position', v_i,
+        return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'piece_reliee_ailleurs', 'position', v_i,
           'detail', 'pièce rattachée à une pièce de la 041 : à régler par la 053 / la 055'); end if;
       select (y.value ->> 'cout_ht')::numeric into v_cout from jsonb_array_elements(p_couts) y where (y.value ->> 'position')::integer = v_i;
       v_detail := v_detail || jsonb_build_array(jsonb_build_object('position', v_i, 'libelle', v_p ->> 'libelle', 'cout_avant', null, 'cout_apres', v_cout));
@@ -100,8 +102,12 @@ begin
   v_somme := round(v_somme, 2);
 
   -- mêmes valeurs figées et même formule que interne.l045_gls_completer (045) : une valeur déjà figée n'est JAMAIS modifiée
+  -- une valeur DÉJÀ figée mais invalide n'est jamais effacée ni remplacée : la fonction refuse et le dit (à corriger à part)
+  if (e.taux_pct is not null and (e.taux_pct < 0 or e.taux_pct >= 100)) or (e.colis_ht is not null and e.colis_ht < 0) or (e.colis is not null and e.colis < 0) then
+    return json_build_object('ok', true, 'mode', case when v_app then 'applique' else 'apercu' end, 'statut', 'valeur_figee_invalide',
+      'detail', 'taux, coût du colis ou nombre de colis figé hors bornes : rien n''est écrit'); end if;
   v_tx := coalesce(e.taux_pct, interne.l041_reglage('benefice_taux_charges_gls_pct'));
-  if v_tx is not null and (v_tx < 0 or v_tx >= 100) then v_tx := null; end if;
+  if v_tx is not null and (v_tx < 0 or v_tx >= 100) then v_tx := null; end if;   -- réglage ACTUEL invalide (valeur non figée) : état « réglage manquant »
   v_ch := coalesce(e.colis_ht, interne.l041_reglage('gls_cout_colis_ht'));
   if v_ch is not null and v_ch < 0 then v_ch := null; end if;
   b := interne.l045_benefice_cmd(e.cmd_id, 0, 0);
@@ -112,7 +118,7 @@ begin
   v_gls := case when v_ch is not null and v_colis is not null then round(v_colis * v_ch, 2) end;
   v_ben := case when v_etat in ('complet', 'estime') then round(v_vht * (1 - v_tx / 100) - v_somme - v_colis * v_ch, 2) end;
 
-  if not p_appliquer then
+  if not v_app then
     return json_build_object('ok', true, 'mode', 'apercu', 'statut', 'regularisable', 'evenement', e.id, 'jour', e.jour, 'motif', p_motif,
       'pieces', v_detail,
       'avant', json_build_object('cout_ht', e.cout_ht, 'cout_inconnu', e.cout_inconnu, 'etat', e.etat, 'benefice', e.benefice),
