@@ -61,6 +61,15 @@ test('deux arrêts strictement identiques (même nom, adresse, produit, montant)
 r = cmp([{ client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }, { client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 250 }], [{ client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 250 }, { client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }]);
 test('même produit mais montants différents, permutés : détecté', !r.identique, r);
 
+console.log('\n5 bis. DEUX ARRÊTS D\'UNE MÊME COMMANDE (cmdId partagé, avis chatgpt-review sur 3918ac1)');
+const K1 = { cmdId: 'C9', client: 'Client', adresse: 'a', produit: 'Matelas', montant: 100 }, K2 = { cmdId: 'C9', client: 'Client', adresse: 'a', produit: 'Sommier', montant: 100 };
+r = cmp([K1, K2], [K2, K1]);
+test('même cmdId, produits différents, permutés : permutation DÉTECTÉE, anciens rangs 2 puis 1', !r.identique && r.lignes[0].etaitRang === 2 && r.lignes[1].etaitRang === 1, r);
+r = cmp([K1, K2], [K1, K2]);
+test('même cmdId, même ordre : « même ordre »', r.identique, r);
+r = cmp([K1, Z], [Z, K1]);
+test('un arrêt à identifiant seul permuté avec un autre : détecté', !r.identique, r);
+
 console.log('\n6. LA PAGE CALCULE TOUJOURS UNE PROPOSITION, MÊME QUAND L\'ORDRE EST FIGÉ (avis chatgpt-review sur 78350cb)');
 const corpsCalcul = tr('async function optimCharger()', 'function optimSetStatus(') + tr('async function optimCalculer()', 'function optimCalculerETAs()');
 test('ni le chargement ni le calcul de la page ne consultent « ordreAdmin » pour s\'arrêter (la garde « figé » est dans la fonction du matin, pas dans la page)', !/ordreAdmin/.test(corpsCalcul.replace("ordreAdmin: !!s.ordreAdmin, // v7.5.242", '')), corpsCalcul.match(/.{40}ordreAdmin.{40}/));
