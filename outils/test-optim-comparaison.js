@@ -55,7 +55,11 @@ test('un arrêt jumeau et un autre permutés : détecté, anciens rangs distinct
 r = cmp([J1, Z, J2], [J1, J2, Z]);
 test('jumeaux séparés par un autre arrêt : différence détectée (2 places)', !r.identique && r.nbDifferents === 2, r.nbDifferents);
 r = cmp([J1, J2], [J2, J1]);
-test('deux jumeaux strictement identiques permutés = même ordre (indiscernables, sans erreur)', r.identique, r);
+test('deux arrêts de même nom et même adresse mais de PRODUITS différents, permutés : la permutation est DÉTECTÉE (avis chatgpt-review sur fbe96da)', !r.identique && r.nbDifferents === 2 && r.lignes[0].etaitRang === 2, r);
+r = cmp([{ client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }, { client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }], [{ client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }, { client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }]);
+test('deux arrêts strictement identiques (même nom, adresse, produit, montant) : indiscernables, sans erreur', r.identique, r);
+r = cmp([{ client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }, { client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 250 }], [{ client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 250 }, { client: 'Jumeau', adresse: 'a', produit: 'P1', montant: 100 }]);
+test('même produit mais montants différents, permutés : détecté', !r.identique, r);
 
 console.log('\n6. LA PAGE CALCULE TOUJOURS UNE PROPOSITION, MÊME QUAND L\'ORDRE EST FIGÉ (avis chatgpt-review sur 78350cb)');
 const corpsCalcul = tr('async function optimCharger()', 'function optimSetStatus(') + tr('async function optimCalculer()', 'function optimCalculerETAs()');
