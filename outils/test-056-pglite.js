@@ -90,7 +90,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const DEUX = [{ position: 0, cout_ht: 40 }, { position: 1, cout_ht: 40 }];
   await cmd('#G1'); await cmd('#G2', { pieces: [{ ligne_idx: 0, libelle: 'Pièce reliée', cout: null, piece_id: 5 }] });
   await cmd('#G3', { pieces: [{ ligne_idx: 0, libelle: 'Pièce connue', cout: 10 }, { ligne_idx: 0, libelle: 'Pièce vide', cout: null }] });
-  await cmd('#G4', { transp: 'RANOU' }); await cmd('#G5', { retrait: true }); await cmd('#G6'); await cmd('#G7'); await cmd('#G8'); await cmd('#G9');
+  await cmd('#G4', { transp: 'RANOU' }); await cmd('#G5', { retrait: true }); await cmd('#G6'); await cmd('#G7'); await cmd('#G8'); await cmd('#G9'); await cmd('#G10'); await cmd('#G11');
   await q(P, "update public.gls_benefice_evenements set taux_pct = 150 where cmd_id = '#G9'");   // taux FIGÉ invalide
   console.log('\n2. GARDES');
   test('collaborateur refusé', (await rpc('collab', 'public.liv_regulariser_couts_gls($1, $2::jsonb, $3, false)', ['#G1', JSON.stringify(DEUX), 'prix de grille'])).erreur === 'admin_requis');
@@ -145,6 +145,12 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q(P, "insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, colis, taux_pct, colis_ht, gls_ht, cout_ht, cout_inconnu, etat, benefice) values ('#G8', 'retour', '2026-12-20', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     [g8.vente_ttc, g8.vente_ht, g8.colis, g8.taux_pct, g8.colis_ht, g8.gls_ht, g8.cout_ht, g8.cout_inconnu, g8.etat, g8.benefice]);   // retrait dérivé : recopie les montants corrigés
   await q(P, "update public.gls_benefice_evenements set benefice = 99 where cmd_id = '#G7' and nature = 'livre'");   // modifiée APRÈS la régularisation
+  r = await F('#G10', DEUX, 'prix de grille du matelas', true);
+  await q(P, "update public.gls_benefice_evenements set taux_pct = 30 where cmd_id = '#G10' and nature = 'livre'");   // autre valeur figée modifiée après (ex. « Régulariser » de la 045)
+  r = await F('#G11', DEUX, 'prix de grille du matelas', true);
+  const g11 = await ev('#G11');
+  await q(P, "insert into public.gls_benefice_evenements (cmd_id, nature, jour, vente_ttc, vente_ht, colis, taux_pct, colis_ht, gls_ht, cout_ht, cout_inconnu, etat, benefice) values ('#G11', 'retour', '2026-12-20', $1, 999, $2, $3, $4, $5, $6, $7, $8, $9)",
+    [g11.vente_ttc, g11.colis, g11.taux_pct, g11.colis_ht, g11.gls_ht, g11.cout_ht, g11.cout_inconnu, g11.etat, g11.benefice]);   // retrait dont la VENTE a été changée après
   console.log('\n7. TABLE DE SAUVEGARDE ET FONCTION FERMÉES AUX SESSIONS DE L\'APPLI');
   let eX = null; try { await q('admin', 'select * from public.sauv_couts_gls'); } catch (e) { eX = e.message; }
   test('lecture directe de la sauvegarde par une session de l\'appli : refusée', eX !== null && /permission|policy/i.test(eX), eX);
@@ -159,9 +165,23 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('#G8 restaurée ET son retrait dérivé remis aux valeurs d\'avant (coût 0, bénéfice vide, incomplet)', Number(e8.cout_ht) === 0 && e8.benefice === null && Number(r8.cout_ht) === 0 && r8.benefice === null && r8.etat === 'incomplet', [e8, r8]);
   test('livraisons remises dans leur état d\'avant (coût 0, 2 inconnus, incomplet, bénéfice vide)', Number(e2.cout_ht) === 0 && Number(e2.cout_inconnu) === 2 && e2.etat === 'incomplet' && e2.benefice === null
     && e2.couts_pieces.every((p) => p.cout === null) && e3.etat === 'incomplet' && Number(e3.cout_inconnu) === 2, [e2, e3]);
-  test('fonction retirée, sauvegarde et journal conservés', (await un(P, "select to_regprocedure('public.liv_regulariser_couts_gls(text, jsonb, text, boolean)') as f")).f === null && (await nbSauv()) === 4 && (await jn()) === 4);
+  test('fonction retirée, sauvegarde et journal conservés', (await un(P, "select to_regprocedure('public.liv_regulariser_couts_gls(text, jsonb, text, boolean)') as f")).f === null && (await nbSauv()) === 6 && (await jn()) === 6);
+  test('autre valeur figée modifiée après (#G10, taux) : NON restaurée', Number((await ev('#G10')).taux_pct) === 30 && Number((await ev('#G10')).cout_ht) === 80);
+  const e11 = await ev('#G11'), r11 = await un(P, "select * from public.gls_benefice_evenements where cmd_id = '#G11' and nature = 'retour'");
+  test('#G11 restaurée, mais son retrait à vente modifiée est LAISSÉ tel quel', Number(e11.cout_ht) === 0 && e11.benefice === null && Number(r11.vente_ht) === 999 && Number(r11.cout_ht) === 80, [e11, r11]);
+  test('sauvegardes utilisées marquées annulées (G1, G6, G8, G11) ; celles des livraisons laissées (G7, G10) restent actives', Number((await un(P, 'select count(*)::int as n from public.sauv_couts_gls where annule_at is not null')).n) === 4);
   err = await appliquer('056 ter', lire('migrations/056_regularisation_couts_gls.sql'));
   test('056 réinstallée', err === null, err);
+  console.log('\n9. DEUX CYCLES COMPLETS (régularisation, retour arrière, réinstallation, nouvelle régularisation, retour arrière)');
+  await q(P, "update public.gls_benefice_evenements set colis_ht = 25 where cmd_id = '#G1' and nature = 'livre'");   // valeur figée entre les deux cycles
+  r = await F('#G1', [{ position: 0, cout_ht: 45 }, { position: 1, cout_ht: 45 }], 'prix de grille, 2e cycle', true);
+  test('2e cycle appliqué (coût 90, colis 25 : bénéfice 200 × 0,666 − 90 − 25 = 18,20)', r.ok && Number((await ev('#G1')).cout_ht) === 90 && Number((await ev('#G1')).benefice) === 18.2, r);
+  err = await appliquer('056 retour 2', lire('retours/056_regularisation_couts_gls_retour.sql'));
+  test('2e retour arrière appliqué', err === null, err);
+  const c2 = await ev('#G1');
+  test('2e retour : retour à l\'état d\'AVANT le 2e cycle (coût 0, colis_ht 25 conservé), pas à celui d\'avant le 1er cycle (22)', Number(c2.cout_ht) === 0 && Number(c2.colis_ht) === 25 && c2.benefice === null && c2.etat === 'incomplet', c2);
+  err = await appliquer('056 quater', lire('migrations/056_regularisation_couts_gls.sql'));
+  test('056 réinstallée une dernière fois', err === null, err);
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })();

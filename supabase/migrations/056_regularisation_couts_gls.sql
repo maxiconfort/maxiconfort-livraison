@@ -36,8 +36,10 @@ create table if not exists public.sauv_couts_gls (
   evenement_id bigint not null,
   cmd_id text not null,
   avant jsonb not null,
-  motif text
+  motif text,
+  annule_at timestamptz   -- posé par le retour arrière : une sauvegarde annulée n'est plus jamais utilisée (un nouveau cycle repart de son propre état)
 );
+alter table public.sauv_couts_gls add column if not exists annule_at timestamptz;
 alter table public.sauv_couts_gls enable row level security;
 revoke all on public.sauv_couts_gls from public, anon, authenticated;
 
