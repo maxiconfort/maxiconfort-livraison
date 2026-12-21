@@ -181,6 +181,11 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const e12 = await ev('#G12'), e13 = await ev('#G13');
   test('#G12 : modification extérieure intercalée entre deux compléments : chaîne rompue, NON restaurée (taux/colis figés conservés)', Number(e12.cout_ht) === 80 && Number(e12.colis_ht) === 25, e12);
   test('#G13 : deux compléments continus : restaurée d\'un coup à l\'état d\'avant le premier (coût 0, incomplet)', Number(e13.cout_ht) === 0 && e13.benefice === null && e13.etat === 'incomplet', e13);
+  const jr = await q(P, "select cmd_id, details from public.drop_journal where action = 'regularisation_cout_gls_retour' order by cmd_id");
+  const jf = await q(P, "select cmd_id from public.drop_journal where action = 'regularisation_cout_gls_retour_refuse' order by cmd_id");
+  test('journal du retour arrière : 1 entrée avant / après par livraison restaurée (G1, G13, G6, G8), 1 entrée « refusé » par livraison laissée (G10, G11, G12, G7)', jr.length === 4 && jf.length === 4 && jr.every((x) => x.details.avant && x.details.apres), [jr.length, jf.length]);
+  const j8 = jr.find((x) => x.cmd_id === '#G8');
+  test('… l\'entrée du retrait dérivé (#G8) montre le bénéfice du retrait avant (31,20) et après (vide)', j8 && Number(j8.details.retraits_avant[0].benefice) === 31.2 && j8.details.retraits_apres[0].benefice === null, j8);
   test('sauvegardes utilisées marquées annulées (G1, G6, G8, G13 = 5 lignes) ; celles des livraisons laissées (G7, G10, G11, G12) restent actives', Number((await un(P, 'select count(*)::int as n from public.sauv_couts_gls where annule_at is not null')).n) === 5);
   err = await appliquer('056 ter', lire('migrations/056_regularisation_couts_gls.sql'));
   test('056 réinstallée', err === null, err);

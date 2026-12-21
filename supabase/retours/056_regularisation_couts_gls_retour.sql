@@ -8,9 +8,12 @@
 --   * CHAQUE retrait (retour, annulation, litige) inscrit après cette livraison et avant la suivante porte encore toutes les valeurs corrigées ; un seul retrait modifié
 --     suffit à refuser la restauration de la livraison ET de ses retraits (jamais une livraison restaurée avec un retrait resté aux anciens montants).
 -- La commande est VERROUILLÉE avant toute lecture (le suivi d'une commande est sérialisé avec les transitions GLS, comme dans la fonction d'application).
+-- LIMITE : ce retour arrière NE remet PAS forcément toutes les livraisons dans leur état initial : celles modifiées depuis la régularisation sont LAISSÉES telles quelles
+-- et signalées (NOTICE à l'exécution, ET entrée de journal « regularisation_cout_gls_retour_refuse »). Chaque livraison restaurée est journalisée
+-- (« regularisation_cout_gls_retour », états avant / après de la livraison et de ses retraits).
 -- La table de sauvegarde et le journal sont CONSERVÉS : à supprimer à la main, plus tard, sur décision de l'administrateur.
 begin;
-do $$ declare s record; e record; r record; k text; v_av jsonb[]; v_ap jsonb[]; v_t timestamptz; v_n integer; v_i integer; v_diff boolean;
+do $$ declare s record; e record; r record; k text; v_av0 jsonb; v_rt0 jsonb; v_rt1 jsonb; v_av jsonb[]; v_ap jsonb[]; v_t timestamptz; v_n integer; v_i integer; v_diff boolean;
   v_ok integer := 0; v_skip integer := 0;
   v_cles text[] := array['vente_ttc', 'vente_ht', 'colis', 'cout_ht', 'cout_inconnu', 'couts_pieces', 'taux_pct', 'colis_ht', 'gls_ht', 'benefice', 'etat'];
 begin
@@ -42,7 +45,11 @@ begin
       end loop;
     end if;
     if v_diff then
+      perform interne.l041_journal('regularisation_cout_gls_retour_refuse', s.cmd_id, null, null, null, jsonb_build_object('evenement', s.evenement_id, 'etat_actuel', to_jsonb(e), 'raison', 'chaîne de compléments rompue ou état modifié depuis (livraison ou retrait)'));
       v_skip := v_skip + 1; raise notice '056 retour : livraison % (commande %) : chaîne de compléments rompue ou état modifié depuis (livraison ou retrait) : NON restaurée', s.evenement_id, s.cmd_id; continue; end if;
+    v_av0 := to_jsonb(e);
+    select coalesce(jsonb_agg(to_jsonb(y) order by y.id), '[]') into v_rt0 from public.gls_benefice_evenements y where y.cmd_id = s.cmd_id and y.nature = 'retour' and y.id > s.evenement_id
+       and not exists (select 1 from public.gls_benefice_evenements z where z.cmd_id = s.cmd_id and z.nature = 'livre' and z.id > s.evenement_id and z.id < y.id);
     update public.gls_benefice_evenements x
        set vente_ttc = (s.avant ->> 'vente_ttc')::numeric, vente_ht = (s.avant ->> 'vente_ht')::numeric, colis = (s.avant ->> 'colis')::integer,
            cout_ht = (s.avant ->> 'cout_ht')::numeric, cout_inconnu = (s.avant ->> 'cout_inconnu')::integer,
@@ -56,6 +63,10 @@ begin
            taux_pct = (s.avant ->> 'taux_pct')::numeric, colis_ht = (s.avant ->> 'colis_ht')::numeric, gls_ht = (s.avant ->> 'gls_ht')::numeric,
            benefice = (s.avant ->> 'benefice')::numeric, etat = s.avant ->> 'etat'
      where x.id = s.evenement_id;
+    select coalesce(jsonb_agg(to_jsonb(y) order by y.id), '[]') into v_rt1 from public.gls_benefice_evenements y where y.cmd_id = s.cmd_id and y.nature = 'retour' and y.id > s.evenement_id
+       and not exists (select 1 from public.gls_benefice_evenements z where z.cmd_id = s.cmd_id and z.nature = 'livre' and z.id > s.evenement_id and z.id < y.id);
+    perform interne.l041_journal('regularisation_cout_gls_retour', s.cmd_id, null, null, null, jsonb_build_object('evenement', s.evenement_id,
+      'avant', v_av0, 'apres', (select to_jsonb(x) from public.gls_benefice_evenements x where x.id = s.evenement_id), 'retraits_avant', v_rt0, 'retraits_apres', v_rt1));
     update public.sauv_couts_gls set annule_at = now() where evenement_id = s.evenement_id and annule_at is null;
     v_ok := v_ok + 1;
   end loop;
