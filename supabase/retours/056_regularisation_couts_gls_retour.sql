@@ -2,9 +2,9 @@
 -- CYCLE : plus ancienne sauvegarde NON ANNULÉE de la livraison (public.sauv_couts_gls.annule_at is null) ; toutes les sauvegardes utilisées sont marquées annulées,
 -- une réinstallation de la 056 repart donc de l'état du moment ; plusieurs compléments d'un même cycle sont annulés d'un coup.
 -- TOUT OU RIEN par livraison : elle n'est restaurée (avec ses retraits) que si TOUTES ces conditions sont réunies, sinon elle est LAISSÉE telle quelle et signalée (NOTICE) :
---   * CONTINUITÉ : chaque complément du cycle part exactement de l'état laissé par le précédent (sauvegarde n = « apres » du journal n-1) : aucune modification extérieure
+--   * CONTINUITÉ : chaque complément du cycle part exactement de l'état laissé par le précédent (sauvegarde n = « apres » du journal n-1, ligne entière) : aucune modification extérieure
 --     (régularisation de la 045, autre correction) ne s'est intercalée ;
---   * l'état ACTUEL de la livraison (vente TTC/HT, colis, coût, pièces, taux, coût du colis, frais GLS, bénéfice, état) est celui du dernier « apres » ;
+--   * l'état ACTUEL de la livraison (LIGNE ENTIÈRE : tous les champs, jour et lignes figées compris) est celui du dernier « apres » ;
 --   * CHAQUE retrait (retour, annulation, litige) inscrit après cette livraison et avant la suivante porte encore toutes les valeurs corrigées ; un seul retrait modifié
 --     suffit à refuser la restauration de la livraison ET de ses retraits (jamais une livraison restaurée avec un retrait resté aux anciens montants).
 -- La commande est VERROUILLÉE avant toute lecture (le suivi d'une commande est sérialisé avec les transitions GLS, comme dans la fonction d'application).
@@ -27,15 +27,12 @@ begin
     v_diff := v_n = 0 or coalesce(cardinality(v_ap), 0) <> v_n;
     if not v_diff then
       -- continuité : sauvegarde i+1 = « apres » du journal i
+      -- (LIGNE ENTIÈRE : jour, lignes figées, marques secours / coût relu, etc. : tout champ modifié depuis bloque la restauration)
       for v_i in 1 .. v_n - 1 loop
-        foreach k in array v_cles loop
-          if (v_av[v_i + 1] -> k) is distinct from (v_ap[v_i] -> k) then v_diff := true; end if;
-        end loop;
+        if v_av[v_i + 1] is distinct from v_ap[v_i] then v_diff := true; end if;
       end loop;
-      -- état actuel = dernier « apres »
-      foreach k in array v_cles loop
-        if (to_jsonb(e) -> k) is distinct from (v_ap[v_n] -> k) then v_diff := true; end if;
-      end loop;
+      -- état actuel (ligne entière) = dernier « apres »
+      if to_jsonb(e) is distinct from v_ap[v_n] then v_diff := true; end if;
       -- chaque retrait dérivé porte encore les valeurs corrigées
       for r in select * from public.gls_benefice_evenements y where y.cmd_id = s.cmd_id and y.nature = 'retour' and y.id > s.evenement_id
                  and not exists (select 1 from public.gls_benefice_evenements z where z.cmd_id = s.cmd_id and z.nature = 'livre' and z.id > s.evenement_id and z.id < y.id) for update loop
