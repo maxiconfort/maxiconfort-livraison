@@ -21610,16 +21610,21 @@ function minToTime(min) {
 // ── v7.5.242 : COMPARAISON « ordre enregistré / proposition » (20/12/2026, demande Borhen) ──
 // LECTURE SEULE : ne modifie ni la tournée ni optimStops. L'ordre enregistré reste en vigueur tant que « Appliquer cet ordre » n'est pas cliqué.
 function optimCleStop(s) { return s && (s.cmdId || ((s.client || '') + '|' + (s.adresse || ''))); }
+// Clés UNIQUES dans une liste : deux arrêts sans identifiant, de même nom et même adresse, se distinguent par leur numéro d'occurrence (avis chatgpt-review sur 78350cb)
+function optimClesStops(liste) {
+  var vus = {};
+  return (liste || []).map(function(s) { var k = optimCleStop(s); vus[k] = (vus[k] || 0) + 1; return k + '#' + vus[k]; });
+}
 function optimComparerOrdres(enreg, prop) {
   enreg = enreg || []; prop = prop || [];
-  var rangEnreg = {};
-  enreg.forEach(function(s, i) { rangEnreg[optimCleStop(s)] = i + 1; });
+  var cE = optimClesStops(enreg), cP = optimClesStops(prop), rangEnreg = {};
+  cE.forEach(function(k, i) { rangEnreg[k] = i + 1; });
   var n = Math.max(enreg.length, prop.length), lignes = [], diff = 0;
   for (var i = 0; i < n; i++) {
     var a = enreg[i] || null, b = prop[i] || null;
-    var meme = !!(a && b && optimCleStop(a) === optimCleStop(b));
+    var meme = !!(a && b && cE[i] === cP[i]);
     if (!meme) diff++;
-    lignes.push({ rang: i + 1, enreg: a, prop: b, meme: meme, etaitRang: (b && rangEnreg[optimCleStop(b)]) || null });
+    lignes.push({ rang: i + 1, enreg: a, prop: b, meme: meme, etaitRang: (b && rangEnreg[cP[i]]) || null });
   }
   var nbAdmin = enreg.filter(function(s) { return s && s.ordreAdmin; }).length;
   return { lignes: lignes, nbDifferents: diff, identique: diff === 0, ordreAdmin: enreg.length > 0 && nbAdmin === enreg.length, ordreAdminPartiel: nbAdmin > 0 && nbAdmin < enreg.length };

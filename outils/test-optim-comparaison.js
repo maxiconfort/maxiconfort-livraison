@@ -43,5 +43,24 @@ test('arrêt sans identifiant : repéré par nom + adresse', run([{ client: 'X',
 test('le rendu de la page appelle la comparaison, dans un try/catch', /try \{ optimRendreComparaison\(\); \} catch/.test(html));
 test('ordreAdmin transmis à chaque arrêt au chargement', html.includes('ordreAdmin: !!s.ordreAdmin'));
 test('le conteneur existe dans la page', html.includes('id="optim-comparaison"'));
+console.log('\n5. ARRÊTS SANS IDENTIFIANT, MÊME NOM ET MÊME ADRESSE (avis chatgpt-review sur 78350cb)');
+const J1 = { client: 'Jumeau', adresse: 'a', produit: 'P1' }, J2 = { client: 'Jumeau', adresse: 'a', produit: 'P2' }, Z = { client: 'Autre', adresse: 'b' };
+vm.runInContext('1', ctx);
+ctx.__c = vm.runInContext('optimComparerOrdres', ctx);
+const cmp = (e, p) => ctx.__c(e, p);
+let r = cmp([J1, J2, Z], [J1, J2, Z]);
+test('mêmes arrêts jumeaux dans le même ordre : « même ordre »', r.identique, r);
+r = cmp([J1, J2, Z], [Z, J1, J2]);
+test('un arrêt jumeau et un autre permutés : détecté, anciens rangs distincts (1 puis 2)', !r.identique && r.lignes[1].etaitRang === 1 && r.lignes[2].etaitRang === 2, r.lignes.map(l => l.etaitRang));
+r = cmp([J1, Z, J2], [J1, J2, Z]);
+test('jumeaux séparés par un autre arrêt : différence détectée (2 places)', !r.identique && r.nbDifferents === 2, r.nbDifferents);
+r = cmp([J1, J2], [J2, J1]);
+test('deux jumeaux strictement identiques permutés = même ordre (indiscernables, sans erreur)', r.identique, r);
+
+console.log('\n6. LA PAGE CALCULE TOUJOURS UNE PROPOSITION, MÊME QUAND L\'ORDRE EST FIGÉ (avis chatgpt-review sur 78350cb)');
+const corpsCalcul = tr('async function optimCharger()', 'function optimSetStatus(') + tr('async function optimCalculer()', 'function optimCalculerETAs()');
+test('ni le chargement ni le calcul de la page ne consultent « ordreAdmin » pour s\'arrêter (la garde « figé » est dans la fonction du matin, pas dans la page)', !/ordreAdmin/.test(corpsCalcul.replace("ordreAdmin: !!s.ordreAdmin, // v7.5.242", '')), corpsCalcul.match(/.{40}ordreAdmin.{40}/));
+test('l\'ordre figé est seulement lu pour l\'affichage (comparaison)', /ordreAdmin: !!s\.ordreAdmin/.test(html));
+
 console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
 process.exit(ko ? 1 : 0);
