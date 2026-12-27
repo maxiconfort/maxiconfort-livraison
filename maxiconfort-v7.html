@@ -8001,6 +8001,7 @@ async function resyncAppliquer() {
       fait.push(a.action === 'pieces' ? 'pièces et stock refaits' + (r.corps.derogation_apres ? ' (⚠️ contrôle des pièces refusé : alerte « à régulariser »)' : '') : 'suivi des pièces mis à jour');
     }
     var c = (typeof commandes !== 'undefined') ? commandes.find(function(x) { return x.id === cmdId; }) : null;
+    if (!c && (a.arrets || a.action)) echec.push('arrêt de la tournée NON synchronisé : la commande n\'est plus dans la liste chargée — rechargez l\'appli puis rouvrez la fiche');   // avis Codex sur 2b7f306
     if (c && (a.arrets || a.action)) {
       var r2 = await dropRpc('liv_arret_synchroniser', { p_cmd: cmdId, p_prix: c.prix, p_produit: resyncLibelleArret(c), p_appliquer: true });
       if (r2.httpOk && r2.corps && r2.corps.ok === true) {

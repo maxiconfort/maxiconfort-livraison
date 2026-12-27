@@ -175,6 +175,11 @@ const ARRET = { tournee_id: 'T1', point_caisse_valide: false, prix_arret: 580, p
     test('réponses dans le désordre : la réponse tardive de A n\'écrase pas la fenêtre de B (contenu et cible identiques)', s.els['resync-corps'].innerHTML === htmlB && /#R2/.test(htmlB) && s.b._resyncCmd === '#R2', [htmlB.slice(0, 80), s.els['resync-corps'].innerHTML.slice(0, 80)]); }
   test('fermer la fenêtre invalide les lectures en cours (jeton) : boutons « Fermer » passent par resyncFermer', (html.match(/onclick="resyncFermer\(\)"/g) || []).length === 2 && !/onclick="closeModal\('m-resync'\)"/.test(html));
 
+  console.log('\n11. AVIS CODEX SUR 2b7f306');
+  s = bac('admin', aprec(() => reponse({ ok: true, tournees: [] })), []);
+  await s.b.resyncOuvrir('#R1'); await s.b.resyncAppliquer();
+  test('commande absente de la liste locale : synchro de l\'arrêt non faite DITE (jamais « ✅ »), fenêtre gardée ouverte, état relu, aucun appel liv_arret_synchroniser', /NON synchronisé/.test(s.toasts.at(-1)[0]) && /Fait : pièces et stock refaits/.test(s.toasts.at(-1)[0]) && !s.toasts.some((t) => /^✅/.test(t[0])) && !s.fermes.includes('m-resync') && !s.appels.some((x) => x[0] === 'liv_arret_synchroniser') && s.appels.filter((x) => x[1].p_appliquer === false).length >= 2, s.toasts);
+
   console.log('\n6. LE CODE DE LA FICHE ET DE L\'ENREGISTREMENT');
   test('la fiche administrateur affiche le bandeau (resyncBandeauHtml dans dropFicheCommande)', /await resyncBandeauHtml\(cmdId\)/.test(html));
   test('la vérification est lancée APRÈS la confirmation de l\'enregistrement (dans le then de sbSaveCommande), jamais avant', /sbSaveCommande\(cmdData\)\.then\(function\(r\)\{ _rptFait = true; if \(r && r\.definitif\) return; if \(existingCmd && livEstLivre\(existingCmd\.statut\) && role === 'admin' && \(!r \|\| r\.ok !== false\)[^}]*resyncApresEnregistrement\(cmdData\.id\)/.test(html));
