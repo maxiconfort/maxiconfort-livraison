@@ -68,13 +68,15 @@ begin
   v_emp := interne.l041_empreinte(c.lignes, c.produit, c.qte);
   select coalesce(max(cycle), 1) into v_cycle from public.commande_pieces where cmd_id = c.id;
   perform 1 from public.commande_pieces where cmd_id = c.id order by id for update;
-  -- rattachement : même produit et même composant ; à égalité, la pièce du même rang d'abord, puis la plus ancienne
+  -- rattachement : même produit et même composant ; à égalité, la pièce déjà payée d'abord, puis celle qui a un achat, puis le même rang, puis la plus ancienne
   for d in select * from interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) x order by x.ligne_idx, x.piece_idx loop
     v_old := null;
     select q.id into v_old from public.commande_pieces q
      where q.cmd_id = c.id and not (q.id = any (v_used))
        and q.produit_id is not distinct from d.produit_id and q.composant_de is not distinct from d.composant_de
-     order by (q.ligne_idx = d.ligne_idx and q.piece_idx = d.piece_idx) desc, q.ligne_idx, q.piece_idx, q.id limit 1;
+     order by exists (select 1 from public.achats_fournisseur a where a.id = q.achat_id and a.statut = 'paye') desc,   -- (avis Codex sur 124843b, point 1) une pièce déjà achetée ET payée est gardée en priorité
+              (q.achat_id is not null) desc,
+              (q.ligne_idx = d.ligne_idx and q.piece_idx = d.piece_idx) desc, q.ligne_idx, q.piece_idx, q.id limit 1;
     if v_old is not null then
       v_used := v_used || v_old;
       v_m := v_m || jsonb_build_array(jsonb_build_object('id', v_old, 'li', d.ligne_idx, 'pi', d.piece_idx, 'lib', d.libelle, 'comp', d.composant_de));

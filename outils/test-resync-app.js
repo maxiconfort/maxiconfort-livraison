@@ -143,6 +143,17 @@ const ARRET = { tournee_id: 'T1', point_caisse_valide: false, prix_arret: 580, p
   test('arrêt refusé (point de caisse validé entre-temps, ok:true + statut) : échec partiel dit, jamais « ✅ », état relu', /NON mis à jour/.test(s.toasts.at(-1)[0]) && /T9/.test(s.toasts.at(-1)[0]) && !s.toasts.some((t) => /^✅/.test(t[0])) && !s.fermes.includes('m-resync'), s.toasts);
   test('commande non livrée au découpage périmé : le message ne promet plus un bandeau absent (issue : valider la livraison au bureau)', /sinon le bureau valide la livraison/.test(b.dropRaisonLivraison ? '' : '') || (/sinon le bureau valide la livraison/.test(html.slice(html.indexOf('function dropRaisonLivraison'), html.indexOf('function dropRaisonLivraison') + 1500)) && /sinon le bureau valide la livraison/.test(html.slice(html.indexOf('decoupage_perime:'), html.indexOf('decoupage_perime:') + 300))));
 
+  console.log('\n9. AVIS CODEX SUR 124843b');
+  s = bac('admin', { liv_resync_commande_livree: () => ({ reseau: true }) }, [CMD]);
+  let h = await s.b.resyncBandeauHtml('#R1');
+  test('fiche ouverte, lecture impossible : bandeau « non vérifié » avec bouton Réessayer', /non vérifié/.test(h) && /Réessayer la vérification/.test(h) && /resyncOuvrir/.test(h), h);
+  s = bac('admin', { liv_resync_commande_livree: () => ({ httpOk: false, statut: 404, absente: true, corps: null }) }, [CMD]);
+  h = await s.b.resyncBandeauHtml('#R1');
+  test('base sans la 057 : aucun bandeau (silence)', h === '', h);
+  s = bac('admin', { liv_resync_commande_livree: () => reponse({ ok: true, etat: 'a_jour', arrets: [] }) }, [CMD]);
+  h = await s.b.resyncBandeauHtml('#R1');
+  test('tout est à jour : aucun bandeau', h === '', h);
+
   console.log('\n6. LE CODE DE LA FICHE ET DE L\'ENREGISTREMENT');
   test('la fiche administrateur affiche le bandeau (resyncBandeauHtml dans dropFicheCommande)', /await resyncBandeauHtml\(cmdId\)/.test(html));
   test('la vérification est lancée APRÈS la confirmation de l\'enregistrement (dans le then de sbSaveCommande), jamais avant', /sbSaveCommande\(cmdData\)\.then\(function\(r\)\{ _rptFait = true; if \(r && r\.definitif\) return; if \(existingCmd && livEstLivre\(existingCmd\.statut\) && role === 'admin' && \(!r \|\| r\.ok !== false\)[^}]*resyncApresEnregistrement\(cmdData\.id\)/.test(html));

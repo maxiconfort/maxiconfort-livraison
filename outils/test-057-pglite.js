@@ -200,6 +200,18 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('alerte « à vérifier » pour le bureau (pièce retirée avec achat payé)', (await nb("public.drop_alertes where type = 'a_regulariser' and cmd_id = '#N1' and cle like 'retiree:%'")) === 1);
   test('la pièce retirée est détachée, jamais supprimée', (await nb("public.commande_pieces where cmd_id like '~#N1~%'")) === 1);
 
+  // (avis Codex sur 124843b, point 1) plusieurs unités du même produit, provenances différentes : la pièce PAYÉE est gardée, pas celle du même rang
+  await cmd('#M1', [{ produitId: 'pt', qte: 2 }], 120);
+  e = await livrer('#M1');
+  const pM = await pieces('#M1');
+  await q(P, "update public.achats_fournisseur set statut = 'prevu' where id = $1", [pM[0].achat_id]);   // la pièce de rang 0 devient « achat prévu, non payé » ; celle de rang 1 reste payée
+  const achatPaye = pM[1].achat_id;
+  await lignesDe('#M1', [{ produitId: 'pt', qte: 1 }], 60);
+  r = await rpc('admin', "public.liv_resync_commande_livree('#M1', true)");
+  const pM2 = await pieces('#M1');
+  test('2 unités (rang 0 non payée, rang 1 payée), une retirée : la pièce PAYÉE est conservée, la non payée détachée (jamais d\'achat refait)',
+    e === null && r.ok && pM2.length === 1 && String(pM2[0].achat_id) === String(achatPaye) && (await nb("public.achats_fournisseur where cmd_id = '#M1' and statut = 'paye'")) === 1, { e, r, pM, pM2 });
+
   // ===================================================================================================================
   console.log('\n8. LOT 3 — COPIE DE L\'ARRÊT DANS LA TOURNÉE');
   r = await rpc('collab', "public.liv_arret_synchroniser('#R1', 560, 'Matelas fictif + Surmatelas fictif', false)");
