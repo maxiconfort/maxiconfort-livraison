@@ -3023,6 +3023,13 @@ Maxiconfort — {TEL_CONTACT}</textarea>
 </div>
 
 <!-- MODAL NOUVELLE COMMANDE -->
+<div class="mbd" id="m-resync">
+  <div class="modal" style="max-width:560px">
+    <div class="mh"><div class="mt">🔄 Commande modifiée après livraison</div><button class="mx" onclick="closeModal('m-resync')">✕</button></div>
+    <div id="resync-corps" style="font-size:13px;line-height:1.5"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="closeModal('m-resync')">Fermer</button><button class="btn btn-p" id="resync-go" onclick="resyncAppliquer()" style="display:none">🔄 Resynchroniser</button></div>
+  </div>
+</div>
 <div class="mbd" id="m-cmd">
   <div class="modal" style="max-width:720px">
     <div class="mh">
@@ -6318,7 +6325,7 @@ function dropRaisonLivraison(e, confirm, actif, ranou) {
   if (e.derogation) return '';   // dérogation motivée de l'administrateur (base : drop_livre_sans_confirmation)
   if (e.refus === 'quantite_hors_borne') return 'Commande trop grande pour le contrôle pièce par pièce (50 par ligne, 20 par composant, 200 pièces) : livraison à valider par le bureau';
   if (e.refus) return 'Pièces refusées par la base (' + e.refus + ') : voir le bureau';
-  if (e.perime) return 'Commande modifiée après le chargement (découpage périmé) : le bureau doit réinitialiser les pièces avant la livraison';
+  if (e.perime) return 'Commande modifiée après le chargement (découpage périmé) : le bureau doit la resynchroniser (fiche de la commande) avant la livraison';
   return dropRaisonBlocage(e.pieces || [], confirm);
 }
 // v7.5.201 (revue Codex P1) : la déduction du stock ne part qu'APRÈS le SUCCÈS de la confirmation des pièces. Pure.
@@ -7096,7 +7103,7 @@ var DROP_ERREURS = {
   session_requise: 'Session expirée : reconnectez-vous', commande_introuvable: 'Commande introuvable', piece_introuvable: 'Pièce introuvable',
   stock_tampon_vide: 'Plus de stock tampon de ce fournisseur pour cette pièce',
   // v7.5.201
-  decoupage_perime: 'Commande modifiée après le chargement : le bureau doit réinitialiser les pièces',
+  decoupage_perime: 'Commande modifiée après le chargement : le bureau doit la resynchroniser (fiche de la commande > « Voir et resynchroniser »)',
   quantite_hors_borne: 'Quantité trop grande pour le contrôle pièce par pièce (50 par ligne, 20 par composant, 200 pièces)',
   pieces_non_confirmees: 'Pièces non confirmées : indiquez chaque pièce (livrée ou pas)',
   montant_ht_invalide: 'Montant HT de la facture invalide (il doit être inférieur ou égal au TTC payé)',
@@ -7826,7 +7833,8 @@ async function dropFicheCommande(cmdId) {
   // commande « livré » : la déduction a pu être refusée « stock_tampon_epuise » (lot épuisé APRÈS la confirmation). Issue :
   // la dérogation motivée de l'administrateur (base : drop_tampon_corriger, refusée « lot_disponible » si le lot couvre la pièce).
   var aTc = livEstLivre(r.corps.statut) ? (r.corps.pieces || []).filter(dropPieceTamponCamionBloquee) : [];
-  div.innerHTML = '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces et marge</div>' + dropPiecesAdminHtml(r.corps, null, dropAutoPour(cmdId)) +
+  var _bandRs = livEstLivre(r.corps.statut) && typeof resyncBandeauHtml === 'function' ? await resyncBandeauHtml(cmdId) : '';   // v7.5.243 : commande modifiée après livraison
+  div.innerHTML = _bandRs + '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces et marge</div>' + dropPiecesAdminHtml(r.corps, null, dropAutoPour(cmdId)) +
     (aConf ? '<div style="margin-top:8px;font-size:12px;color:var(--t2)">Pièces non confirmées : la base refuse « Livré ». ' +
       '<button class="btn btn-sm" onclick="dropDeroger(\'' + dropEchap(cmdId) + '\')">🔓 Autoriser « Livré » sans confirmation (motif)</button></div>' : '') +
     aTc.map(function(p) {
@@ -7893,6 +7901,116 @@ async function dropVoirTicket(chemin) {
   } catch(e) { toast('📵 Pas de réseau', 'err'); }
 }
 // DROP-FIN
+
+// RESYNC-DEBUT
+// v7.5.243 (27/12/2026, migration 057) — COMMANDE DÉJÀ LIVRÉE CORRIGÉE PAR L'ADMINISTRATEUR : l'appli ne laisse plus la correction en silence.
+// Elle lit l'état (liv_resync_commande_livree, aperçu) et le DIT : pièces, achats et stock qui ne suivent plus, copie de l'arrêt dans la
+// tournée qui diffère de la commande. « Resynchroniser » applique (même chemin que « Annuler la livraison » puis « Livré », en une
+// transaction côté base), puis aligne le prix et le libellé de l'arrêt. Les montants ENCAISSÉS de la tournée ne sont jamais modifiés ici.
+var RESYNC_ERREURS = {
+  admin_requis: 'Réservé à l\'administrateur', pas_livree: 'La commande n\'est pas « livré »', commande_introuvable: 'Commande introuvable',
+  hors_perimetre: 'Livraison hors équipe (GLS…) : rien à resynchroniser',
+  point_caisse_valide: 'Le point de caisse d\'une tournée de cette commande est validé : achats et dépenses ne peuvent plus bouger. Annulez d\'abord la validation du point de caisse.',
+  recredit_refuse: 'Le stock n\'a pas pu être rendu : rien n\'a été modifié', relivraison_refusee: 'La livraison n\'a pas pu être refaite : rien n\'a été modifié',
+  refus_base: 'Refus de la base : rien n\'a été modifié', prix_different: 'Le prix de la commande a encore changé : rouvrez la fiche'
+};
+function resyncMessageErreur(corps) {
+  var e = corps && corps.erreur;
+  var base = RESYNC_ERREURS[e] || ('Refus de la base' + (e ? ' (' + e + ')' : ''));
+  return base + ((corps && corps.rien_modifie && corps.detail) ? ' — ' + String(corps.detail).slice(0, 160) : '');
+}
+// libellé de l'arrêt : même règle que le formulaire de commande (premier produit + « (+N autres) »)
+function resyncLibelleArret(c) {
+  var l = (c && c.lignes) || [];
+  if (!l.length) return (c && c.produit) || '';
+  return (l[0].produit || l[0].nom || '') + (l.length > 1 ? ' (+' + (l.length - 1) + ' autre' + (l.length > 2 ? 's' : '') + ')' : '');
+}
+// texte clair de l'état renvoyé par la base : { problemes: [...], action: 'pieces' | 'empreinte' | null, bloque: texte | null, arrets: bool }
+function resyncAnalyser(res) {
+  var o = { problemes: [], action: null, bloque: null, arrets: false };
+  if (!res || res.ok !== true) return o;
+  if (res.etat === 'pieces_a_refaire') {
+    o.problemes.push('Les pièces (provenance, achats, stock) ne correspondent plus aux produits de la commande.');
+    if (res.point_caisse_valide) o.bloque = RESYNC_ERREURS.point_caisse_valide; else o.action = 'pieces';
+  } else if (res.etat === 'empreinte_a_rafraichir') {
+    o.problemes.push('Seuls les prix des lignes ont changé : les pièces restent bonnes (stock et achats inchangés).');
+    o.action = 'empreinte';
+  }
+  if (res.derogation) o.problemes.push('Cette livraison a été validée par une dérogation automatique, sans contrôle complet des pièces.');
+  (res.arrets || []).forEach(function(a) {
+    if (a.ecart_prix) { o.problemes.push('Tournée ' + a.tournee_id + ' : l\'arrêt affiche ' + (a.prix_arret == null ? '?' : a.prix_arret) + ' € alors que la commande vaut ' + a.prix_commande + ' €.'
+      + (a.point_caisse_valide ? ' (point de caisse validé : l\'arrêt ne peut plus être modifié)' : '')); if (!a.point_caisse_valide) o.arrets = true; }
+    if (a.ecart_paie) o.problemes.push('Tournée ' + a.tournee_id + ' : paiement de l\'arrêt « ' + (a.paie_arret || '?') + ' » ≠ paiement de la commande « ' + (a.paie_commande || '?')
+      + ' ». Le montant encaissé de la tournée n\'est PAS modifié ici : à vérifier au point de caisse.');
+  });
+  return o;
+}
+async function resyncApercu(cmdId) {
+  if (role !== 'admin') return null;
+  var r = await dropRpc('liv_resync_commande_livree', { p_cmd: cmdId, p_appliquer: false });
+  if (r.reseau || r.absente || !r.httpOk || !r.corps) return null;   // base sans la 057 ou hors ligne : rien n'est affiché
+  return r.corps;
+}
+async function resyncBandeauHtml(cmdId) {
+  var res = await resyncApercu(cmdId);
+  var a = resyncAnalyser(res);
+  if (!a.problemes.length) return '';
+  return '<div class="card" style="margin-top:12px;border:1.5px solid #BA7517;background:#FFF6E5"><div class="card-t">⚠️ Commande modifiée après sa livraison</div>' +
+    '<div style="font-size:12px;color:var(--t2)">' + a.problemes.map(function(p) { return '<div style="margin-bottom:4px">• ' + dropEchap(p) + '</div>'; }).join('') + '</div>' +
+    '<div style="margin-top:8px"><button class="btn btn-sm btn-p" onclick="resyncOuvrir(\'' + dropEchap(cmdId) + '\')">🔄 Voir et resynchroniser</button></div></div>';
+}
+var _resyncCmd = null, _resyncOccupe = false;
+async function resyncOuvrir(cmdId) {
+  if (role !== 'admin') return;
+  _resyncCmd = cmdId;
+  var corps = document.getElementById('resync-corps'), go = document.getElementById('resync-go');
+  corps.innerHTML = 'Lecture de l\'état…'; go.style.display = 'none'; openModal('m-resync');
+  var res = await resyncApercu(cmdId);
+  if (!res || res.ok !== true) { corps.innerHTML = '<div style="color:var(--rd)">⛔ ' + dropEchap(res ? resyncMessageErreur(res) : 'État illisible (hors ligne ou migration 057 non appliquée)') + '</div>'; return; }
+  var a = resyncAnalyser(res);
+  var h = '<div style="font-size:13px;margin-bottom:8px"><b>' + dropEchap(cmdId) + '</b> — ' + (res.pieces || 0) + ' pièce(s), cycle ' + (res.cycle || 1) + '</div>';
+  h += a.problemes.length ? a.problemes.map(function(p) { return '<div style="margin-bottom:5px">• ' + dropEchap(p) + '</div>'; }).join('') : '<div>✅ Tout est à jour : rien à resynchroniser.</div>';
+  if (a.bloque) h += '<div style="margin-top:8px;color:var(--rd);font-weight:700">⛔ ' + dropEchap(a.bloque) + '</div>';
+  if (a.action === 'pieces') h += '<div style="margin-top:10px;font-size:12px;color:var(--t2)">« Resynchroniser » : le stock de cette livraison est rendu, les pièces sont refaites sur les produits actuels (celles qui correspondent gardent leur achat et leur dépense), le stock est retiré sur les bons produits. Un produit ajouté et plus en stock est acheté automatiquement chez le fournisseur (dépense de la tournée) ; sinon une alerte « à régulariser » est posée.</div>';
+  corps.innerHTML = h;
+  go.style.display = (a.action || a.arrets) ? '' : 'none';
+}
+async function resyncAppliquer() {
+  if (role !== 'admin' || !_resyncCmd || _resyncOccupe) return;
+  _resyncOccupe = true; var go = document.getElementById('resync-go'); if (go) go.disabled = true;
+  var cmdId = _resyncCmd;
+  try {
+    var res = await resyncApercu(cmdId), a = resyncAnalyser(res), fait = [];
+    if (a.action) {
+      var r = await dropRpc('liv_resync_commande_livree', { p_cmd: cmdId, p_appliquer: true });
+      if (r.reseau) { toast('📵 Pas de réseau : rien n\'a été modifié', 'err'); return; }
+      if (!r.httpOk || !r.corps || r.corps.ok !== true) { toast('⛔ ' + resyncMessageErreur(r.corps), 'err'); return; }
+      fait.push(a.action === 'pieces' ? 'pièces et stock refaits' + (r.corps.derogation_apres ? ' (⚠️ contrôle des pièces refusé : alerte « à régulariser »)' : '') : 'suivi des pièces mis à jour');
+    }
+    var c = (typeof commandes !== 'undefined') ? commandes.find(function(x) { return x.id === cmdId; }) : null;
+    if (c && (a.arrets || a.action)) {
+      var r2 = await dropRpc('liv_arret_synchroniser', { p_cmd: cmdId, p_prix: c.prix, p_produit: resyncLibelleArret(c), p_appliquer: true });
+      if (r2.httpOk && r2.corps && r2.corps.ok === true) {
+        var maj = (r2.corps.tournees || []).filter(function(t) { return t.statut === 'mis_a_jour'; }).length;
+        if (maj) fait.push('arrêt de ' + maj + ' tournée(s) mis à jour');
+      } else if (r2.corps && r2.corps.erreur === 'prix_different') {
+        toast('⚠️ Le prix de la commande n\'est pas encore à jour sur le serveur : rouvrez la fiche et recommencez', 'err');
+      }
+    }
+    toast('✅ ' + (fait.length ? fait.join(' ; ') : 'Rien à faire'), 'ok');
+    closeModal('m-resync');
+    try { if (typeof currentCmdId !== 'undefined' && currentCmdId === cmdId) dropFicheCommande(cmdId); } catch (e) {}
+  } finally { _resyncOccupe = false; if (go) go.disabled = false; }
+}
+// après l'enregistrement d'une commande LIVRÉE modifiée : la base est relue (jusqu'à 3 fois, le temps que l'enregistrement arrive) ; si quelque chose ne suit pas, la fenêtre s'ouvre
+async function resyncApresEnregistrement(cmdId, essai) {
+  if (role !== 'admin') return;
+  await new Promise(function(ok) { setTimeout(ok, 1800); });
+  var res = await resyncApercu(cmdId), a = resyncAnalyser(res);
+  if (a.problemes.length) { toast('⚠️ Commande déjà livrée : des éléments ne suivent pas la modification', 'err'); resyncOuvrir(cmdId); return; }
+  if ((essai || 1) < 3 && res && res.ok === true) return resyncApresEnregistrement(cmdId, (essai || 1) + 1);
+}
+// RESYNC-FIN
 
 // ── v7.1.7 : STOCK CAMION (qui contient quoi dans quel camion) ──
 // Structure : stockCamion = [{id, livreur, produit_libelle, quantite, source_cmd_id, charge_at, status, ...}]
@@ -14046,7 +14164,7 @@ function ouvrirEditionCommande(id) {
   }
   if (c.statut === 'livré' || c.statut === 'annulé') {
     // Admin : avertir mais autoriser
-    if (!confirm('⚠️ Cette commande est marquée "' + c.statut + '".\n\nModifier une commande déjà ' + c.statut + ' peut créer des incohérences (stock, finances).\n\nContinuer en mode admin ?')) {
+    if (!confirm('⚠️ Cette commande est marquée "' + c.statut + '".\n\nModifier une commande déjà ' + c.statut + ' peut créer des incohérences (stock, finances).\n\nAprès l\'enregistrement, l\'appli vérifie les pièces, le stock et l\'arrêt de la tournée et vous propose de les resynchroniser.\n\nContinuer en mode admin ?')) {
       return;
     }
   }
@@ -14299,6 +14417,8 @@ function saveCmd() {
     var _rptCtx = (typeof rptContexte === 'function') ? rptContexte(cmdData.id, { date: _ancienneDateLiv }, { confirmer: true }) : null; // retour 5 : capturé AVANT l'envoi
     var _rptNouvelle = cmdData.date; // retour 5 : nouvelle date figée à l'envoi (l'objet peut être modifié par le temps réel avant la réponse)
     sbSaveCommande(cmdData).then(function(r){ _rptFait = true; if (r && r.definitif) return; if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx); } catch(e) {} } if (!r || r.ok !== false) showSync('✅ Commande sauvegardée', 'ok'); return paiAvanceAppliquer(cmdData.id, _paiAvance); }) /* v7.5.135 : refus définitif = rien de plus */.catch(function(){ showSync('⚠️ Erreur sync commande', 'err'); if (!_rptFait && typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, { leve: true }, _rptCtx); } catch(e) {} } }); // Sync Supabase — AVANT renderDash ; erreur levée : trace seulement si la commande attend dans la file
+    // v7.5.243 : commande LIVRÉE corrigée par l'administrateur -> vérification (pièces, stock, arrêt de la tournée) et proposition de resynchroniser
+    if (existingCmd && livEstLivre(existingCmd.statut) && role === 'admin' && typeof resyncApresEnregistrement === 'function') { try { resyncApresEnregistrement(cmdData.id); } catch(e) {} }
     // v7.5.90 : la date de livraison a changé (= report) -> réinitialiser les drapeaux SMS
     // de tournée pour que le client reçoive bien veille + départ pour sa NOUVELLE date.
     if (cmdData.date && _ancienneDateLiv && cmdData.date !== _ancienneDateLiv) {
