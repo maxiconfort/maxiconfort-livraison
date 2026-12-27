@@ -3,8 +3,8 @@
 drop trigger if exists achats_aligner_cout_057 on public.achats_fournisseur;
 drop function if exists interne.l057_aligner_cout();
 drop function if exists public.liv_arret_synchroniser(text, numeric, text, boolean);
-drop function if exists public.liv_resync_commande_livree(text, boolean);
-drop function if exists interne.l057_arrets(text);
+drop function if exists public.liv_resync_commande_livree(text, boolean, text);
+drop function if exists interne.l057_arrets(text, text);
 
 create or replace function interne.l044_preparer(p_cmd text) returns jsonb
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$

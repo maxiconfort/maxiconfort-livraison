@@ -228,7 +228,7 @@ create trigger achats_aligner_cout_057 after update of montant_paye_ht on public
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- LOT 3 — resynchronisation par l'administrateur
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-create or replace function interne.l057_arrets(p_cmd text) returns jsonb
+create or replace function interne.l057_arrets(p_cmd text, p_produit text default null) returns jsonb
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
 declare c record; t record; s record; v_out jsonb := '[]'::jsonb; v_prix numeric; v_p text;
 begin
@@ -243,14 +243,15 @@ begin
       v_out := v_out || jsonb_build_array(jsonb_build_object('tournee_id', t.id, 'point_caisse_valide', coalesce(interne.l038b_validee(t.id), false),
         'prix_arret', v_prix, 'prix_commande', c.prix, 'ecart_prix', v_prix is distinct from c.prix::numeric,
         'paie_arret', s.a ->> 'paie', 'paie_commande', c.paie, 'ecart_paie', coalesce(s.a ->> 'paie', '') is distinct from coalesce(c.paie, ''),
-        'produit_arret', s.a ->> 'produit'));
+        'produit_arret', s.a ->> 'produit', 'produit_commande', nullif(left(btrim(coalesce(p_produit, '')), 200), ''),
+        'ecart_produit', nullif(left(btrim(coalesce(p_produit, '')), 200), '') is not null and coalesce(s.a ->> 'produit', '') is distinct from nullif(left(btrim(coalesce(p_produit, '')), 200), '')));
     end loop;
   end loop;
   return v_out;
 end $$;
-revoke all on function interne.l057_arrets(text) from public, anon, authenticated;
+revoke all on function interne.l057_arrets(text, text) from public, anon, authenticated;
 
-create or replace function public.liv_resync_commande_livree(p_cmd text, p_appliquer boolean default false) returns json
+create or replace function public.liv_resync_commande_livree(p_cmd text, p_appliquer boolean default false, p_produit text default null) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
 declare c record; v_n integer; v_cycle integer; v_perime boolean; v_conf boolean; v_derog boolean; v_caisse boolean; v_etat text;
   v_rec jsonb; v_arrets jsonb; v_stat text; v_cycle2 integer; v_derog2 boolean; v_ded boolean; v_emp text;
@@ -273,7 +274,7 @@ begin
   v_conf := interne.l057_structure_conforme(c.id);
   v_derog := exists (select 1 from public.drop_derogations d where d.cmd_id = c.id and d.cycle = v_cycle);
   v_caisse := exists (select 1 from public.tournees t where t.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', c.id)) and coalesce(interne.l038b_validee(t.id), false));
-  v_arrets := interne.l057_arrets(c.id);
+  v_arrets := interne.l057_arrets(c.id, p_produit);
   v_etat := case when v_n = 0 then 'sans_pieces' when not v_conf then 'pieces_a_refaire' when v_perime then 'empreinte_a_rafraichir' else 'a_jour' end;
   if p_appliquer and v_etat = 'pieces_a_refaire' and v_caisse then
     return json_build_object('ok', false, 'erreur', 'point_caisse_valide', 'detail', 'le point de caisse d''une tournée de cette commande est validé : achats et dépenses ne peuvent plus bouger');
@@ -302,14 +303,14 @@ begin
     select stock_deduit into v_ded from public.commandes where id = c.id;
     return json_build_object('ok', true, 'mode', 'applique', 'cmd_id', c.id, 'etat_avant', v_etat, 'cycle_avant', v_cycle, 'cycle_apres', v_cycle2,
       'derogation_apres', v_derog2, 'stock_deduit_apres', v_ded, 'structure_conforme_apres', interne.l057_structure_conforme(c.id),
-      'arrets', interne.l057_arrets(c.id));
+      'arrets', interne.l057_arrets(c.id, p_produit));
   end if;
   return json_build_object('ok', true, 'mode', case when p_appliquer then 'applique' else 'apercu' end, 'cmd_id', c.id, 'etat', v_etat, 'pieces', v_n, 'cycle', v_cycle,
     'empreinte_perimee', v_perime, 'structure_conforme', v_conf, 'derogation', v_derog, 'point_caisse_valide', v_caisse,
     'stock_deduit', c.stock_deduit, 'arrets', v_arrets);
 end $$;
-revoke all on function public.liv_resync_commande_livree(text, boolean) from public, anon, authenticated;
-grant execute on function public.liv_resync_commande_livree(text, boolean) to anon;   -- rôle administrateur vérifié DANS la fonction
+revoke all on function public.liv_resync_commande_livree(text, boolean, text) from public, anon, authenticated;
+grant execute on function public.liv_resync_commande_livree(text, boolean, text) to anon;   -- rôle administrateur vérifié DANS la fonction
 
 create or replace function public.liv_arret_synchroniser(p_cmd text, p_prix numeric, p_produit text, p_appliquer boolean default false) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
@@ -320,8 +321,9 @@ begin
   if not found then return json_build_object('ok', false, 'erreur', 'commande_introuvable'); end if;
   if coalesce(c.statut, '') not in ('livré', 'livre') then return json_build_object('ok', false, 'erreur', 'pas_livree'); end if;
   if p_prix is null or p_prix is distinct from c.prix::numeric then return json_build_object('ok', false, 'erreur', 'prix_different', 'prix_commande', c.prix); end if;
+  -- (avis Codex sur a6f8cc0, P1) chaque tournée est VERROUILLÉE avant la lecture de ses arrêts : une écriture simultanée (encaissement du livreur) attend, puis est relue
   for t in select x.id, x.stops::jsonb as st from public.tournees x
-            where x.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', p_cmd)) order by x.id loop
+            where x.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', p_cmd)) order by x.id for update loop
     if coalesce(interne.l038b_validee(t.id), false) then
       v_res := v_res || jsonb_build_array(jsonb_build_object('tournee_id', t.id, 'statut', 'point_caisse_valide'));
       continue;
@@ -346,7 +348,7 @@ revoke all on function public.liv_arret_synchroniser(text, numeric, text, boolea
 grant execute on function public.liv_arret_synchroniser(text, numeric, text, boolean) to anon;   -- rôle administrateur vérifié DANS la fonction
 
 do $$ begin
-  if to_regprocedure('public.liv_resync_commande_livree(text, boolean)') is null or to_regprocedure('public.liv_arret_synchroniser(text, numeric, text, boolean)') is null then
+  if to_regprocedure('public.liv_resync_commande_livree(text, boolean, text)') is null or to_regprocedure('public.liv_arret_synchroniser(text, numeric, text, boolean)') is null then
     raise exception '057 : fonctions absentes après installation';
   end if;
 end $$;

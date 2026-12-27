@@ -232,6 +232,23 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     test('validation du point de caisse de T1 (préparation du test)', false, 'insertion refusée');
   }
 
+  // (avis Codex sur a6f8cc0) libellé seul différent : signalé quand l'appli donne le libellé attendu ; sans libellé, pas de comparaison
+  r = await rpc('admin', "public.liv_resync_commande_livree('#R1', false, $1)", ['Matelas fictif + Surmatelas fictif']);
+  test('libellé identique : aucun écart de libellé', r.arrets.every((a) => a.ecart_produit === false), r.arrets);
+  r = await rpc('admin', "public.liv_resync_commande_livree('#R1', false, $1)", ['Autre libellé fictif']);
+  test('libellé différent (prix et paiement identiques) : écart de libellé signalé', r.arrets.some((a) => a.ecart_produit === true && a.produit_commande === 'Autre libellé fictif'), r.arrets);
+  r = await rpc('admin', "public.liv_resync_commande_livree('#R1', false)");
+  test('sans libellé fourni : pas de comparaison (aucun écart de libellé inventé)', r.arrets.every((a) => a.ecart_produit === false), r.arrets);
+  // (avis Codex sur a6f8cc0, P1) la tournée est verrouillée avant la lecture de ses arrêts
+  test('la synchronisation de l\'arrêt verrouille la tournée avant de la lire (contrôle du code : deux sessions simultanées non simulables sur la base jetable à une connexion)',
+    /where x\.stops::jsonb @> jsonb_build_array\(jsonb_build_object\('cmdId', p_cmd\)\) order by x\.id for update loop/.test((await un(P, "select pg_get_functiondef('public.liv_arret_synchroniser(text, numeric, text, boolean)'::regprocedure) as d")).d));
+  // commande livrée SANS pièces : signalée par l'état « sans_pieces » (aucune action automatique : pas d'achat rétroactif)
+  await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values ('#S1', 'Client fictif', '[{\"produitId\":\"ps\",\"qte\":1}]'::jsonb, 100, 'Livreur-A', 'RANOU', 'livré', $1)", [AUJ]);
+  r = await rpc('admin', "public.liv_resync_commande_livree('#S1', false)");
+  test('livrée sans aucune pièce : état « sans_pieces » signalé', r.ok && r.etat === 'sans_pieces' && r.pieces === 0, r);
+  r = await rpc('admin', "public.liv_resync_commande_livree('#S1', true)");
+  test('… et rien n\'est créé ni acheté en l\'appliquant', r.ok && (await pieces('#S1')).length === 0 && (await nb("public.achats_fournisseur where cmd_id = '#S1'")) === 0, r);
+
   // ===================================================================================================================
   console.log('\n9. PÉRIMÈTRE');
   await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values ('#X1', 'Client fictif', '[{\"produitId\":\"pm\",\"qte\":1}]'::jsonb, 100, 'Livreur-A', 'GLS', 'livré', $1)", [AUJ]);
@@ -262,7 +279,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   console.log('\n11. RETOUR ARRIÈRE PUIS RÉINSTALLATION');
   err = await appliquer(lire('retours/057_resync_commande_livree_retour.sql'));
   test('retour arrière appliqué', err === null, err);
-  test('fonctions de la 057 retirées', (await un(P, "select to_regprocedure('public.liv_resync_commande_livree(text, boolean)') as f")).f === null && (await un(P, "select to_regprocedure('interne.l057_reconcilier_pieces(text)') as f")).f === null);
+  test('fonctions de la 057 retirées', (await un(P, "select to_regprocedure('public.liv_resync_commande_livree(text, boolean, text)') as f")).f === null && (await un(P, "select to_regprocedure('interne.l057_reconcilier_pieces(text)') as f")).f === null);
   test('déclencheur de réalignement retiré', (await nb("pg_trigger where tgname = 'achats_aligner_cout_057'")) === 0);
   e1 = await echec('admin', 'select 1');
   test('la préparation de la 044 est rendue (plus de réconciliation)', !/l057/.test((await un(P, "select pg_get_functiondef('interne.l044_preparer(text)'::regprocedure) as d")).d));

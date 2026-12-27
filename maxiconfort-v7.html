@@ -7936,9 +7936,12 @@ function resyncAnalyser(res) {
     o.problemes.push('Seuls les prix des lignes ont changé : les pièces restent bonnes (stock et achats inchangés).');
     o.action = 'empreinte';
   }
+  if (res.etat === 'sans_pieces') o.problemes.push('Commande livrée SANS aucune pièce enregistrée : suivi des pièces, achats et stock à examiner au bureau (rien n\'est créé automatiquement).');
   if (res.derogation) o.problemes.push('Cette livraison a été validée par une dérogation automatique, sans contrôle complet des pièces.');
   (res.arrets || []).forEach(function(a) {
     if (a.ecart_prix) { o.problemes.push('Tournée ' + a.tournee_id + ' : l\'arrêt affiche ' + (a.prix_arret == null ? '?' : a.prix_arret) + ' € alors que la commande vaut ' + a.prix_commande + ' €.'
+      + (a.point_caisse_valide ? ' (point de caisse validé : l\'arrêt ne peut plus être modifié)' : '')); if (!a.point_caisse_valide) o.arrets = true; }
+    if (a.ecart_produit) { o.problemes.push('Tournée ' + a.tournee_id + ' : le libellé de l\'arrêt « ' + (a.produit_arret || '?') + ' » ≠ « ' + a.produit_commande + ' ».'
       + (a.point_caisse_valide ? ' (point de caisse validé : l\'arrêt ne peut plus être modifié)' : '')); if (!a.point_caisse_valide) o.arrets = true; }
     if (a.ecart_paie) o.problemes.push('Tournée ' + a.tournee_id + ' : paiement de l\'arrêt « ' + (a.paie_arret || '?') + ' » ≠ paiement de la commande « ' + (a.paie_commande || '?')
       + ' ». Le montant encaissé de la tournée n\'est PAS modifié ici : à vérifier au point de caisse.');
@@ -7947,7 +7950,8 @@ function resyncAnalyser(res) {
 }
 async function resyncApercu(cmdId) {
   if (role !== 'admin') return null;
-  var r = await dropRpc('liv_resync_commande_livree', { p_cmd: cmdId, p_appliquer: false });
+  var c0 = (typeof commandes !== 'undefined') ? commandes.find(function(x) { return x.id === cmdId; }) : null;   // libellé attendu de l'arrêt (avis Codex sur a6f8cc0, P2)
+  var r = await dropRpc('liv_resync_commande_livree', { p_cmd: cmdId, p_appliquer: false, p_produit: c0 ? resyncLibelleArret(c0) : null });
   if (r.reseau || r.absente || !r.httpOk || !r.corps) return null;   // base sans la 057 ou hors ligne : rien n'est affiché
   return r.corps;
 }
@@ -7978,12 +7982,12 @@ async function resyncOuvrir(cmdId) {
 async function resyncAppliquer() {
   if (role !== 'admin' || !_resyncCmd || _resyncOccupe) return;
   _resyncOccupe = true; var go = document.getElementById('resync-go'); if (go) go.disabled = true;
-  var cmdId = _resyncCmd;
+  var cmdId = _resyncCmd, relire = false;
   try {
-    var res = await resyncApercu(cmdId), a = resyncAnalyser(res), fait = [];
+    var res = await resyncApercu(cmdId), a = resyncAnalyser(res), fait = [], echec = [];
     if (a.action) {
       var r = await dropRpc('liv_resync_commande_livree', { p_cmd: cmdId, p_appliquer: true });
-      if (r.reseau) { toast('📵 Pas de réseau : rien n\'a été modifié', 'err'); return; }
+      if (r.reseau) { toast('📵 Réponse perdue : la resynchronisation a peut-être été faite — l\'état est relu, vérifiez-le', 'err'); relire = true; return; }
       if (!r.httpOk || !r.corps || r.corps.ok !== true) { toast('⛔ ' + resyncMessageErreur(r.corps), 'err'); return; }
       fait.push(a.action === 'pieces' ? 'pièces et stock refaits' + (r.corps.derogation_apres ? ' (⚠️ contrôle des pièces refusé : alerte « à régulariser »)' : '') : 'suivi des pièces mis à jour');
     }
@@ -7993,22 +7997,24 @@ async function resyncAppliquer() {
       if (r2.httpOk && r2.corps && r2.corps.ok === true) {
         var maj = (r2.corps.tournees || []).filter(function(t) { return t.statut === 'mis_a_jour'; }).length;
         if (maj) fait.push('arrêt de ' + maj + ' tournée(s) mis à jour');
-      } else if (r2.corps && r2.corps.erreur === 'prix_different') {
-        toast('⚠️ Le prix de la commande n\'est pas encore à jour sur le serveur : rouvrez la fiche et recommencez', 'err');
+      } else {
+        echec.push(r2.reseau ? 'arrêt de la tournée : réponse perdue (peut-être fait)' : ('arrêt de la tournée NON mis à jour : ' + (r2.corps && r2.corps.erreur === 'prix_different' ? 'le prix de la commande n\'est pas encore à jour sur le serveur, rouvrez la fiche' : resyncMessageErreur(r2.corps))));
       }
+    }
+    if (echec.length) {
+      toast('⚠️ ' + (fait.length ? 'Fait : ' + fait.join(' ; ') + '. ' : '') + 'Mais : ' + echec.join(' ; ') + ' — l\'état est relu', 'err');
+      relire = true; return;
     }
     toast('✅ ' + (fait.length ? fait.join(' ; ') : 'Rien à faire'), 'ok');
     closeModal('m-resync');
     try { if (typeof currentCmdId !== 'undefined' && currentCmdId === cmdId) dropFicheCommande(cmdId); } catch (e) {}
-  } finally { _resyncOccupe = false; if (go) go.disabled = false; }
+  } finally { _resyncOccupe = false; if (go) go.disabled = false; if (relire) resyncOuvrir(cmdId); }
 }
-// après l'enregistrement d'une commande LIVRÉE modifiée : la base est relue (jusqu'à 3 fois, le temps que l'enregistrement arrive) ; si quelque chose ne suit pas, la fenêtre s'ouvre
-async function resyncApresEnregistrement(cmdId, essai) {
+// après l'enregistrement CONFIRMÉ d'une commande LIVRÉE modifiée : la base est relue ; si quelque chose ne suit pas, la fenêtre s'ouvre
+async function resyncApresEnregistrement(cmdId) {
   if (role !== 'admin') return;
-  await new Promise(function(ok) { setTimeout(ok, 1800); });
-  var res = await resyncApercu(cmdId), a = resyncAnalyser(res);
-  if (a.problemes.length) { toast('⚠️ Commande déjà livrée : des éléments ne suivent pas la modification', 'err'); resyncOuvrir(cmdId); return; }
-  if ((essai || 1) < 3 && res && res.ok === true) return resyncApresEnregistrement(cmdId, (essai || 1) + 1);
+  var res = await resyncApercu(cmdId), a = resyncAnalyser(res);   // appelée APRÈS la confirmation de l'enregistrement (avis Codex sur a6f8cc0, P2)
+  if (a.problemes.length) { toast('⚠️ Commande déjà livrée : des éléments ne suivent pas la modification', 'err'); resyncOuvrir(cmdId); }
 }
 // RESYNC-FIN
 
@@ -14416,9 +14422,7 @@ function saveCmd() {
     var _rptFait = false; // v7.5.219 (avis Codex sur 2867452, points 1 et 2) : trace liée au résultat réel, inscrite une seule fois
     var _rptCtx = (typeof rptContexte === 'function') ? rptContexte(cmdData.id, { date: _ancienneDateLiv }, { confirmer: true }) : null; // retour 5 : capturé AVANT l'envoi
     var _rptNouvelle = cmdData.date; // retour 5 : nouvelle date figée à l'envoi (l'objet peut être modifié par le temps réel avant la réponse)
-    sbSaveCommande(cmdData).then(function(r){ _rptFait = true; if (r && r.definitif) return; if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx); } catch(e) {} } if (!r || r.ok !== false) showSync('✅ Commande sauvegardée', 'ok'); return paiAvanceAppliquer(cmdData.id, _paiAvance); }) /* v7.5.135 : refus définitif = rien de plus */.catch(function(){ showSync('⚠️ Erreur sync commande', 'err'); if (!_rptFait && typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, { leve: true }, _rptCtx); } catch(e) {} } }); // Sync Supabase — AVANT renderDash ; erreur levée : trace seulement si la commande attend dans la file
-    // v7.5.243 : commande LIVRÉE corrigée par l'administrateur -> vérification (pièces, stock, arrêt de la tournée) et proposition de resynchroniser
-    if (existingCmd && livEstLivre(existingCmd.statut) && role === 'admin' && typeof resyncApresEnregistrement === 'function') { try { resyncApresEnregistrement(cmdData.id); } catch(e) {} }
+    sbSaveCommande(cmdData).then(function(r){ _rptFait = true; if (r && r.definitif) return; if (existingCmd && livEstLivre(existingCmd.statut) && role === 'admin' && (!r || r.ok !== false) && typeof resyncApresEnregistrement === 'function') { try { resyncApresEnregistrement(cmdData.id); } catch(e) {} } /* v7.5.243 : commande LIVRÉE corrigée -> vérification après l'enregistrement confirmé */ if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx); } catch(e) {} } if (!r || r.ok !== false) showSync('✅ Commande sauvegardée', 'ok'); return paiAvanceAppliquer(cmdData.id, _paiAvance); }) /* v7.5.135 : refus définitif = rien de plus */.catch(function(){ showSync('⚠️ Erreur sync commande', 'err'); if (!_rptFait && typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(cmdData.id, _ancienneDateLiv, _rptNouvelle, { leve: true }, _rptCtx); } catch(e) {} } }); // Sync Supabase — AVANT renderDash ; erreur levée : trace seulement si la commande attend dans la file
     // v7.5.90 : la date de livraison a changé (= report) -> réinitialiser les drapeaux SMS
     // de tournée pour que le client reçoive bien veille + départ pour sa NOUVELLE date.
     if (cmdData.date && _ancienneDateLiv && cmdData.date !== _ancienneDateLiv) {

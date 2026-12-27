@@ -97,11 +97,34 @@ const ARRET = { tournee_id: 'T1', point_caisse_valide: false, prix_arret: 580, p
   test('quelque chose ne suit pas : avertissement et fenêtre ouverte', s.toasts.some((t) => /ne suivent pas/.test(t[0])) && s.ouverts.includes('m-resync'));
   s = bac('admin', { liv_resync_commande_livree: () => reponse({ ok: true, etat: 'a_jour', arrets: [] }) }, [CMD]);
   await s.b.resyncApresEnregistrement('#R1');
-  test('tout est à jour : silence (3 lectures au plus), aucune fenêtre', s.ouverts.length === 0 && s.toasts.length === 0 && s.appels.length === 3, s.appels.length);
+  test('tout est à jour : silence, une seule lecture, aucune fenêtre', s.ouverts.length === 0 && s.toasts.length === 0 && s.appels.length === 1, s.appels.length);
+
+  console.log('\n7. AVIS CODEX SUR a6f8cc0');
+  a = b.resyncAnalyser({ ok: true, etat: 'a_jour', arrets: [{ tournee_id: 'T1', point_caisse_valide: false, ecart_prix: false, ecart_paie: false, ecart_produit: true, produit_arret: 'Ancien', produit_commande: 'Nouveau (+1 autre)' }] });
+  test('libellé seul différent : signalé, arrêt à synchroniser (bouton proposé)', a.arrets === true && /Ancien/.test(a.problemes[0]) && /Nouveau/.test(a.problemes[0]), a);
+  a = b.resyncAnalyser({ ok: true, etat: 'sans_pieces', arrets: [] });
+  test('livrée sans aucune pièce : signalée, aucune action automatique', a.problemes.length === 1 && /SANS aucune pièce/.test(a.problemes[0]) && a.action === null, a);
+  s = bac('admin', { liv_resync_commande_livree: () => reponse({ ok: true, etat: 'a_jour', arrets: [] }) }, [CMD]);
+  await s.b.resyncApercu('#R1');
+  test('l\'aperçu transmet le libellé attendu de l\'arrêt', s.appels[0][1].p_produit === 'Matelas fictif (+1 autre)', s.appels[0]);
+  const aprec = (extra) => ({ liv_resync_commande_livree: (p) => p.p_appliquer ? reponse({ ok: true, mode: 'applique', cycle_apres: 2, derogation_apres: false }) : reponse({ ok: true, etat: 'pieces_a_refaire', point_caisse_valide: false, arrets: [ARRET] }), liv_arret_synchroniser: extra });
+  s = bac('admin', aprec(() => ({ reseau: true })), [CMD]);
+  await s.b.resyncOuvrir('#R1'); await s.b.resyncAppliquer();
+  test('arrêt : réponse perdue → AUCUNE réussite affichée, partiel dit clairement, fenêtre non fermée, état relu', s.toasts.at(-1)[1] === 'err' && /Fait : pièces et stock refaits/.test(s.toasts.at(-1)[0]) && /réponse perdue/.test(s.toasts.at(-1)[0])
+    && !s.toasts.some((t) => /^✅/.test(t[0])) && !s.fermes.includes('m-resync') && s.appels.filter((x) => x[1].p_appliquer === false).length >= 3, s.toasts);
+  s = bac('admin', aprec(() => reponse({ ok: false, erreur: 'point_caisse_valide' })), [CMD]);
+  await s.b.resyncOuvrir('#R1'); await s.b.resyncAppliquer();
+  test('arrêt : refus de la base → échec partiel dit, jamais « ✅ »', /NON mis à jour/.test(s.toasts.at(-1)[0]) && !s.toasts.some((t) => /^✅/.test(t[0])) && !s.fermes.includes('m-resync'), s.toasts);
+  s = bac('admin', { liv_resync_commande_livree: (p) => p.p_appliquer ? ({ reseau: true }) : reponse({ ok: true, etat: 'pieces_a_refaire', point_caisse_valide: false, arrets: [] }) }, [CMD]);
+  await s.b.resyncOuvrir('#R1'); await s.b.resyncAppliquer();
+  test('réponse perdue pendant l\'application : message « a peut-être été faite » (jamais « rien n\'a été modifié »), état relu', /peut-être/.test(s.toasts.at(-1)[0]) && !/rien n'a été modifié/.test(s.toasts.at(-1)[0]) && s.appels.filter((x) => x[1].p_appliquer === false).length >= 3, s.toasts);
+  s = bac('admin', { liv_resync_commande_livree: () => reponse({ ok: true, etat: 'a_jour', arrets: [Object.assign({}, ARRET, { ecart_prix: false, ecart_produit: true, produit_arret: 'X', produit_commande: 'Y' })] }), liv_arret_synchroniser: () => reponse({ ok: true, tournees: [{ tournee_id: 'T1', statut: 'mis_a_jour' }] }) }, [CMD]);
+  await s.b.resyncOuvrir('#R1'); await s.b.resyncAppliquer();
+  test('écart de libellé seul : appliqué sans toucher aux pièces, message de réussite', !s.appels.some((x) => x[0] === 'liv_resync_commande_livree' && x[1].p_appliquer === true) && s.appels.some((x) => x[0] === 'liv_arret_synchroniser') && /^✅ arrêt de 1 tournée/.test(s.toasts.at(-1)[0]), s.toasts);
 
   console.log('\n6. LE CODE DE LA FICHE ET DE L\'ENREGISTREMENT');
   test('la fiche administrateur affiche le bandeau (resyncBandeauHtml dans dropFicheCommande)', /await resyncBandeauHtml\(cmdId\)/.test(html));
-  test('l\'enregistrement d\'une commande livrée lance la vérification', /resyncApresEnregistrement\(cmdData\.id\)/.test(html) && /existingCmd && livEstLivre\(existingCmd\.statut\) && role === 'admin'/.test(html));
+  test('la vérification est lancée APRÈS la confirmation de l\'enregistrement (dans le then de sbSaveCommande), jamais avant', /sbSaveCommande\(cmdData\)\.then\(function\(r\)\{ _rptFait = true; if \(r && r\.definitif\) return; if \(existingCmd && livEstLivre\(existingCmd\.statut\) && role === 'admin' && \(!r \|\| r\.ok !== false\)[^}]*resyncApresEnregistrement\(cmdData\.id\)/.test(html));
   test('la fenêtre existe dans la page', /id="m-resync"/.test(html) && /id="resync-go"/.test(html));
   test('plus de message « réinitialiser les pièces » sans issue', !/le bureau doit réinitialiser les pièces/.test(html));
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
