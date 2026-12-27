@@ -242,6 +242,10 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   // (avis Codex sur a6f8cc0, P1) la tournée est verrouillée avant la lecture de ses arrêts
   test('la synchronisation de l\'arrêt verrouille la tournée avant de la lire (contrôle du code : deux sessions simultanées non simulables sur la base jetable à une connexion)',
     /where x\.stops::jsonb @> jsonb_build_array\(jsonb_build_object\('cmdId', p_cmd\)\) order by x\.id for update loop/.test((await un(P, "select pg_get_functiondef('public.liv_arret_synchroniser(text, numeric, text, boolean)'::regprocedure) as d")).d));
+  // (avis Codex sur b94c764, point 3) les deux fonctions prennent le verrou consultatif de la validation du point de caisse avant de lire l'état « validé »
+  const defs = [(await un(P, "select pg_get_functiondef('public.liv_resync_commande_livree(text, boolean, text)'::regprocedure) as d")).d, (await un(P, "select pg_get_functiondef('public.liv_arret_synchroniser(text, numeric, text, boolean)'::regprocedure) as d")).d];
+  test('verrou consultatif des tournées (celui de la validation de caisse) pris avant la lecture de l\'état validé, dans les deux fonctions (contrôle du code)',
+    defs.every((d) => /interne\.l038b_verrouiller\(array\(select/.test(d)) && defs[0].indexOf('l038b_verrouiller') < defs[0].indexOf('l038b_validee'), defs.map((d) => d.indexOf('l038b_verrouiller')));
   // commande livrée SANS pièces : signalée par l'état « sans_pieces » (aucune action automatique : pas d'achat rétroactif)
   await q(P, "insert into public.commandes (id, client, lignes, prix, livreur, transporteur, statut, date_livraison) values ('#S1', 'Client fictif', '[{\"produitId\":\"ps\",\"qte\":1}]'::jsonb, 100, 'Livreur-A', 'RANOU', 'livré', $1)", [AUJ]);
   r = await rpc('admin', "public.liv_resync_commande_livree('#S1', false)");

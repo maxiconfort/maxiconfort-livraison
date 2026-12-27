@@ -6325,7 +6325,7 @@ function dropRaisonLivraison(e, confirm, actif, ranou) {
   if (e.derogation) return '';   // dérogation motivée de l'administrateur (base : drop_livre_sans_confirmation)
   if (e.refus === 'quantite_hors_borne') return 'Commande trop grande pour le contrôle pièce par pièce (50 par ligne, 20 par composant, 200 pièces) : livraison à valider par le bureau';
   if (e.refus) return 'Pièces refusées par la base (' + e.refus + ') : voir le bureau';
-  if (e.perime) return 'Commande modifiée après le chargement (découpage périmé) : le bureau doit la resynchroniser (fiche de la commande) avant la livraison';
+  if (e.perime) return 'Commande modifiée après le chargement (découpage périmé) : le bureau doit refaire son découpage : commande déjà livrée → fiche de la commande > « Voir et resynchroniser » ; sinon le bureau valide la livraison (la base refait alors le découpage)';
   return dropRaisonBlocage(e.pieces || [], confirm);
 }
 // v7.5.201 (revue Codex P1) : la déduction du stock ne part qu'APRÈS le SUCCÈS de la confirmation des pièces. Pure.
@@ -7103,7 +7103,7 @@ var DROP_ERREURS = {
   session_requise: 'Session expirée : reconnectez-vous', commande_introuvable: 'Commande introuvable', piece_introuvable: 'Pièce introuvable',
   stock_tampon_vide: 'Plus de stock tampon de ce fournisseur pour cette pièce',
   // v7.5.201
-  decoupage_perime: 'Commande modifiée après le chargement : le bureau doit la resynchroniser (fiche de la commande > « Voir et resynchroniser »)',
+  decoupage_perime: 'Commande modifiée après le chargement : le bureau doit refaire son découpage (commande déjà livrée : fiche > « Voir et resynchroniser » ; sinon le bureau valide la livraison)',
   quantite_hors_borne: 'Quantité trop grande pour le contrôle pièce par pièce (50 par ligne, 20 par composant, 200 pièces)',
   pieces_non_confirmees: 'Pièces non confirmées : indiquez chaque pièce (livrée ou pas)',
   montant_ht_invalide: 'Montant HT de la facture invalide (il doit être inférieur ou égal au TTC payé)',
@@ -7948,11 +7948,13 @@ function resyncAnalyser(res) {
   });
   return o;
 }
+var _resyncLecture = 'ok';
 async function resyncApercu(cmdId) {
   if (role !== 'admin') return null;
   var c0 = (typeof commandes !== 'undefined') ? commandes.find(function(x) { return x.id === cmdId; }) : null;   // libellé attendu de l'arrêt (avis Codex sur a6f8cc0, P2)
   var r = await dropRpc('liv_resync_commande_livree', { p_cmd: cmdId, p_appliquer: false, p_produit: c0 ? resyncLibelleArret(c0) : null });
-  if (r.reseau || r.absente || !r.httpOk || !r.corps) return null;   // base sans la 057 ou hors ligne : rien n'est affiché
+  _resyncLecture = r.absente ? 'absente' : (r.reseau || !r.httpOk || !r.corps) ? 'illisible' : 'ok';   // 'absente' = base sans la 057 : silence ; 'illisible' = hors ligne ou erreur : à dire
+  if (r.reseau || r.absente || !r.httpOk || !r.corps) return null;
   return r.corps;
 }
 async function resyncBandeauHtml(cmdId) {
@@ -7984,7 +7986,9 @@ async function resyncAppliquer() {
   _resyncOccupe = true; var go = document.getElementById('resync-go'); if (go) go.disabled = true;
   var cmdId = _resyncCmd, relire = false;
   try {
-    var res = await resyncApercu(cmdId), a = resyncAnalyser(res), fait = [], echec = [];
+    var res = await resyncApercu(cmdId);
+    if (!res || res.ok !== true) { toast('⛔ Impossible de vérifier l\'état de la commande (hors ligne ou erreur de lecture) : rien n\'a été modifié, réessayez', 'err'); return; }   // avis Codex sur b94c764 (natif P2)
+    var a = resyncAnalyser(res), fait = [], echec = [];
     if (a.action) {
       var r = await dropRpc('liv_resync_commande_livree', { p_cmd: cmdId, p_appliquer: true });
       if (r.reseau) { toast('📵 Réponse perdue : la resynchronisation a peut-être été faite — l\'état est relu, vérifiez-le', 'err'); relire = true; return; }
@@ -7997,6 +8001,8 @@ async function resyncAppliquer() {
       if (r2.httpOk && r2.corps && r2.corps.ok === true) {
         var maj = (r2.corps.tournees || []).filter(function(t) { return t.statut === 'mis_a_jour'; }).length;
         if (maj) fait.push('arrêt de ' + maj + ' tournée(s) mis à jour');
+        var refus = (r2.corps.tournees || []).filter(function(t) { return t.statut === 'point_caisse_valide'; });   // avis Codex sur b94c764, point 2
+        if (refus.length) echec.push('arrêt de ' + refus.length + ' tournée(s) NON mis à jour : point de caisse validé entre-temps (' + refus.map(function(t) { return t.tournee_id; }).join(', ') + ')');
       } else {
         echec.push(r2.reseau ? 'arrêt de la tournée : réponse perdue (peut-être fait)' : ('arrêt de la tournée NON mis à jour : ' + (r2.corps && r2.corps.erreur === 'prix_different' ? 'le prix de la commande n\'est pas encore à jour sur le serveur, rouvrez la fiche' : resyncMessageErreur(r2.corps))));
       }
@@ -8013,7 +8019,10 @@ async function resyncAppliquer() {
 // après l'enregistrement CONFIRMÉ d'une commande LIVRÉE modifiée : la base est relue ; si quelque chose ne suit pas, la fenêtre s'ouvre
 async function resyncApresEnregistrement(cmdId) {
   if (role !== 'admin') return;
-  var res = await resyncApercu(cmdId), a = resyncAnalyser(res);   // appelée APRÈS la confirmation de l'enregistrement (avis Codex sur a6f8cc0, P2)
+  var res = await resyncApercu(cmdId);   // appelée APRÈS la confirmation de l'enregistrement (avis Codex sur a6f8cc0, P2)
+  if (!res && _resyncLecture === 'absente') return;   // migration 057 pas encore appliquée : fonction absente, rien à vérifier
+  if (!res || res.ok !== true) { toast('⚠️ Commande déjà livrée : l\'état (pièces, stock, arrêt de la tournée) n\'a pas pu être vérifié — rouvrez la fiche > « Voir et resynchroniser »', 'err'); return; }   // avis Codex sur b94c764, point 1
+  var a = resyncAnalyser(res);
   if (a.problemes.length) { toast('⚠️ Commande déjà livrée : des éléments ne suivent pas la modification', 'err'); resyncOuvrir(cmdId); }
 }
 // RESYNC-FIN

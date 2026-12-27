@@ -269,6 +269,11 @@ begin
   if c.id like '#TEST%' or not interne.l041_concernee(c.transporteur, c.livreur, c.id) then
     return json_build_object('ok', false, 'erreur', 'hors_perimetre', 'detail', 'livraison hors équipe (GLS…) ou antérieure à l''activation : pas de pièces à resynchroniser'); end if;
   select count(*), coalesce(max(cycle), 1) into v_n, v_cycle from public.commande_pieces where cmd_id = c.id;
+  -- (avis Codex sur b94c764, point 3) en application, les tournées de la commande sont verrouillées (même verrou consultatif que la validation du point de caisse)
+  -- AVANT de lire l'état « validé » : une validation simultanée attend la fin de cette transaction, ou est vue ici
+  if p_appliquer then
+    perform interne.l038b_verrouiller(array(select t.id from public.tournees t where t.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', c.id)) order by t.id));
+  end if;
   v_emp := interne.l041_empreinte(c.lignes, c.produit, c.qte);
   v_perime := exists (select 1 from public.commande_pieces where cmd_id = c.id and empreinte <> v_emp);
   v_conf := interne.l057_structure_conforme(c.id);
@@ -321,6 +326,7 @@ begin
   if not found then return json_build_object('ok', false, 'erreur', 'commande_introuvable'); end if;
   if coalesce(c.statut, '') not in ('livré', 'livre') then return json_build_object('ok', false, 'erreur', 'pas_livree'); end if;
   if p_prix is null or p_prix is distinct from c.prix::numeric then return json_build_object('ok', false, 'erreur', 'prix_different', 'prix_commande', c.prix); end if;
+  perform interne.l038b_verrouiller(array(select x.id from public.tournees x where x.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', p_cmd)) order by x.id));   -- même verrou que la validation du point de caisse (avis Codex sur b94c764, point 3)
   -- (avis Codex sur a6f8cc0, P1) chaque tournée est VERROUILLÉE avant la lecture de ses arrêts : une écriture simultanée (encaissement du livreur) attend, puis est relue
   for t in select x.id, x.stops::jsonb as st from public.tournees x
             where x.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', p_cmd)) order by x.id for update loop
