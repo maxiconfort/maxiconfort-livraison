@@ -14,7 +14,9 @@
     "test:045": "node outils/test-045-pglite.js",
     "test:047": "node outils/test-047-pglite.js",
     "test:048": "node outils/test-048-pglite.js",
-    "test:049": "node outils/test-049-pglite.js"
+    "test:049": "node outils/test-049-pglite.js",
+    "test:057": "node outils/test-057-pglite.js",
+    "test:resync-app": "node outils/test-resync-app.js"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.2.17"
