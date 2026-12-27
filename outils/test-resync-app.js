@@ -128,7 +128,7 @@ const ARRET = { tournee_id: 'T1', point_caisse_valide: false, prix_arret: 580, p
   test('après enregistrement, lecture impossible (hors ligne) : l\'état inconnu est DIT, aucune fenêtre ni faux « tout va bien »', s.toasts.length === 1 && /pas pu être vérifié/.test(s.toasts[0][0]) && s.ouverts.length === 0, s.toasts);
   s = bac('admin', { liv_resync_commande_livree: () => ({ httpOk: false, statut: 404, absente: true, corps: null }) }, [CMD]);
   await s.b.resyncApresEnregistrement('#R1');
-  test('base sans la 057 (fonction absente) : silence, comme avant', s.toasts.length === 0 && s.ouverts.length === 0, s.toasts);
+  test('base sans la 057 (fonction absente) après enregistrement : l\'indisponibilité de la vérification est DITE (la confirmation l\'avait promise)', s.toasts.length === 1 && /INDISPONIBLE/.test(s.toasts[0][0]) && s.ouverts.length === 0, s.toasts);
   s = bac('admin', { liv_resync_commande_livree: () => reponse({ ok: false, erreur: 'erreur_interne' }) }, [CMD]);
   await s.b.resyncApresEnregistrement('#R1');
   test('lecture refusée par la base (ok:false) : l\'état inconnu est dit', s.toasts.length === 1 && /pas pu être vérifié/.test(s.toasts[0][0]), s.toasts);
@@ -161,6 +161,19 @@ const ARRET = { tournee_id: 'T1', point_caisse_valide: false, prix_arret: 580, p
   h = await s.b.resyncBandeauHtml('#R1');
   test('aperçu refusé (ok:false) à l\'ouverture de la fiche : bandeau « non vérifié » + Réessayer (jamais l\'état comme vérifié)', /non vérifié/.test(h) && /Réessayer/.test(h), h);
   test('fiche : la commande ouverte est revérifiée APRÈS l\'attente du bandeau (course entre deux fiches)', (() => { const i = html.indexOf('var _bandRs = '); const seg = html.slice(i, i + 700); return /currentCmdId !== cmdId/.test(seg.slice(seg.indexOf('\n'))); })());
+
+  console.log('\n10. AVIS CODEX SUR 2624c6e');
+  { const att = {}; const dif = (id) => new Promise((ok) => { att[id] = ok; });
+    s = bac('admin', { liv_resync_commande_livree: (p) => dif(p.p_appliquer + ':' + (s.appels.length)) }, [CMD, Object.assign({}, CMD, { id: '#R2' })]);
+    const pA = s.b.resyncOuvrir('#R1'); const pB = s.b.resyncOuvrir('#R2');
+    const ks = Object.keys(att);   // A = 1re requête, B = 2e
+    att[ks[1]](reponse({ ok: true, etat: 'pieces_a_refaire', pieces: 2, cycle: 1, point_caisse_valide: false, arrets: [] }));   // B répond d'abord
+    await pB;
+    const htmlB = s.els['resync-corps'].innerHTML;
+    att[ks[0]](reponse({ ok: true, etat: 'a_jour', pieces: 9, cycle: 1, arrets: [] }));   // A répond en retard
+    await pA;
+    test('réponses dans le désordre : la réponse tardive de A n\'écrase pas la fenêtre de B (contenu et cible identiques)', s.els['resync-corps'].innerHTML === htmlB && /#R2/.test(htmlB) && s.b._resyncCmd === '#R2', [htmlB.slice(0, 80), s.els['resync-corps'].innerHTML.slice(0, 80)]); }
+  test('fermer la fenêtre invalide les lectures en cours (jeton) : boutons « Fermer » passent par resyncFermer', (html.match(/onclick="resyncFermer\(\)"/g) || []).length === 2 && !/onclick="closeModal\('m-resync'\)"/.test(html));
 
   console.log('\n6. LE CODE DE LA FICHE ET DE L\'ENREGISTREMENT');
   test('la fiche administrateur affiche le bandeau (resyncBandeauHtml dans dropFicheCommande)', /await resyncBandeauHtml\(cmdId\)/.test(html));

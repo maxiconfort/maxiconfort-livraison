@@ -45,10 +45,10 @@ declare c record; v_a jsonb; v_b jsonb;
 begin
   select id, lignes, produit, qte into c from public.commandes where id = p_cmd;
   if not found then return false; end if;
-  select coalesce(jsonb_agg(jsonb_build_array(q.ligne_idx, q.piece_idx, q.produit_id, q.composant_de) order by q.ligne_idx, q.piece_idx), '[]'::jsonb)
+  select coalesce(jsonb_agg(jsonb_build_array(q.ligne_idx, q.piece_idx, q.produit_id, q.composant_de, case when q.produit_id is null then q.libelle end) order by q.ligne_idx, q.piece_idx), '[]'::jsonb)
     into v_a from public.commande_pieces q where q.cmd_id = c.id;
   begin
-    select coalesce(jsonb_agg(jsonb_build_array(d.ligne_idx, d.piece_idx, d.produit_id, d.composant_de) order by d.ligne_idx, d.piece_idx), '[]'::jsonb)
+    select coalesce(jsonb_agg(jsonb_build_array(d.ligne_idx, d.piece_idx, d.produit_id, d.composant_de, case when d.produit_id is null then d.libelle end) order by d.ligne_idx, d.piece_idx), '[]'::jsonb)
       into v_b from interne.l041_decomposer(c.lignes, c.produit, to_jsonb(c.qte)) d;
   exception when others then return false;   -- quantité hors bornes ou lignes illisibles : jamais « conforme »
   end;
@@ -74,6 +74,7 @@ begin
     select q.id into v_old from public.commande_pieces q
      where q.cmd_id = c.id and not (q.id = any (v_used))
        and q.produit_id is not distinct from d.produit_id and q.composant_de is not distinct from d.composant_de
+       and (q.produit_id is not null or q.libelle is not distinct from d.libelle)   -- (avis Codex sur 2624c6e, natif P2) hors catalogue : le libellé est l'identité
      order by exists (select 1 from public.achats_fournisseur a where a.id = q.achat_id and a.statut = 'paye') desc,   -- (avis Codex sur 124843b, point 1) une pièce déjà achetée ET payée est gardée en priorité
               (q.achat_id is not null) desc,
               (q.ligne_idx = d.ligne_idx and q.piece_idx = d.piece_idx) desc, q.ligne_idx, q.piece_idx, q.id limit 1;

@@ -212,6 +212,14 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('2 unités (rang 0 non payée, rang 1 payée), une retirée : la pièce PAYÉE est conservée, la non payée détachée (jamais d\'achat refait)',
     e === null && r.ok && pM2.length === 1 && String(pM2[0].achat_id) === String(achatPaye) && (await nb("public.achats_fournisseur where cmd_id = '#M1' and statut = 'paye'")) === 1, { e, r, pM, pM2 });
 
+  // (avis Codex sur 2624c6e, natif P2) lignes HORS CATALOGUE : le libellé est l'identité (sinon deux articles différents paraissent identiques)
+  await cmd('#H1', [{ produit: 'Article libre A', qte: 1, prix: 50 }], 50);
+  e = await livrer('#H1');
+  const pH = await pieces('#H1');
+  await lignesDe('#H1', [{ produit: 'Article libre B', qte: 1, prix: 50 }], 50);
+  r = await rpc('admin', "public.liv_resync_commande_livree('#H1', false)");
+  test('hors catalogue : article remplacé par un autre (même quantité) → « pieces_a_refaire », jamais un simple rafraîchissement d\'empreinte', e === null && pH.length === 1 && pH[0].produit_id === null && r.ok && r.etat === 'pieces_a_refaire', { e, pH, r });
+
   // ===================================================================================================================
   console.log('\n8. LOT 3 — COPIE DE L\'ARRÊT DANS LA TOURNÉE');
   r = await rpc('collab', "public.liv_arret_synchroniser('#R1', 560, '(+1 autre)', false)");

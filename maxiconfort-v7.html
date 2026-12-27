@@ -3025,9 +3025,9 @@ Maxiconfort — {TEL_CONTACT}</textarea>
 <!-- MODAL NOUVELLE COMMANDE -->
 <div class="mbd" id="m-resync">
   <div class="modal" style="max-width:560px">
-    <div class="mh"><div class="mt">🔄 Commande modifiée après livraison</div><button class="mx" onclick="closeModal('m-resync')">✕</button></div>
+    <div class="mh"><div class="mt">🔄 Commande modifiée après livraison</div><button class="mx" onclick="resyncFermer()">✕</button></div>
     <div id="resync-corps" style="font-size:13px;line-height:1.5"></div>
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="closeModal('m-resync')">Fermer</button><button class="btn btn-p" id="resync-go" onclick="resyncAppliquer()" style="display:none">🔄 Resynchroniser</button></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="resyncFermer()">Fermer</button><button class="btn btn-p" id="resync-go" onclick="resyncAppliquer()" style="display:none">🔄 Resynchroniser</button></div>
   </div>
 </div>
 <div class="mbd" id="m-cmd">
@@ -7968,13 +7968,15 @@ async function resyncBandeauHtml(cmdId) {
     '<div style="font-size:12px;color:var(--t2)">' + a.problemes.map(function(p) { return '<div style="margin-bottom:4px">• ' + dropEchap(p) + '</div>'; }).join('') + '</div>' +
     '<div style="margin-top:8px"><button class="btn btn-sm btn-p" onclick="resyncOuvrir(\'' + dropEchap(cmdId) + '\')">🔄 Voir et resynchroniser</button></div></div>';
 }
-var _resyncCmd = null, _resyncOccupe = false;
+var _resyncCmd = null, _resyncOccupe = false, _resyncJeton = 0;   // jeton d'ouverture : une réponse tardive d'une ancienne ouverture est ignorée (avis Codex sur 2624c6e)
+function resyncFermer() { _resyncJeton++; closeModal('m-resync'); }
 async function resyncOuvrir(cmdId) {
   if (role !== 'admin') return;
-  _resyncCmd = cmdId;
+  _resyncCmd = cmdId; var jeton = ++_resyncJeton;
   var corps = document.getElementById('resync-corps'), go = document.getElementById('resync-go');
   corps.innerHTML = 'Lecture de l\'état…'; go.style.display = 'none'; openModal('m-resync');
   var res = await resyncApercu(cmdId);
+  if (jeton !== _resyncJeton || _resyncCmd !== cmdId) return;   // une autre ouverture (ou la fermeture) a eu lieu pendant l'attente
   if (!res || res.ok !== true) { corps.innerHTML = '<div style="color:var(--rd)">⛔ ' + dropEchap(res ? resyncMessageErreur(res) : 'État illisible (hors ligne ou migration 057 non appliquée)') + '</div>'; return; }
   var a = resyncAnalyser(res);
   var h = '<div style="font-size:13px;margin-bottom:8px"><b>' + dropEchap(cmdId) + '</b> — ' + (res.pieces || 0) + ' pièce(s), cycle ' + (res.cycle || 1) + '</div>';
@@ -8015,7 +8017,7 @@ async function resyncAppliquer() {
       relire = true; return;
     }
     toast('✅ ' + (fait.length ? fait.join(' ; ') : 'Rien à faire'), 'ok');
-    closeModal('m-resync');
+    resyncFermer();
     try { if (typeof currentCmdId !== 'undefined' && currentCmdId === cmdId) dropFicheCommande(cmdId); } catch (e) {}
   } finally { _resyncOccupe = false; if (go) go.disabled = false; if (relire) resyncOuvrir(cmdId); }
 }
@@ -8023,7 +8025,7 @@ async function resyncAppliquer() {
 async function resyncApresEnregistrement(cmdId) {
   if (role !== 'admin') return;
   var res = await resyncApercu(cmdId);   // appelée APRÈS la confirmation de l'enregistrement (avis Codex sur a6f8cc0, P2)
-  if (!res && _resyncLecture === 'absente') return;   // migration 057 pas encore appliquée : fonction absente, rien à vérifier
+  if (!res && _resyncLecture === 'absente') { toast('⚠️ Commande déjà livrée modifiée : la vérification automatique est INDISPONIBLE (migration 057 non appliquée) — pièces, stock et arrêt de la tournée ne sont pas resynchronisés', 'err'); return; }
   if (!res || res.ok !== true) { toast('⚠️ Commande déjà livrée : l\'état (pièces, stock, arrêt de la tournée) n\'a pas pu être vérifié — rouvrez la fiche > « Voir et resynchroniser »', 'err'); return; }   // avis Codex sur b94c764, point 1
   var a = resyncAnalyser(res);
   if (a.problemes.length) { toast('⚠️ Commande déjà livrée : des éléments ne suivent pas la modification', 'err'); resyncOuvrir(cmdId); }
