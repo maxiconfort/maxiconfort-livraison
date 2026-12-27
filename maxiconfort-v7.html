@@ -7834,6 +7834,7 @@ async function dropFicheCommande(cmdId) {
   // la dérogation motivée de l'administrateur (base : drop_tampon_corriger, refusée « lot_disponible » si le lot couvre la pièce).
   var aTc = livEstLivre(r.corps.statut) ? (r.corps.pieces || []).filter(dropPieceTamponCamionBloquee) : [];
   var _bandRs = livEstLivre(r.corps.statut) && typeof resyncBandeauHtml === 'function' ? await resyncBandeauHtml(cmdId) : '';   // v7.5.243 : commande modifiée après livraison
+  if (typeof currentCmdId === 'undefined' || currentCmdId !== cmdId || document.getElementById('panel-body') !== body) return;   // avis Codex sur f005dc3 (natif P2) : une autre fiche a pu s'ouvrir pendant l'attente
   div.innerHTML = _bandRs + '<div class="card" style="margin-top:12px"><div class="card-t">📦 Provenance des pièces et marge</div>' + dropPiecesAdminHtml(r.corps, null, dropAutoPour(cmdId)) +
     (aConf ? '<div style="margin-top:8px;font-size:12px;color:var(--t2)">Pièces non confirmées : la base refuse « Livré ». ' +
       '<button class="btn btn-sm" onclick="dropDeroger(\'' + dropEchap(cmdId) + '\')">🔓 Autoriser « Livré » sans confirmation (motif)</button></div>' : '') +
@@ -7910,6 +7911,7 @@ async function dropVoirTicket(chemin) {
 var RESYNC_ERREURS = {
   admin_requis: 'Réservé à l\'administrateur', pas_livree: 'La commande n\'est pas « livré »', commande_introuvable: 'Commande introuvable',
   hors_perimetre: 'Livraison hors équipe (GLS…) : rien à resynchroniser',
+  libelle_different: 'Les lignes de la commande ont changé depuis la lecture : rouvrez la fiche, l\'état est relu',
   point_caisse_valide: 'Le point de caisse d\'une tournée de cette commande est validé : achats et dépenses ne peuvent plus bouger. Annulez d\'abord la validation du point de caisse.',
   recredit_refuse: 'Le stock n\'a pas pu être rendu : rien n\'a été modifié', relivraison_refusee: 'La livraison n\'a pas pu être refaite : rien n\'a été modifié',
   refus_base: 'Refus de la base : rien n\'a été modifié', prix_different: 'Le prix de la commande a encore changé : rouvrez la fiche'
@@ -7959,7 +7961,7 @@ async function resyncApercu(cmdId) {
 }
 async function resyncBandeauHtml(cmdId) {
   var res = await resyncApercu(cmdId);
-  if (!res && _resyncLecture === 'illisible') return '<div class="card" style="margin-top:12px;border:1.5px solid #BA7517;background:#FFF6E5"><div class="card-t">⚠️ État de la commande non vérifié</div><div style="font-size:12px;color:var(--t2)">Lecture impossible (hors ligne ou erreur) : on ne sait pas si pièces, stock et arrêt de la tournée suivent.</div><div style="margin-top:8px"><button class="btn btn-sm btn-p" onclick="resyncOuvrir(\'' + dropEchap(cmdId) + '\')">🔄 Réessayer la vérification</button></div></div>';   // avis Codex sur 124843b, point 2
+  if ((!res && _resyncLecture === 'illisible') || (res && res.ok !== true)) return '<div class="card" style="margin-top:12px;border:1.5px solid #BA7517;background:#FFF6E5"><div class="card-t">⚠️ État de la commande non vérifié</div><div style="font-size:12px;color:var(--t2)">Lecture impossible (hors ligne ou erreur) : on ne sait pas si pièces, stock et arrêt de la tournée suivent.</div><div style="margin-top:8px"><button class="btn btn-sm btn-p" onclick="resyncOuvrir(\'' + dropEchap(cmdId) + '\')">🔄 Réessayer la vérification</button></div></div>';   // avis Codex sur 124843b, point 2
   var a = resyncAnalyser(res);
   if (!a.problemes.length) return '';
   return '<div class="card" style="margin-top:12px;border:1.5px solid #BA7517;background:#FFF6E5"><div class="card-t">⚠️ Commande modifiée après sa livraison</div>' +

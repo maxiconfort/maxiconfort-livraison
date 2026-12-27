@@ -154,6 +154,14 @@ const ARRET = { tournee_id: 'T1', point_caisse_valide: false, prix_arret: 580, p
   h = await s.b.resyncBandeauHtml('#R1');
   test('tout est à jour : aucun bandeau', h === '', h);
 
+  s = bac('admin', aprec(() => reponse({ ok: false, erreur: 'libelle_different' })), [CMD]);
+  await s.b.resyncOuvrir('#R1'); await s.b.resyncAppliquer();
+  test('libellé périmé refusé par la base : message clair (lignes changées, rouvrir la fiche), jamais « ✅ »', /lignes de la commande ont changé/.test(s.toasts.at(-1)[0]) && !s.toasts.some((t) => /^✅/.test(t[0])), s.toasts);
+  s = bac('admin', { liv_resync_commande_livree: () => reponse({ ok: false, erreur: 'erreur_interne' }) }, [CMD]);
+  h = await s.b.resyncBandeauHtml('#R1');
+  test('aperçu refusé (ok:false) à l\'ouverture de la fiche : bandeau « non vérifié » + Réessayer (jamais l\'état comme vérifié)', /non vérifié/.test(h) && /Réessayer/.test(h), h);
+  test('fiche : la commande ouverte est revérifiée APRÈS l\'attente du bandeau (course entre deux fiches)', (() => { const i = html.indexOf('var _bandRs = '); const seg = html.slice(i, i + 700); return /currentCmdId !== cmdId/.test(seg.slice(seg.indexOf('\n'))); })());
+
   console.log('\n6. LE CODE DE LA FICHE ET DE L\'ENREGISTREMENT');
   test('la fiche administrateur affiche le bandeau (resyncBandeauHtml dans dropFicheCommande)', /await resyncBandeauHtml\(cmdId\)/.test(html));
   test('la vérification est lancée APRÈS la confirmation de l\'enregistrement (dans le then de sbSaveCommande), jamais avant', /sbSaveCommande\(cmdData\)\.then\(function\(r\)\{ _rptFait = true; if \(r && r\.definitif\) return; if \(existingCmd && livEstLivre\(existingCmd\.statut\) && role === 'admin' && \(!r \|\| r\.ok !== false\)[^}]*resyncApresEnregistrement\(cmdData\.id\)/.test(html));

@@ -321,13 +321,23 @@ grant execute on function public.liv_resync_commande_livree(text, boolean, text)
 
 create or replace function public.liv_arret_synchroniser(p_cmd text, p_prix numeric, p_produit text, p_appliquer boolean default false) returns json
 language plpgsql volatile security definer set search_path = public, interne, pg_catalog as $$
-declare c record; t record; v_nouv jsonb; v_res jsonb := '[]'::jsonb; v_lib text := nullif(left(btrim(coalesce(p_produit, '')), 200), '');
+declare c record; t record; v_nouv jsonb; v_res jsonb := '[]'::jsonb; v_lib text := nullif(left(btrim(coalesce(p_produit, '')), 200), ''); v_att text;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
-  select id, statut, prix into c from public.commandes where id = p_cmd for update;
+  select id, statut, prix, lignes, produit into c from public.commandes where id = p_cmd for update;
   if not found then return json_build_object('ok', false, 'erreur', 'commande_introuvable'); end if;
   if coalesce(c.statut, '') not in ('livré', 'livre') then return json_build_object('ok', false, 'erreur', 'pas_livree'); end if;
   if p_prix is null or p_prix is distinct from c.prix::numeric then return json_build_object('ok', false, 'erreur', 'prix_different', 'prix_commande', c.prix); end if;
+  -- (avis Codex sur f005dc3, point 2) le libellé fourni doit être celui des lignes ACTUELLES (même règle que l'appli : 1re ligne + « (+N autre(s)) », sinon le produit de la commande)
+  if v_lib is not null then
+    if jsonb_typeof(c.lignes) = 'array' and jsonb_array_length(c.lignes) > 0 then
+      v_att := coalesce(nullif(c.lignes -> 0 ->> 'produit', ''), c.lignes -> 0 ->> 'nom', '')
+        || case when jsonb_array_length(c.lignes) > 1 then ' (+' || (jsonb_array_length(c.lignes) - 1) || ' autre' || case when jsonb_array_length(c.lignes) > 2 then 's' else '' end || ')' else '' end;
+    else v_att := coalesce(c.produit, ''); end if;
+    if v_lib is distinct from nullif(left(btrim(v_att), 200), '') then
+      return json_build_object('ok', false, 'erreur', 'libelle_different', 'libelle_commande', left(btrim(v_att), 200));
+    end if;
+  end if;
   perform interne.l038b_verrouiller(array(select x.id from public.tournees x where x.stops::jsonb @> jsonb_build_array(jsonb_build_object('cmdId', p_cmd)) order by x.id));   -- même verrou que la validation du point de caisse (avis Codex sur b94c764, point 3)
   -- (avis Codex sur a6f8cc0, P1) chaque tournée est VERROUILLÉE avant la lecture de ses arrêts : une écriture simultanée (encaissement du livreur) attend, puis est relue
   for t in select x.id, x.stops::jsonb as st from public.tournees x

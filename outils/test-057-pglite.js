@@ -214,26 +214,29 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
 
   // ===================================================================================================================
   console.log('\n8. LOT 3 — COPIE DE L\'ARRÊT DANS LA TOURNÉE');
-  r = await rpc('collab', "public.liv_arret_synchroniser('#R1', 560, 'Matelas fictif + Surmatelas fictif', false)");
+  r = await rpc('collab', "public.liv_arret_synchroniser('#R1', 560, '(+1 autre)', false)");
   test('collaboratrice refusée', r.erreur === 'admin_requis', r);
   r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 999, 'x', true)");
   test('un prix différent de la commande est refusé (le prix vient de la commande, jamais de l\'appelant)', r.erreur === 'prix_different', r);
-  r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 560, 'Matelas fictif + Surmatelas fictif', false)");
+  r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 560, '(+1 autre)', false)");
   test('aperçu : « a_mettre_a_jour », rien d\'écrit', r.ok && r.tournees[0].statut === 'a_mettre_a_jour', r);
   const stopAvant = async (c) => (await un(P, "select e.value as s from public.tournees t, jsonb_array_elements(t.stops::jsonb) e where t.id = 'T1' and e.value ->> 'cmdId' = $1", [c])).s;
   test('… la copie de l\'arrêt est inchangée (580)', Number((await stopAvant('#R1')).prix) === 580);
-  r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 560, 'Matelas fictif + Surmatelas fictif', true)");
+  // (avis Codex sur f005dc3, point 2) le libellé fourni doit être celui des lignes ACTUELLES (calculé côté base, même règle que l'appli)
+  r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 560, 'Ancien libellé périmé', true)");
+  test('libellé périmé (lignes changées entre l\'aperçu et l\'application, prix identique) : REFUSÉ, arrêt intact, libellé attendu renvoyé', r.ok === false && r.erreur === 'libelle_different' && r.libelle_commande === '(+1 autre)' && (await un(P, "select (stops::jsonb -> 2 ->> 'produit') as p from public.tournees where id = 'T1'")).p === 'Ancien libellé', r);
+  r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 560, '(+1 autre)', true)");
   const s1 = await stopAvant('#R1');
-  test('appliqué : prix 560 et libellé mis à jour', r.ok && r.tournees[0].statut === 'mis_a_jour' && Number(s1.prix) === 560 && s1.produit === 'Matelas fictif + Surmatelas fictif', { r, s1 });
+  test('appliqué : prix 560 et libellé mis à jour', r.ok && r.tournees[0].statut === 'mis_a_jour' && Number(s1.prix) === 560 && s1.produit === '(+1 autre)', { r, s1 });
   test('les montants ENCAISSÉS (enc, encTournee, paie) ne sont jamais touchés', s1.enc.v === 580 && s1.enc.m === 'CB' && s1.encTournee.esp === 0 && s1.encTournee.cb === 580 && s1.paie === 'CB');
   test('les autres arrêts de la tournée sont intacts', Number((await stopAvant('#N1')).prix) === 580 && (await stopAvant('#N1')).produit === 'Ancien libellé');
-  r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 560, 'Matelas fictif + Surmatelas fictif', true)");
+  r = await rpc('admin', "public.liv_arret_synchroniser('#R1', 560, '(+1 autre)', true)");
   test('rejouée : « deja_a_jour »', r.tournees[0].statut === 'deja_a_jour', r);
   const c38 = await un(P, "select interne.l038b_depenses_especes('T1') as d, interne.l038b_arrets_caisse((select t.stops::jsonb from public.tournees t where t.id = 'T1')) as a");
   await echec('admin', "insert into public.caisse_remises (key_remise, livreur, periode, validee, par, controle_depenses, controle_arrets) values ('t_T1', 'Livreur-A', $1, true, 'admin', $2, $3)", [AUJ, c38.d, JSON.stringify(c38.a)]);
   const valide = (await nb("public.caisse_remises where key_remise = 't_T1' and validee")) === 1;
   if (valide) {
-    r = await rpc('admin', "public.liv_arret_synchroniser('#N1', 300, 'Lit fictif', true)");
+    r = await rpc('admin', "public.liv_arret_synchroniser('#N1', 300, '', true)");
     test('point de caisse VALIDÉ : l\'arrêt n\'est pas modifié (statut « point_caisse_valide »)', r.ok && r.tournees[0].statut === 'point_caisse_valide' && (await stopAvant('#N1')).produit === 'Ancien libellé', r);
     await lignesDe('#N1', [{ produitId: 'pn', qte: 2 }], 600);
     r = await rpc('admin', "public.liv_resync_commande_livree('#N1', true)");
@@ -245,7 +248,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   }
 
   // (avis Codex sur a6f8cc0) libellé seul différent : signalé quand l'appli donne le libellé attendu ; sans libellé, pas de comparaison
-  r = await rpc('admin', "public.liv_resync_commande_livree('#R1', false, $1)", ['Matelas fictif + Surmatelas fictif']);
+  r = await rpc('admin', "public.liv_resync_commande_livree('#R1', false, $1)", ['(+1 autre)']);
   test('libellé identique : aucun écart de libellé', r.arrets.every((a) => a.ecart_produit === false), r.arrets);
   r = await rpc('admin', "public.liv_resync_commande_livree('#R1', false, $1)", ['Autre libellé fictif']);
   test('libellé différent (prix et paiement identiques) : écart de libellé signalé', r.arrets.some((a) => a.ecart_produit === true && a.produit_commande === 'Autre libellé fictif'), r.arrets);
