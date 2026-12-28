@@ -197,6 +197,8 @@ essai('espèces sans tournée', () => {
   test('date impossible (créée le 14, livrée le 13) et sans date : PAS comptées, signalées « à vérifier » (70 + 40, 2 commandes)', o.aVerifier === 110 && o.nbAVerifier === 2, o);
   const h = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), o);
   test('Caisse générale : Collectées 120 €, anomalie « sans tournée associée », ligne « à vérifier » 110 €', />120 €</.test(h) && /sans tournée associée/.test(h) && /110 €/.test(h) && /à vérifier/.test(h), h);
+  test('v7.5.244 libellés clairs : « Pris chez les clients », « Remis et validé », « Encore chez le livreur » ; plus de « Collectées » ni « caisse OK » ; le bloc dit que ce n\'est pas le contenu de la caisse', /Pris chez les clients/.test(h) && /Remis et validé/.test(h) && /Encore chez le livreur/.test(h) && !/>Collectées</.test(h) && !/caisse OK/.test(h) && /pas le contenu de la caisse/.test(h), h);
+  { const tt = b.caisseTotaux({ tournees: [{ id: 'T-X', date: '2026-12-20', livreur: 'R', stops: [{ cmdId: '#X1', statut: 'livré' }] }], depenses: [], remises: {} }); test('depLivreurs jamais supérieur aux espèces et nul sans dépense', tt.depLivreurs === 0, tt); }
   test('ancien appel avec un nombre : toujours accepté', /50 €/.test(b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 50)));
   const src = extraireBloc('function finRender()', '} // fin finRender');
   test('finRender : espèces sans tournée par caisseEspecesOrphelines (plus de filtre sur la date de la commande)', /caisseEspecesOrphelines\(/.test(src) && !/caisseCompte\(c\.date\)/.test(src));

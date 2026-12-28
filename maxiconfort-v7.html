@@ -18779,7 +18779,7 @@ function caisseTotaux(o) {
   var vusDep = {};
   deps = deps.filter(function(d) { if (!d) return false; if (d.id == null || d.id === '') return true; var k = String(d.id); if (vusDep[k]) return false; vusDep[k] = true; return true; });
   var dansPeriode = function(d) { return !range || (d >= range.du && d <= range.au); };
-  var r = { depart: depart, collectees: 0, remises: 0, enAttente: 0, soldeRemises: 0, depCaisseEsp: 0, depCaisseCb: 0, depCaisseEspSolde: 0, solde: 0, archives: [] };
+  var r = { depart: depart, collectees: 0, depLivreurs: 0, remises: 0, enAttente: 0, soldeRemises: 0, depCaisseEsp: 0, depCaisseCb: 0, depCaisseEspSolde: 0, solde: 0, archives: [] };
   liste.forEach(function(t) {
     if (!t || !t.date) return;
     if (!caisseCompte(t.date, depart)) { if (dansPeriode(t.date)) r.archives.push(t); return; }
@@ -18791,6 +18791,7 @@ function caisseTotaux(o) {
     if (valide) r.soldeRemises += remis;
     if (!dansPeriode(t.date)) return;
     r.collectees += n.especes;
+    r.depLivreurs += Math.min(n.especes, n.depenses);   // v7.5.244 : part des espèces déjà ressortie en dépenses du livreur (affichage seulement)
     if (valide) r.remises += remis; else r.enAttente += n.net;
   });
   deps.forEach(function(d) {
@@ -18799,7 +18800,7 @@ function caisseTotaux(o) {
     if (d.modePaie === 'Espèces') r.depCaisseEspSolde += m;
     if (dansPeriode(caisseDateIso(d.date))) { if (d.modePaie === 'Espèces') r.depCaisseEsp += m; else if (d.modePaie === 'CB') r.depCaisseCb += m; }
   });
-  ['collectees', 'remises', 'enAttente', 'soldeRemises', 'depCaisseEsp', 'depCaisseCb', 'depCaisseEspSolde'].forEach(function(k) { r[k] = caisseR2(r[k]); });
+  ['collectees', 'depLivreurs', 'remises', 'enAttente', 'soldeRemises', 'depCaisseEsp', 'depCaisseCb', 'depCaisseEspSolde'].forEach(function(k) { r[k] = caisseR2(r[k]); });
   // (avis Codex sur 3eef305, point 4) solde RÉEL, même négatif (plus de Math.max(0, …) qui affichait 0 € pour un déficit)
   r.solde = caisseR2((o.ouverture != null ? o.ouverture : CAISSE_SOLDE_OUVERTURE) + r.soldeRemises - r.depCaisseEspSolde);
   r.negatif = r.solde < 0;
@@ -18838,33 +18839,32 @@ function caisseGeneraleHtmlDe(tot, orph) {
   var aVerif = (orph && typeof orph === 'object') ? caisseR2(orph.aVerifier) : 0, nbVerif = (orph && typeof orph === 'object') ? (orph.nbAVerifier || 0) : 0;
   var sa = caisseSoldeAffiche(tot.solde);
   var collectees = caisseR2((tot.collectees || 0) + (orphelines || 0));
-  var pctRemis = collectees > 0 ? Math.max(0, Math.round(tot.remises / collectees * 100)) : 0;
   var att = tot.enAttente || 0;
   return '<div style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
     '<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">' +
       '<div style="width:36px;height:36px;border-radius:50%;background:var(--violet);color:var(--sur-violet);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">🏦</div>' +
       '<div style="flex:1">' +
         '<div style="font-size:16px;font-weight:800">Caisse générale <span style="font-size:11px;font-weight:700;color:var(--t3)">depuis le ' + caisseDepartTexte(tot.depart) + '</span></div>' +
-        '<div style="font-size:12px;color:var(--t2)">Remises validées : ' + frS(tot.remises) + ' sur ' + fr(collectees) + ' collectés (' + pctRemis + '%)</div>' +
+        '<div style="font-size:12px;color:var(--t2)">Les ' + fr(collectees) + ' sont l\'argent pris chez les clients, pas le contenu de la caisse : ' + (tot.depLivreurs > 0 ? fr(tot.depLivreurs) + ' sont déjà partis en dépenses du livreur, ' : '') + frS(tot.remises) + ' vous ont été remis, ' + fr(att) + ' sont encore chez le livreur.</div>' +
       '</div>' +
     '</div>' +
     '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px">' +
       '<div style="background:var(--ol);border-radius:10px;padding:10px;text-align:center">' +
         '<div style="font-size:20px">💰</div>' +
         '<div style="font-size:18px;font-weight:800;color:var(--od)">' + fr(collectees) + '</div>' +
-        '<div style="font-size:11px;color:var(--od);font-weight:700">Collectées</div>' +
-        '<div style="font-size:10px;color:var(--t3)">terrain</div>' +
+        '<div style="font-size:11px;color:var(--od);font-weight:700">Pris chez les clients</div>' +
+        '<div style="font-size:10px;color:var(--t3)">espèces des livraisons (≠ caisse)</div>' +
       '</div>' +
       '<div style="background:' + (remNeg ? 'var(--rl)' : 'var(--gl)') + ';border-radius:10px;padding:10px;text-align:center;border:2px solid ' + (remNeg ? 'var(--red)' : 'var(--green)') + '">' +
         '<div style="font-size:20px">🏦</div>' +
         '<div style="font-size:18px;font-weight:800;color:' + (remNeg ? 'var(--red)' : 'var(--gd)') + '">' + frS(tot.remises) + '</div>' +
-        '<div style="font-size:11px;color:' + (remNeg ? 'var(--red)' : 'var(--gd)') + ';font-weight:700">Remises</div>' +
-        '<div style="font-size:10px;color:var(--t3)">' + (remNeg ? 'remboursé au livreur' : 'caisse OK') + '</div>' +
+        '<div style="font-size:11px;color:' + (remNeg ? 'var(--red)' : 'var(--gd)') + ';font-weight:700">Remis et validé</div>' +
+        '<div style="font-size:10px;color:var(--t3)">' + (remNeg ? 'remboursé au livreur' : 'argent reçu en caisse') + '</div>' +
       '</div>' +
       '<div style="background:' + (att > 0 ? '#FFF4E5' : 'var(--bg2)') + ';border-radius:10px;padding:10px;text-align:center' + (att > 0 ? ';border:2px dashed var(--orange)' : '') + '" title="Espèces de tournées non encore validées (le livreur doit remettre l\'enveloppe)">' +
         '<div style="font-size:20px">📦</div>' +
         '<div style="font-size:18px;font-weight:800;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + '">' + fr(att) + '</div>' +
-        '<div style="font-size:11px;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + ';font-weight:700">En attente</div>' +
+        '<div style="font-size:11px;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + ';font-weight:700">Encore chez le livreur</div>' +
         '<div style="font-size:10px;color:var(--t3)">tournées non validées</div>' +
       '</div>' +
     '</div>' +
