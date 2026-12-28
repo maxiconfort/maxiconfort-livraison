@@ -198,6 +198,11 @@ essai('espèces sans tournée', () => {
   const h = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), o);
   test('Caisse générale : anomalie « 120 € d\'espèces sans tournée associée », ligne « à vérifier » 110 €', /120 € d'espèces sans tournée associée/.test(h) && /sans tournée associée/.test(h) && /110 €/.test(h) && /à vérifier/.test(h), h);
   test('v7.5.244 simplifié : seulement « En caisse » et « Chez le livreur » ; plus de « Collectées », « Pris chez les clients », « Remis et validé » ni « caisse OK »', /En caisse/.test(h) && /Chez le livreur/.test(h) && !/Collectées|Pris chez les clients|Remis et validé|caisse OK/.test(h), h);
+  { const txt = (x) => String(x).replace(/<[^>]*>/g, ' ').replace(/'\s*\+\s*'/g, '');
+    const montants = (x) => (txt(x).match(/\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?\s*€/g) || []);
+    const hSans = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), { montant: 0, aVerifier: 0, nbAVerifier: 0 });
+    test('v7.5.244 comportement retenu : SANS anomalie, EXACTEMENT deux montants (En caisse, Chez le livreur) et aucune alerte', montants(hSans).length === 2 && !/Anomalie|à vérifier/.test(txt(hSans)), montants(hSans));
+    test('v7.5.244 comportement retenu : AVEC anomalie, les deux montants restent et une alerte nommée s\'ajoute (jamais masquée)', montants(h).length > 2 && /Anomalie détectée/.test(txt(h)) && /En caisse/.test(h) && /Chez le livreur/.test(h), montants(h)); }
   test('ancien appel avec un nombre : toujours accepté', /50 €/.test(b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 50)));
   const src = extraireBloc('function finRender()', '} // fin finRender');
   test('finRender : espèces sans tournée par caisseEspecesOrphelines (plus de filtre sur la date de la commande)', /caisseEspecesOrphelines\(/.test(src) && !/caisseCompte\(c\.date\)/.test(src));
