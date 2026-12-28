@@ -63,6 +63,7 @@ essai('cas d\'origine', () => {
   test('page Santé = même solde (−50 €)', b.santeCalculerCaisseEspeces() === -50, b.santeCalculerCaisseEspeces());
   const h = b.caisseGeneraleHtmlDe(r, 0);
   test('affichage : « ⚠️ Caisse négative » et −50 € en gros', /Caisse négative/.test(h) && /−50 €<\/div>/.test(h), h.slice(-900));
+  test('affichage négatif : le libellé « En caisse » est CONSERVÉ et l\'alerte « Caisse négative » s\'ajoute', /💰 En caisse/.test(h) && /Caisse négative/.test(h), h.slice(-900));
   test('affichage : plus de phrase « remis − dép. », seulement « depuis le … »', !/remis − /.test(h) && /depuis le /.test(h), null);
   test('affichage : fond rouge et message d\'alerte', /background:var\(--red\)/.test(h) && /les dépenses dépassent les espèces remises/.test(h));
   test('affichage : bloc « Chez le livreur » présent, plus de « Collectées »', /Chez le livreur/.test(h) && !/Collectées/.test(h), null);
