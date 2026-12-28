@@ -18779,7 +18779,7 @@ function caisseTotaux(o) {
   var vusDep = {};
   deps = deps.filter(function(d) { if (!d) return false; if (d.id == null || d.id === '') return true; var k = String(d.id); if (vusDep[k]) return false; vusDep[k] = true; return true; });
   var dansPeriode = function(d) { return !range || (d >= range.du && d <= range.au); };
-  var r = { depart: depart, collectees: 0, depLivreurs: 0, remises: 0, enAttente: 0, soldeRemises: 0, depCaisseEsp: 0, depCaisseCb: 0, depCaisseEspSolde: 0, solde: 0, archives: [] };
+  var r = { depart: depart, collectees: 0, remises: 0, enAttente: 0, soldeRemises: 0, depCaisseEsp: 0, depCaisseCb: 0, depCaisseEspSolde: 0, solde: 0, archives: [] };
   liste.forEach(function(t) {
     if (!t || !t.date) return;
     if (!caisseCompte(t.date, depart)) { if (dansPeriode(t.date)) r.archives.push(t); return; }
@@ -18791,7 +18791,6 @@ function caisseTotaux(o) {
     if (valide) r.soldeRemises += remis;
     if (!dansPeriode(t.date)) return;
     r.collectees += n.especes;
-    r.depLivreurs += Math.min(n.especes, n.depenses);   // v7.5.244 : part des espèces déjà ressortie en dépenses du livreur (affichage seulement)
     if (valide) r.remises += remis; else r.enAttente += n.net;
   });
   deps.forEach(function(d) {
@@ -18800,7 +18799,7 @@ function caisseTotaux(o) {
     if (d.modePaie === 'Espèces') r.depCaisseEspSolde += m;
     if (dansPeriode(caisseDateIso(d.date))) { if (d.modePaie === 'Espèces') r.depCaisseEsp += m; else if (d.modePaie === 'CB') r.depCaisseCb += m; }
   });
-  ['collectees', 'depLivreurs', 'remises', 'enAttente', 'soldeRemises', 'depCaisseEsp', 'depCaisseCb', 'depCaisseEspSolde'].forEach(function(k) { r[k] = caisseR2(r[k]); });
+  ['collectees', 'remises', 'enAttente', 'soldeRemises', 'depCaisseEsp', 'depCaisseCb', 'depCaisseEspSolde'].forEach(function(k) { r[k] = caisseR2(r[k]); });
   // (avis Codex sur 3eef305, point 4) solde RÉEL, même négatif (plus de Math.max(0, …) qui affichait 0 € pour un déficit)
   r.solde = caisseR2((o.ouverture != null ? o.ouverture : CAISSE_SOLDE_OUVERTURE) + r.soldeRemises - r.depCaisseEspSolde);
   r.negatif = r.solde < 0;
@@ -18870,7 +18869,7 @@ function caisseGeneraleHtmlDe(tot, orph) {
     '<div style="background:' + (sa.negatif ? 'var(--red)' : 'var(--green)') + ';border-radius:12px;padding:14px;display:flex;justify-content:space-between;align-items:center">' +
       '<div style="color:#fff">' +
         '<div style="font-size:14px;font-weight:700">' + (sa.negatif ? '⚠️ Caisse négative' : '💰 En caisse') + '</div>' +
-        '<div style="font-size:11px;opacity:0.9">' + (CAISSE_SOLDE_OUVERTURE ? fr(CAISSE_SOLDE_OUVERTURE) + ' à l\'ouverture + ' : '') + frS(tot.soldeRemises) + ' remis − ' + fr(tot.depCaisseEspSolde) + ' dép. (depuis le ' + caisseDepartTexte(tot.depart) + ')</div>' +
+                '<div style="font-size:11px;opacity:0.9">depuis le ' + caisseDepartTexte(tot.depart) + '</div>' +
       '</div>' +
       '<div style="color:#fff;font-size:24px;font-weight:900">' + sa.texte + '</div>' +
     '</div>' +
