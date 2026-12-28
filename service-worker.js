@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
-// v7.5.244 - Caisse generale : libelles clairs (Pris chez les clients / Remis et valide / Encore chez le livreur), plus de confusion entre l argent pris chez les clients et le contenu de la caisse ; aucun calcul modifie
+// v7.5.244 - Caisse generale simplifiee (demande de Borhen 28/12) : deux chiffres seulement, « En caisse » et « Chez le livreur » ; plus de total collecte ; aucun calcul modifie
 // v7.5.243 - Commande livree corrigee par l administrateur : l appli le dit et propose de resynchroniser pieces, stock et arret de la tournee (migration 057)
 // v7.5.241 - Point de caisse : bouton « J ai rembourse X euros au livreur » quand les depenses depassent les especes (la caisse generale baisse, une seule fois)
 // v7.5.239 - Stock d un coup d oeil : libelle sur deux lignes, DIMENSION toujours entiere (retour de Borhen 19/12)

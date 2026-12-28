@@ -65,7 +65,7 @@ essai('cas d\'origine', () => {
   test('affichage : « ⚠️ Caisse négative » et −50 € en gros', /Caisse négative/.test(h) && /−50 €<\/div>/.test(h), h.slice(-900));
   test('affichage : détail « −50 € remis − 0 € dép. »', /−50 € remis − 0 € dép\./.test(h), (h.match(/[^>]*remis − [^<]*/) || [''])[0]);
   test('affichage : fond rouge et message d\'alerte', /background:var\(--red\)/.test(h) && /les dépenses dépassent les espèces remises/.test(h));
-  test('affichage : carte Remises en −50 €', /−50 €<\/div>\s*<div[^>]*>Remises/.test(h.replace(/'\s*\+\s*'/g, '')), null);
+  test('affichage : bloc « Chez le livreur » présent, plus de « Collectées »', /Chez le livreur/.test(h) && !/Collectées/.test(h), null);
 });
 
 console.log('\n2. TOURNÉES VALIDÉES ORDINAIRES : INCHANGÉ');

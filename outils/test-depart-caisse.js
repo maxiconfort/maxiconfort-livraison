@@ -114,7 +114,7 @@ essai('zéro', () => {
   const r = b.caisseTotaux(Object.assign({ range: { du: '2026-12-01', au: '2026-12-31' } }, avant));
   test('aucune donnée depuis le 14 : tout à 0', r.collectees === 0 && r.remises === 0 && r.enAttente === 0 && r.solde === 0, r);
   const h = b.caisseGeneraleHtmlDe(r, 0);
-  test('bloc « Caisse générale » affiché même à 0 : « 0 € » et « depuis le 14/12/2026 »', /Solde caisse réel/.test(h) && /depuis le 14\/12\/2026/.test(h) && />0 €</.test(h), h.slice(0, 300));
+  test('bloc « Caisse générale » affiché même à 0 : « 0 € » et « depuis le 14/12/2026 »', /En caisse/.test(h) && /depuis le 14\/12\/2026/.test(h) && />0 €</.test(h), h.slice(0, 300));
   test('le libellé « depuis le début » a disparu de l\'appli', html.indexOf('(depuis le début)') < 0);
   const hv = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: b.tournees, depenses: b.depenses, remises: b.caissesRemises, range: { du: '2026-12-01', au: '2026-12-31' } }), 0);
   test('avec des espèces : le solde est montré (360 €)', /360 €/.test(hv));
@@ -196,8 +196,8 @@ essai('espèces sans tournée', () => {
   test('créée le 12, livrée le 14 : comptée (120) — elle disparaissait avec la date de la commande', o.montant === 120, o);
   test('date impossible (créée le 14, livrée le 13) et sans date : PAS comptées, signalées « à vérifier » (70 + 40, 2 commandes)', o.aVerifier === 110 && o.nbAVerifier === 2, o);
   const h = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), o);
-  test('Caisse générale : Collectées 120 €, anomalie « sans tournée associée », ligne « à vérifier » 110 €', />120 €</.test(h) && /sans tournée associée/.test(h) && /110 €/.test(h) && /à vérifier/.test(h), h);
-  test('v7.5.244 libellés clairs : « Pris chez les clients », « Remis et validé », « Encore chez le livreur » ; plus de « Collectées » ni « caisse OK » ; le bloc dit que ce n\'est pas le contenu de la caisse', /Pris chez les clients/.test(h) && /Remis et validé/.test(h) && /Encore chez le livreur/.test(h) && !/>Collectées</.test(h) && !/caisse OK/.test(h) && /pas le contenu de la caisse/.test(h), h);
+  test('Caisse générale : anomalie « 120 € d\'espèces sans tournée associée », ligne « à vérifier » 110 €', /120 € d'espèces sans tournée associée/.test(h) && /sans tournée associée/.test(h) && /110 €/.test(h) && /à vérifier/.test(h), h);
+  test('v7.5.244 simplifié : seulement « En caisse » et « Chez le livreur » ; plus de « Collectées », « Pris chez les clients », « Remis et validé » ni « caisse OK »', /En caisse/.test(h) && /Chez le livreur/.test(h) && !/Collectées|Pris chez les clients|Remis et validé|caisse OK/.test(h), h);
   { const tt = b.caisseTotaux({ tournees: [{ id: 'T-X', date: '2026-12-20', livreur: 'R', stops: [{ cmdId: '#X1', statut: 'livré' }] }], depenses: [], remises: {} }); test('depLivreurs jamais supérieur aux espèces et nul sans dépense', tt.depLivreurs === 0, tt); }
   test('ancien appel avec un nombre : toujours accepté', /50 €/.test(b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 50)));
   const src = extraireBloc('function finRender()', '} // fin finRender');
