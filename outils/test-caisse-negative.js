@@ -63,9 +63,10 @@ essai('cas d\'origine', () => {
   test('page Santé = même solde (−50 €)', b.santeCalculerCaisseEspeces() === -50, b.santeCalculerCaisseEspeces());
   const h = b.caisseGeneraleHtmlDe(r, 0);
   test('affichage : « ⚠️ Caisse négative » et −50 € en gros', /Caisse négative/.test(h) && /−50 €<\/div>/.test(h), h.slice(-900));
-  test('affichage : détail « −50 € remis − 0 € dép. »', /−50 € remis − 0 € dép\./.test(h), (h.match(/[^>]*remis − [^<]*/) || [''])[0]);
+  test('affichage négatif : le libellé « En caisse » est CONSERVÉ et l\'alerte « Caisse négative » s\'ajoute', /💰 En caisse/.test(h) && /Caisse négative/.test(h), h.slice(-900));
+  test('affichage : plus de phrase « remis − dép. », seulement « depuis le … »', !/remis − /.test(h) && /depuis le /.test(h), null);
   test('affichage : fond rouge et message d\'alerte', /background:var\(--red\)/.test(h) && /les dépenses dépassent les espèces remises/.test(h));
-  test('affichage : carte Remises en −50 €', /−50 €<\/div>\s*<div[^>]*>Remises/.test(h.replace(/'\s*\+\s*'/g, '')), null);
+  test('affichage : bloc « Chez le livreur » présent, plus de « Collectées »', /Chez le livreur/.test(h) && !/Collectées/.test(h), null);
 });
 
 console.log('\n2. TOURNÉES VALIDÉES ORDINAIRES : INCHANGÉ');
@@ -77,7 +78,7 @@ essai('positif', () => {
   b.caissesRemises = { 't_T-2': { validee: true, attendu: 280, remis: 280, ecart: 0 } };
   const r = TOT(b);
   test('remise positive sans écart : solde = 280 (comme avant)', r.solde === 280 && r.remises === 280 && r.soldeRemises === 280, r);
-  test('affichage positif : pas d\'alerte, « 280 € remis »', !/Caisse négative/.test(b.caisseGeneraleHtmlDe(r, 0)) && /280 € remis − 0 € dép\./.test(b.caisseGeneraleHtmlDe(r, 0)));
+  test('affichage positif : pas d\'alerte, « 280 € » en caisse', !/Caisse négative/.test(b.caisseGeneraleHtmlDe(r, 0)) && />280 €</.test(b.caisseGeneraleHtmlDe(r, 0)));
   b.caissesRemises = { 't_T-2': { validee: true, attendu: 280, remis: 270, ecart: -10, commentaire: 'manque fictif' } };
   test('remise avec écart (270 remis pour 280 attendus) : la caisse compte ce qui a été RÉELLEMENT remis (270)', TOT(b).solde === 270, TOT(b));
   b.caissesRemises = { 't_T-2': { validee: true, attendu: 280, remis: 300, ecart: 20, commentaire: 'surplus fictif' } };
@@ -155,7 +156,7 @@ essai('affichage', () => {
   const b = nouveauBac();
   test('caisseSoldeAffiche(−50) : « −50 € », rouge, alerte', b.caisseSoldeAffiche(-50).texte === '−50 €' && b.caisseSoldeAffiche(-50).negatif && b.caisseSoldeAffiche(-50).couleur === 'var(--red)');
   const h0 = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 0);
-  test('caisse vide : « 0 € remis − 0 € dép. », pas d\'alerte', /0 € remis − 0 € dép\./.test(h0) && !/Caisse négative/.test(h0));
+  test('caisse vide : « 0 € », pas d\'alerte', />0 €</.test(h0) && !/Caisse négative/.test(h0));
   const src = extraireFonction('function santeCalculerCaisseEspeces()');
   test('page Santé : passe par caisseTotaux (même solde)', /caisseTotaux\(/.test(src));
 });

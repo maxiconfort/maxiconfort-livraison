@@ -114,7 +114,7 @@ essai('zéro', () => {
   const r = b.caisseTotaux(Object.assign({ range: { du: '2026-12-01', au: '2026-12-31' } }, avant));
   test('aucune donnée depuis le 14 : tout à 0', r.collectees === 0 && r.remises === 0 && r.enAttente === 0 && r.solde === 0, r);
   const h = b.caisseGeneraleHtmlDe(r, 0);
-  test('bloc « Caisse générale » affiché même à 0 : « 0 € » et « depuis le 14/12/2026 »', /Solde caisse réel/.test(h) && /depuis le 14\/12\/2026/.test(h) && />0 €</.test(h), h.slice(0, 300));
+  test('bloc « Caisse générale » affiché même à 0 : « 0 € » et « depuis le 14/12/2026 »', /En caisse/.test(h) && /depuis le 14\/12\/2026/.test(h) && />0 €</.test(h), h.slice(0, 300));
   test('le libellé « depuis le début » a disparu de l\'appli', html.indexOf('(depuis le début)') < 0);
   const hv = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: b.tournees, depenses: b.depenses, remises: b.caissesRemises, range: { du: '2026-12-01', au: '2026-12-31' } }), 0);
   test('avec des espèces : le solde est montré (360 €)', /360 €/.test(hv));
@@ -196,7 +196,16 @@ essai('espèces sans tournée', () => {
   test('créée le 12, livrée le 14 : comptée (120) — elle disparaissait avec la date de la commande', o.montant === 120, o);
   test('date impossible (créée le 14, livrée le 13) et sans date : PAS comptées, signalées « à vérifier » (70 + 40, 2 commandes)', o.aVerifier === 110 && o.nbAVerifier === 2, o);
   const h = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), o);
-  test('Caisse générale : Collectées 120 €, anomalie « sans tournée associée », ligne « à vérifier » 110 €', />120 €</.test(h) && /sans tournée associée/.test(h) && /110 €/.test(h) && /à vérifier/.test(h), h);
+  test('Caisse générale : anomalie « 120 € d\'espèces sans tournée associée », ligne « à vérifier » 110 €', /120 € d'espèces sans tournée associée/.test(h) && /sans tournée associée/.test(h) && /110 €/.test(h) && /à vérifier/.test(h), h);
+  test('v7.5.244 simplifié : seulement « En caisse » et « Chez le livreur » ; plus de « Collectées », « Pris chez les clients », « Remis et validé » ni « caisse OK »', /En caisse/.test(h) && /Chez le livreur/.test(h) && !/Collectées|Pris chez les clients|Remis et validé|caisse OK/.test(h), h);
+  { const txt = (x) => String(x).replace(/<[^>]*>/g, ' ').replace(/'\s*\+\s*'/g, '');
+    const montants = (x) => (txt(x).match(/\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?\s*€/g) || []);
+    const hSans = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), { montant: 0, aVerifier: 0, nbAVerifier: 0 });
+    test('v7.5.244 comportement retenu : SANS anomalie, EXACTEMENT deux montants (En caisse, Chez le livreur) et aucune alerte', montants(hSans).length === 2 && !/Anomalie|à vérifier/.test(txt(hSans)), montants(hSans));
+    test('v7.5.244 comportement retenu : AVEC anomalie, les deux montants restent et une alerte nommée s\'ajoute (jamais masquée)', montants(h).length > 2 && /Anomalie détectée/.test(txt(h)) && /En caisse/.test(h) && /Chez le livreur/.test(h), montants(h)); }
+  { const tD = (x) => String(x).replace(/<[^>]*>/g, ' ').replace(/'\s*\+\s*'/g, ''); const mD = (x) => (tD(x).match(/\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?\s*€/g) || []);
+    const hDep = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [{ id: 'D1', livreur: 'CAISSE', modePaie: 'Espèces', montant: 30, date: '2026-12-20' }, { id: 'D2', livreur: 'CAISSE', modePaie: 'CB', montant: 25, date: '2026-12-20' }], remises: {} }), { montant: 0, aVerifier: 0, nbAVerifier: 0 });
+    test('v7.5.244 : une caisse SANS anomalie mais AVEC dépenses (espèces et CB) affiche toujours EXACTEMENT deux montants', mD(hDep).length === 2 && !/Dép\. /.test(tD(hDep)), mD(hDep)); }
   test('ancien appel avec un nombre : toujours accepté', /50 €/.test(b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 50)));
   const src = extraireBloc('function finRender()', '} // fin finRender');
   test('finRender : espèces sans tournée par caisseEspecesOrphelines (plus de filtre sur la date de la commande)', /caisseEspecesOrphelines\(/.test(src) && !/caisseCompte\(c\.date\)/.test(src));
