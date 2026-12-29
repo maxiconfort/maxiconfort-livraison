@@ -18998,10 +18998,16 @@ function argentDehorsHtml(valeur, maintenantMs, auj) {
       '<div style="font-size:11px;color:' + (ev.perime ? '#A65A00' : 'var(--t3)') + ';padding-top:6px">' + (ev.perime ? '⚠️ Relevé ancien' : 'Relevé') + ' de la page Commandes de Leboncoin du ' + quand + '.</div>' +
       (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' ligne' + (ev.aVerifier.length > 1 ? 's' : '') + ' du relevé non comptée' + (ev.aVerifier.length > 1 ? 's' : '') + ' : ' + _argentEchappe(argentRaisonsTexte(ev.aVerifier)) + '.</div>' : '');
   }
+  // v7.5.246 : une carte (macaron) par marketplace, comme « En caisse » ; Leboncoin = total relevé, les autres « à brancher »
+  var carte = function(nom, val, note, actif) { return '<div style="background:' + (actif ? '#EAF1FB' : 'var(--bg2)') + ';border:1.5px ' + (actif ? 'solid #3B6FB6' : 'dashed var(--brd)') + ';border-radius:14px;padding:12px 14px"><div style="font-size:12px;font-weight:700;color:' + (actif ? '#2A558F' : 'var(--t3)') + '">' + nom + '</div><div style="font-size:' + (actif ? '24' : '15') + 'px;font-weight:800;margin:4px 0;color:' + (actif ? '#2A558F' : 'var(--t3)') + '">' + val + '</div><div style="font-size:11px;color:var(--t3)">' + note + '</div></div>'; };
+  var cartes = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px">' +
+    carte('🟠 Leboncoin', ev.ok ? fr(ev.total) : '?', 'à recevoir par virement', true) +
+    carte('TikTok Shop', 'à brancher', 'pas encore relié', false) + carte('Cdiscount', 'à brancher', 'pas encore relié', false) +
+    carte('Amazon', 'à brancher', 'pas encore relié', false) + carte('ManoMano', 'à brancher', 'pas encore relié', false) + '</div>';
   return _argentDernierHtml = '<div id="argentDehorsBloc" style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
     '<div style="font-size:16px;font-weight:800;margin-bottom:2px">🌐 Dehors chez les marketplaces</div>' +
     '<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Pas en espèces : ce qui doit encore arriver par virement sur le compte. Leboncoin : chiffres lus sur sa page Commandes (« Paiement en attente » et date de versement), sans commission.</div>' +
-    corps + vide('TikTok Shop') + vide('Cdiscount') + vide('Amazon') + vide('ManoMano') +
+    cartes + corps +
   '</div>';
 }
 // (revue native Codex sur 562d03f) le relevé est RELU à chaque affichage des finances (ouverture, « Actualiser », rafraîchissement) :
