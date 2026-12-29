@@ -48,40 +48,64 @@ test('stkRender utilise stkAlertesHtml avec la liste du dropshipping', /stk-aler
 test('le KPI « Ruptures » ne compte plus le dropshipping', /const ruptures = physiques\.filter\(p => p\.stock === 0 && !_stkDrop\.ids\[p\.id\]\)\.length/.test(html));
 test('relecture du dropshipping : table drop_produits seulement (colonnes produit_id, actif)', /dropLire\('drop_produits', 'select=produit_id,actif'\)/.test(html));
 
-console.log('\n5. RELECTURE DU DROPSHIPPING (succès, désactivation, échec, page laissée ouverte, limite 5 min)');
+console.log('\n5. RELECTURE DU DROPSHIPPING (horloge simulée : calendrier RÉEL du chargement et des échéances)');
+// Les minuteries et les réponses de la base passent par la même horloge : aucune date de lecture n'est modifiée à la main.
+function banc() {
+  let t0 = 1000000, n = 0, file = [];
+  const b = { lectures: [], rendus: 0, latence: 100, rep: [{ produit_id: 'd1', actif: true }, { produit_id: 'd2', actif: false }], mode: 'ok', el: { offsetParent: {} } };
+  const poser = (f, ms) => { file.push({ id: ++n, a: t0 + ms, f }); return n; };
+  const c = vm.createContext({
+    Date: { now: () => t0 }, setTimeout: poser, clearTimeout: (id) => { file = file.filter((x) => x.id !== id); },
+    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : null) },
+    stkRender: () => { b.rendus++; vm.runInContext('stkChargerDrop()', c); },
+    dropLire: () => { b.lectures.push(t0); const rep = b.rep, mode = b.mode;
+      return new Promise((ok2, non) => { if (mode === 'muet') return; poser(() => (mode === 'rejet' ? non(new Error('x')) : ok2(mode === 'echec' ? null : rep)), b.latence); }); }
+  });
+  vm.runInContext(html.slice(i, j), c);
+  const vider = () => new Promise((r) => setImmediate(r));
+  b.t = () => t0; b.enAttente = () => file.length;
+  b.ouvrir = async () => { vm.runInContext('stkChargerDrop()', c); await vider(); };
+  b.avancer = async (ms) => { const fin = t0 + ms; for (;;) { file.sort((x, y) => x.a - y.a || x.id - y.id); if (!file.length || file[0].a > fin) break; const x = file.shift(); t0 = x.a; x.f(); await vider(); } t0 = fin; await vider(); };
+  b.ids = () => JSON.stringify(vm.runInContext('_stkDrop.ids', c));
+  return b;
+}
 (async () => {
-  const c2 = vm.createContext({ Date, _calls: 0 });
-  let rep = [{ produit_id: 'd1', actif: true }, { produit_id: 'd2', actif: false }], rendus = 0, echec = false;
-  c2.dropLire = () => { c2._calls++; return echec ? Promise.resolve(null) : Promise.resolve(rep); };
-  c2.stkRender = () => { rendus++; };
-  const el = { offsetParent: {} }; c2.document = { getElementById: (id) => (id === 'stk-alertes-wrap' ? el : null) };
-  const mins = []; c2.setInterval = (f, ms) => { mins.push([f, ms]); return mins.length; };
-  vm.runInContext(html.slice(i, j), c2);
-  const lire = async () => { vm.runInContext('stkChargerDrop()', c2); await new Promise((r) => setTimeout(r, 20)); };
-  const vieillir = () => vm.runInContext('_stkDrop.at = Date.now() - 301000', c2);
-  const ids = () => JSON.stringify(vm.runInContext('_stkDrop.ids', c2));
-  await lire();
-  test('première lecture : seules les fiches ACTIVES sont retenues, page redessinée', c2._calls === 1 && ids() === '{"d1":true}' && rendus === 1);
-  await lire();
-  test('relecture dans les 5 minutes : aucune nouvelle lecture', c2._calls === 1);
-  vm.runInContext('_stkDrop.at = Date.now() - 299000', c2); await lire();
-  test('encore 299 s après la dernière lecture : toujours aucune nouvelle lecture (la limite est bien 5 minutes)', c2._calls === 1);
-  vieillir(); rep = [{ produit_id: 'd1', actif: false }]; await lire();
-  test('référence DÉSACTIVÉE dans la base : retirée de la liste, page redessinée (reclassée en rupture)', ids() === '{}' && rendus === 2);
-  vieillir(); rep = [{ produit_id: 'd1', actif: true }]; await lire();
-  test('référence réactivée : de nouveau classée dropshipping', ids() === '{"d1":true}' && rendus === 3);
-  vieillir(); echec = true; await lire();
-  test('lecture en échec APRÈS un succès : liste VIDÉE et page redessinée (retour au classement d\'avant)', ids() === '{}' && rendus === 4);
-  vieillir(); echec = false; rep = [{ produit_id: 'd1', actif: true }]; await lire();
-  test('retour du réseau : liste reconstruite', ids() === '{"d1":true}' && rendus === 5);
-  vm.runInContext('stkMinuteur(); stkMinuteur();', c2);
-  test('minuteur : un seul, toutes les 5 minutes', mins.length === 1 && mins[0][1] === 300000);
-  vieillir(); rep = []; const nAv = c2._calls; mins[0][0](); await new Promise((r) => setTimeout(r, 20));
-  test('page Stock laissée ouverte : le minuteur relit et la désactivation est prise en compte sans action de l\'utilisateur', c2._calls === nAv + 1 && ids() === '{}');
-  el.offsetParent = null; vieillir(); const nM = c2._calls; mins[0][0]();
-  test('page Stock non affichée : le minuteur ne lit rien', c2._calls === nM);
-  c2.document = { getElementById: () => null }; vieillir(); mins[0][0]();
-  test('page absente : rien non plus', c2._calls === nM);
+  let b = banc(); const d = b.t(); await b.ouvrir(); await b.avancer(100);
+  test('première lecture : seules les fiches ACTIVES sont retenues, page redessinée', b.lectures.length === 1 && b.ids() === '{"d1":true}' && b.rendus === 1);
+  b.rep = [{ produit_id: 'd1', actif: false }];
+  await b.avancer(299999);
+  test('juste avant 5 min après la FIN de la lecture : aucune nouvelle lecture', b.lectures.length === 1, b.lectures);
+  await b.avancer(1);
+  test('5 min après la fin de la lecture : relue À CE MOMENT, pas au tour suivant (10 min)', b.lectures.length === 2 && b.lectures[1] === d + 100 + 300000, b.lectures);
+  await b.avancer(100);
+  test('référence DÉSACTIVÉE : prise en compte sans action de l\'utilisateur (reclassée en rupture)', b.ids() === '{}' && b.rendus === 2);
+  await b.avancer(3600000);
+  test('page ouverte une heure de plus : une lecture toutes les 5 min, aucun tour sauté', b.lectures.slice(1).every((x, k2) => x - b.lectures[k2] === 300100) && b.lectures.length === 13, b.lectures.length);
+  test('une seule échéance en attente', b.enAttente() === 1, b.enAttente());
+
+  b = banc(); await b.ouvrir(); await b.ouvrir(); await b.avancer(100); await b.ouvrir(); await b.avancer(200000); await b.ouvrir();
+  test('redessins pendant ou après la lecture : aucune lecture en plus', b.lectures.length === 1);
+
+  for (const mode of ['echec', 'rejet']) {
+    b = banc(); await b.ouvrir(); await b.avancer(100); b.mode = mode; await b.avancer(300100);
+    test('lecture en ' + mode + ' APRÈS un succès : liste VIDÉE et page redessinée', b.ids() === '{}' && b.rendus === 2);
+    b.mode = 'ok'; await b.avancer(300100);
+    test('après ' + mode + ' : relue 5 min plus tard, liste reconstruite', b.ids() === '{"d1":true}' && b.lectures.length === 3);
+  }
+
+  b = banc(); await b.ouvrir(); await b.avancer(100); b.mode = 'muet'; await b.avancer(300000 + 60000);
+  test('base qui ne répond jamais : abandon après 1 min, liste vidée', b.lectures.length === 2 && b.ids() === '{}');
+  b.mode = 'ok'; await b.avancer(300100);
+  test('puis relecture normale 5 min plus tard (jamais bloquée)', b.lectures.length === 3 && b.ids() === '{"d1":true}');
+  b = banc(); b.latence = 90000; await b.ouvrir(); await b.avancer(90000);
+  test('réponse arrivée après l\'abandon : ignorée', b.ids() === '{}' && b.rendus === 0);
+
+  b = banc(); await b.ouvrir(); await b.avancer(100); b.el.offsetParent = null; await b.avancer(3600000);
+  test('page Stock non affichée : rien n\'est lu', b.lectures.length === 1);
+  b.el.offsetParent = {}; await b.avancer(30000);
+  test('page de nouveau affichée : relue sous 30 s', b.lectures.length === 2);
+  const el = b.el; b.el = null; await b.avancer(900000);
+  test('élément absent : rien n\'est lu, aucune erreur', b.lectures.length === 2 && !!el);
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })();

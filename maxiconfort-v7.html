@@ -20630,7 +20630,7 @@ async function stkActualiser() {
 // STOCK-CARTES — v7.5.248 : alertes du stock en trois cartes REPLIÉES (ruptures à réapprovisionner, stock bas, dropshipping en gris sans alerte).
 // Aucun calcul de stock modifié : seul l'AFFICHAGE change. Le dropshipping (achat au jour le jour) n'a pas de stock : « 0 » y est normal.
 var _stkOuverts = { rup: false, bas: false, drop: false };   // état des cartes, conservé quand la page se redessine (recherche, filtre)
-var _stkDrop = { ids: {}, at: 0, enCours: false };           // fiches en dropshipping actif (table drop_produits), relues au plus toutes les 5 min
+var _stkDrop = { ids: {}, at: 0, enCours: false, seq: 0 };           // fiches en dropshipping actif (table drop_produits), relues au plus toutes les 5 min
 function stkEchappe(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function stkAlertesHtml(alertes, dropIds, ouverts) {
   dropIds = dropIds || {}; ouverts = ouverts || {};
@@ -20656,25 +20656,31 @@ function stkChargerDrop() {
   var n = Date.now();
   if (_stkDrop.enCours || (_stkDrop.at && n - _stkDrop.at < 300000) || typeof dropLire !== 'function') return;
   _stkDrop.enCours = true;
-  var appliquer = function(ids) {
+  var seq = ++_stkDrop.seq;
+  var finir = function(rows) {
+    if (seq !== _stkDrop.seq || !_stkDrop.enCours) return;   // réponse arrivée trop tard (lecture déjà abandonnée) : ignorée
+    _stkDrop.enCours = false; _stkDrop.at = Date.now();
+    stkProgrammer(300000, stkRelire);                        // prochaine lecture : 5 min après la FIN de celle-ci
+    // lecture en échec : la liste est VIDÉE (retour au classement d'avant, rupture / stock bas) plutôt que de garder une liste peut-être périmée
+    var ids = {}; if (Array.isArray(rows)) rows.forEach(function(r) { if (r && r.actif) ids[r.produit_id] = true; });
     var avant = JSON.stringify(_stkDrop.ids); _stkDrop.ids = ids;
     if (JSON.stringify(ids) !== avant) { try { stkRender(); } catch(e) {} }
   };
-  dropLire('drop_produits', 'select=produit_id,actif').then(function(rows) {
-    _stkDrop.enCours = false; _stkDrop.at = Date.now();
-    // lecture en échec : la liste est VIDÉE (retour au classement d'avant, rupture / stock bas) plutôt que de garder une liste peut-être périmée
-    if (!Array.isArray(rows)) { appliquer({}); return; }
-    var ids = {}; rows.forEach(function(r) { if (r && r.actif) ids[r.produit_id] = true; });
-    appliquer(ids);
-  }, function() { _stkDrop.enCours = false; _stkDrop.at = Date.now(); appliquer({}); });
+  stkProgrammer(60000, function() { finir(null); });         // lecture sans réponse après 1 min : comptée comme un échec, sinon plus aucune relecture
+  dropLire('drop_produits', 'select=produit_id,actif').then(finir, function() { finir(null); });
 }
-// page Stock laissée ouverte : la liste du dropshipping est relue toutes les 5 minutes (un seul minuteur, sans effet quand la page n'est pas à l'écran)
-var _stkMinuteur = null;
-function stkMinuteur() {
-  if (_stkMinuteur || typeof setInterval !== 'function') return;
-  _stkMinuteur = setInterval(function() {
-    try { var el = typeof document !== 'undefined' && document.getElementById('stk-alertes-wrap'); if (el && el.offsetParent !== null) stkChargerDrop(); } catch(e) {}
-  }, 300000);
+// page Stock laissée ouverte : UNE seule échéance à la fois, reprogrammée à la fin de chaque lecture (pas de minuteur fixe, qui tombait
+// juste avant les 5 minutes et sautait un tour sur deux). Page non affichée : rien n'est lu, on regarde seulement à nouveau 30 s plus tard.
+var _stkEcheance = null;
+function stkProgrammer(ms, action) {
+  if (typeof setTimeout !== 'function') return;
+  if (_stkEcheance !== null) clearTimeout(_stkEcheance);
+  _stkEcheance = setTimeout(function() { _stkEcheance = null; action(); }, ms);
+}
+function stkRelire() {
+  var el = document.getElementById('stk-alertes-wrap');
+  if (!el || el.offsetParent === null) { stkProgrammer(30000, stkRelire); return; }
+  _stkDrop.at = 0; stkChargerDrop();
 }
 // STOCK-CARTES-FIN
 
@@ -20699,7 +20705,7 @@ function stkRender() {
   const physiques  = visibles.filter(p => !estVirtuel(p));
   const dispo    = physiques.filter(p => p.stock > p.seuil).length;
   const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil).length;
-  try { stkChargerDrop(); stkMinuteur(); } catch(e) {}
+  try { stkChargerDrop(); } catch(e) {}
   const ruptures = physiques.filter(p => p.stock === 0 && !_stkDrop.ids[p.id]).length;   // v7.5.248 : le dropshipping à 0 n'est pas une rupture
   var _gstk_kpi_total=document.getElementById('stk-kpi-total'); if(_gstk_kpi_total) _gstk_kpi_total.textContent=total;
 
