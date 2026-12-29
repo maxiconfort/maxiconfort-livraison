@@ -31,7 +31,16 @@ test('le clic met à jour l\'état partagé', (() => { ctx._stkOuverts.rup = fal
 
 console.log('\n3. SÛRETÉ');
 test('nom ou identifiant piégé : échappé, aucun HTML injecté', (() => { const x = rendre([P("x'\"<b>", '<img src=x onerror=alert(1)>', 0, 2)], {}, {}); return !/<img/.test(x) && !/<b>/.test(x) && /&lt;img/.test(x); })());
-test('bouton « Ajuster » : appelle ouvrirAjustement avec l\'identifiant', /ouvrirAjustement\('a1'\)/.test(h));
+test('bouton « Ajuster » : l\'identifiant passe par data-id, AUCUN JavaScript construit avec lui', /data-id="a1" onclick="ouvrirAjustement\(this\.dataset\.id\)"/.test(h));
+test('identifiant piégé : absent de tout attribut onclick, et le clic reçoit la valeur BRUTE (décodée) sans sortir de la chaîne', (() => {
+  const piege = "x');alert(1);('"; const x = rendre([P(piege, 'Fiche fictive', 0, 2)], {}, {});
+  const onclicks = x.match(/onclick="[^"]*"/g) || [];
+  const m = /data-id="([^"]*)" onclick="([^"]*)"/.exec(x); if (!m) return false;
+  const decode = (v) => v.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  let recu = null; const c3 = vm.createContext({ ouvrirAjustement: (v) => { recu = v; } });
+  vm.runInContext('(function(){ ' + decode(m[2]) + ' }).call({ dataset: { id: ' + JSON.stringify(decode(m[1])) + ' } })', c3);
+  return onclicks.every((o) => !o.includes('alert')) && recu === piege;
+})());
 test('plus de gros bouton « Réapprovisionner » répété à chaque ligne', !/Réapprovisionner<\/button>/.test(h));
 
 console.log('\n4. DANS L\'APPLI');
@@ -39,20 +48,38 @@ test('stkRender utilise stkAlertesHtml avec la liste du dropshipping', /stk-aler
 test('le KPI « Ruptures » ne compte plus le dropshipping', /const ruptures = physiques\.filter\(p => p\.stock === 0 && !_stkDrop\.ids\[p\.id\]\)\.length/.test(html));
 test('relecture du dropshipping : table drop_produits seulement (colonnes produit_id, actif)', /dropLire\('drop_produits', 'select=produit_id,actif'\)/.test(html));
 
-console.log('\n5. RELECTURE DU DROPSHIPPING');
+console.log('\n5. RELECTURE DU DROPSHIPPING (succès, désactivation, échec, page laissée ouverte)');
 (async () => {
   const c2 = vm.createContext({ Date, _calls: 0 });
   let rep = [{ produit_id: 'd1', actif: true }, { produit_id: 'd2', actif: false }], rendus = 0, echec = false;
-  c2.dropLire = (t, q) => { c2._calls++; return echec ? Promise.resolve(null) : Promise.resolve(rep); };
+  c2.dropLire = () => { c2._calls++; return echec ? Promise.resolve(null) : Promise.resolve(rep); };
   c2.stkRender = () => { rendus++; };
+  const el = { offsetParent: {} }; c2.document = { getElementById: (id) => (id === 'stk-alertes-wrap' ? el : null) };
+  const mins = []; c2.setInterval = (f, ms) => { mins.push([f, ms]); return mins.length; };
   vm.runInContext(html.slice(i, j), c2);
-  vm.runInContext('stkChargerDrop()', c2); await new Promise((r) => setTimeout(r, 20));
-  test('première lecture : seules les fiches ACTIVES sont retenues, page redessinée', c2._calls === 1 && JSON.stringify(vm.runInContext('_stkDrop.ids', c2)) === '{"d1":true}' && rendus === 1);
-  vm.runInContext('stkChargerDrop()', c2); await new Promise((r) => setTimeout(r, 20));
-  test('relecture dans les 5 minutes : aucune nouvelle lecture', c2._calls === 1);
-  vm.runInContext('_stkDrop.at = Date.now() - 301000', c2); echec = true;
-  vm.runInContext('stkChargerDrop()', c2); await new Promise((r) => setTimeout(r, 20));
-  test('lecture en échec : on garde la liste connue, pas de redessin', c2._calls === 2 && JSON.stringify(vm.runInContext('_stkDrop.ids', c2)) === '{"d1":true}' && rendus === 1);
+  const lire = async () => { vm.runInContext('stkChargerDrop()', c2); await new Promise((r) => setTimeout(r, 20)); };
+  const vieillir = () => vm.runInContext('_stkDrop.at = Date.now() - 61000', c2);
+  const ids = () => JSON.stringify(vm.runInContext('_stkDrop.ids', c2));
+  await lire();
+  test('première lecture : seules les fiches ACTIVES sont retenues, page redessinée', c2._calls === 1 && ids() === '{"d1":true}' && rendus === 1);
+  await lire();
+  test('relecture dans la minute : aucune nouvelle lecture', c2._calls === 1);
+  vieillir(); rep = [{ produit_id: 'd1', actif: false }]; await lire();
+  test('référence DÉSACTIVÉE dans la base : retirée de la liste, page redessinée (reclassée en rupture)', ids() === '{}' && rendus === 2);
+  vieillir(); rep = [{ produit_id: 'd1', actif: true }]; await lire();
+  test('référence réactivée : de nouveau classée dropshipping', ids() === '{"d1":true}' && rendus === 3);
+  vieillir(); echec = true; await lire();
+  test('lecture en échec APRÈS un succès : liste VIDÉE et page redessinée (retour au classement d\'avant)', ids() === '{}' && rendus === 4);
+  vieillir(); echec = false; rep = [{ produit_id: 'd1', actif: true }]; await lire();
+  test('retour du réseau : liste reconstruite', ids() === '{"d1":true}' && rendus === 5);
+  vm.runInContext('stkMinuteur(); stkMinuteur();', c2);
+  test('minuteur : un seul, toutes les minutes', mins.length === 1 && mins[0][1] === 60000);
+  vieillir(); rep = []; const nAv = c2._calls; mins[0][0](); await new Promise((r) => setTimeout(r, 20));
+  test('page Stock laissée ouverte : le minuteur relit et la désactivation est prise en compte sans action de l\'utilisateur', c2._calls === nAv + 1 && ids() === '{}');
+  el.offsetParent = null; vieillir(); const nM = c2._calls; mins[0][0]();
+  test('page Stock non affichée : le minuteur ne lit rien', c2._calls === nM);
+  c2.document = { getElementById: () => null }; vieillir(); mins[0][0]();
+  test('page absente : rien non plus', c2._calls === nM);
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })();
