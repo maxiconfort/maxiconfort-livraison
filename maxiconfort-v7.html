@@ -18856,18 +18856,19 @@ function caisseGeneraleHtmlDe(tot, orph) {
       '<div style="font-weight:800;color:#A65A00;margin-bottom:2px">⚠️ ' + fr(aVerif) + ' d\'espèces à vérifier (' + nbVerif + ' commande' + (nbVerif > 1 ? 's' : '') + ' sans tournée, NON comptées)</div>' +
       '<div style="color:var(--t2)">Date de livraison absente, ou antérieure à la création de la commande : impossible de savoir si elles concernent la caisse depuis le ' + caisseDepartTexte(tot.depart) + '.</div>' +
     '</div>' : '') +
-    '<div style="background:' + (sa.negatif ? 'var(--red)' : 'var(--green)') + ';border-radius:12px;padding:14px;display:flex;justify-content:space-between;align-items:center">' +
-      '<div style="color:#fff">' +
-        '<div style="font-size:14px;font-weight:700">' + '💰 En caisse' + '</div>' +
-                '<div style="font-size:11px;opacity:0.9">depuis le ' + caisseDepartTexte(tot.depart) + '</div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+      '<div style="background:' + (sa.negatif ? 'var(--red)' : 'var(--green)') + ';border-radius:14px;padding:16px;color:#fff">' +
+        '<div style="font-size:13px;font-weight:700">💰 En caisse</div>' +
+        '<div style="font-size:28px;font-weight:900;margin:4px 0">' + sa.texte + '</div>' +
+        '<div style="font-size:11px;opacity:0.9">espèces, depuis le ' + caisseDepartTexte(tot.depart) + '</div>' +
       '</div>' +
-      '<div style="color:#fff;font-size:24px;font-weight:900">' + sa.texte + '</div>' +
+      '<div style="background:' + (att > 0 ? '#FFF4E5' : 'var(--bg2)') + ';border-radius:14px;padding:16px' + (att > 0 ? ';border:2px dashed var(--orange)' : '') + '" title="Espèces de tournées non encore validées (le livreur doit remettre l\'enveloppe)">' +
+        '<div style="font-size:13px;font-weight:700;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + '">📦 Chez le livreur</div>' +
+        '<div style="font-size:28px;font-weight:900;margin:4px 0;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + '">' + fr(att) + '</div>' +
+        '<div style="font-size:11px;color:var(--t3)">espèces à déposer</div>' +
+      '</div>' +
     '</div>' +
     (sa.negatif ? '<div style="color:var(--red);font-size:12px;font-weight:700;margin-top:8px">' + sa.alerte + '</div>' : '') +
-    '<div style="background:' + (att > 0 ? '#FFF4E5' : 'var(--bg2)') + ';border-radius:12px;padding:14px;margin-top:10px;display:flex;justify-content:space-between;align-items:center' + (att > 0 ? ';border:2px dashed var(--orange)' : '') + '" title="Espèces de tournées non encore validées (le livreur doit remettre l\'enveloppe)">' +
-      '<div><div style="font-size:14px;font-weight:700;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + '">📦 Chez le livreur</div><div style="font-size:11px;color:var(--t3)">à récupérer, tournées non validées</div></div>' +
-      '<div style="font-size:24px;font-weight:900;color:' + (att > 0 ? 'var(--orange)' : 'var(--t3)') + '">' + fr(att) + '</div>' +
-    '</div>' +
   '</div>';
 }
 // CAISSE-DEPART-FIN
@@ -18998,8 +18999,8 @@ function argentDehorsHtml(valeur, maintenantMs, auj) {
       (ev.aVerifier.length ? '<div style="margin-top:8px;font-size:12px;color:#A65A00;background:#FFF4E5;border-radius:8px;padding:8px">⚠️ ' + ev.aVerifier.length + ' ligne' + (ev.aVerifier.length > 1 ? 's' : '') + ' du relevé non comptée' + (ev.aVerifier.length > 1 ? 's' : '') + ' : ' + _argentEchappe(argentRaisonsTexte(ev.aVerifier)) + '.</div>' : '');
   }
   return _argentDernierHtml = '<div id="argentDehorsBloc" style="background:var(--card);border:1.5px solid var(--brd);border-radius:16px;padding:18px;margin-bottom:12px">' +
-    '<div style="font-size:16px;font-weight:800;margin-bottom:2px">Argent dehors</div>' +
-    '<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Ce que les marketplaces doivent encore verser. Leboncoin : chiffres lus sur sa page Commandes (« Paiement en attente » et date de versement), sans commission.</div>' +
+    '<div style="font-size:16px;font-weight:800;margin-bottom:2px">🌐 Dehors chez les marketplaces</div>' +
+    '<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Pas en espèces : ce qui doit encore arriver par virement sur le compte. Leboncoin : chiffres lus sur sa page Commandes (« Paiement en attente » et date de versement), sans commission.</div>' +
     corps + vide('TikTok Shop') + vide('Cdiscount') + vide('Amazon') + vide('ManoMano') +
   '</div>';
 }

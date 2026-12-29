@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════════════════
 // MAXICONFORT LIVRAISON PRO - SERVICE WORKER
+// v7.5.245 - Caisse generale en trois encarts (retour de Borhen 29/12) : En caisse (especes), Chez le livreur (a deposer), Dehors chez les marketplaces (virement, pas en especes) ; aucun calcul modifie
 // v7.5.244 - Caisse generale simplifiee (demande de Borhen 28/12) : deux chiffres seulement, « En caisse » et « Chez le livreur » ; plus de total collecte ; aucun calcul modifie
 // v7.5.243 - Commande livree corrigee par l administrateur : l appli le dit et propose de resynchroniser pieces, stock et arret de la tournee (migration 057)
 // v7.5.241 - Point de caisse : bouton « J ai rembourse X euros au livreur » quand les depenses depassent les especes (la caisse generale baisse, une seule fois)
@@ -96,7 +97,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-244';
+const CACHE_VERSION = 'maxiconfort-v7-5-245';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)
