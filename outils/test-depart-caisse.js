@@ -206,6 +206,8 @@ essai('espèces sans tournée', () => {
   { const tD = (x) => String(x).replace(/<[^>]*>/g, ' ').replace(/'\s*\+\s*'/g, ''); const mD = (x) => (tD(x).match(/\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?\s*€/g) || []);
     const hDep = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [{ id: 'D1', livreur: 'CAISSE', modePaie: 'Espèces', montant: 30, date: '2026-12-20' }, { id: 'D2', livreur: 'CAISSE', modePaie: 'CB', montant: 25, date: '2026-12-20' }], remises: {} }), { montant: 0, aVerifier: 0, nbAVerifier: 0 });
     test('v7.5.244 : une caisse SANS anomalie mais AVEC dépenses (espèces et CB) affiche toujours EXACTEMENT deux montants', mD(hDep).length === 2 && !/Dép\. /.test(tD(hDep)), mD(hDep)); }
+  { const hG = b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), { montant: 0, aVerifier: 0, nbAVerifier: 0 });
+    test('v7.5.245 : deux encarts côte à côte (En caisse, Chez le livreur) dans une grille à deux colonnes', /grid-template-columns:1fr 1fr/.test(hG) && /💰 En caisse/.test(hG) && /📦 Chez le livreur/.test(hG)); }
   test('ancien appel avec un nombre : toujours accepté', /50 €/.test(b.caisseGeneraleHtmlDe(b.caisseTotaux({ tournees: [], depenses: [], remises: {} }), 50)));
   const src = extraireBloc('function finRender()', '} // fin finRender');
   test('finRender : espèces sans tournée par caisseEspecesOrphelines (plus de filtre sur la date de la commande)', /caisseEspecesOrphelines\(/.test(src) && !/caisseCompte\(c\.date\)/.test(src));
