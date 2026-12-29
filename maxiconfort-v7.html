@@ -20627,6 +20627,45 @@ async function stkActualiser() {
   stkRender();
 }
 
+// STOCK-CARTES — v7.5.248 : alertes du stock en trois cartes REPLIÉES (ruptures à réapprovisionner, stock bas, dropshipping en gris sans alerte).
+// Aucun calcul de stock modifié : seul l'AFFICHAGE change. Le dropshipping (achat au jour le jour) n'a pas de stock : « 0 » y est normal.
+var _stkOuverts = { rup: false, bas: false, drop: false };   // état des cartes, conservé quand la page se redessine (recherche, filtre)
+var _stkDrop = { ids: {}, at: 0, enCours: false };           // fiches en dropshipping actif (table drop_produits), relues au plus toutes les 5 min
+function stkEchappe(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function stkAlertesHtml(alertes, dropIds, ouverts) {
+  dropIds = dropIds || {}; ouverts = ouverts || {};
+  var rup = [], bas = [], drop = [];
+  (alertes || []).forEach(function(p) { if (dropIds[p.id]) drop.push(p); else if (p.stock === 0) rup.push(p); else bas.push(p); });
+  var ligne = function(p) {
+    return '<div style="display:flex;align-items:center;gap:10px;padding:6px 4px;border-top:1px solid var(--brd);font-size:12px"><span style="flex:1;color:var(--text)">' + stkEchappe(p.nom) + '</span>' +
+      '<span style="color:var(--t3);white-space:nowrap">' + p.stock + ' · seuil ' + p.seuil + '</span>' +
+      '<button onclick="ouvrirAjustement(\'' + stkEchappe(p.id) + '\')" style="padding:3px 9px;border-radius:8px;border:1px solid var(--brd);background:var(--card);color:var(--t2);font-size:11px;font-weight:700;font-family:var(--font);cursor:pointer">Ajuster</button></div>';
+  };
+  var carte = function(cle, titre, liste, fond, bord, coul, note) {
+    if (!liste.length) return '';
+    return '<details' + (ouverts[cle] ? ' open' : '') + ' style="background:' + fond + ';border:1.5px solid ' + bord + ';border-radius:14px;padding:10px 14px;margin-bottom:8px">' +
+      '<summary onclick="_stkOuverts.' + cle + ' = !this.parentNode.open" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:13px;font-weight:800;color:' + coul + '">' +
+      '<span>' + titre + '</span><span>' + liste.length + ' ▾</span></summary>' +
+      (note ? '<div style="font-size:11px;color:var(--t3);padding:6px 4px">' + note + '</div>' : '') + liste.map(ligne).join('') + '</details>';
+  };
+  return carte('rup', '❌ Ruptures à réapprovisionner', rup, 'var(--rl)', 'var(--red)', 'var(--rd)', '') +
+         carte('bas', '⚠️ Stock bas', bas, 'var(--ol)', 'var(--orange)', 'var(--od)', '') +
+         carte('drop', '🌐 Dropshipping — acheté au jour le jour', drop, 'var(--bg2)', 'var(--brd)', 'var(--t3)', 'Pas de stock : « 0 » est normal, le livreur achète chez le fournisseur le jour de la livraison.');
+}
+function stkChargerDrop() {
+  var n = Date.now();
+  if (_stkDrop.enCours || (_stkDrop.at && n - _stkDrop.at < 300000) || typeof dropLire !== 'function') return;
+  _stkDrop.enCours = true;
+  dropLire('drop_produits', 'select=produit_id,actif').then(function(rows) {
+    _stkDrop.enCours = false; _stkDrop.at = Date.now();
+    if (!Array.isArray(rows)) return;               // lecture en échec : on garde ce qu'on a (aucune fiche marquée dropshipping au départ)
+    var ids = {}; rows.forEach(function(r) { if (r && r.actif) ids[r.produit_id] = true; });
+    var avant = JSON.stringify(_stkDrop.ids); _stkDrop.ids = ids;
+    if (JSON.stringify(ids) !== avant) { try { stkRender(); } catch(e) {} }
+  }, function() { _stkDrop.enCours = false; _stkDrop.at = Date.now(); });
+}
+// STOCK-CARTES-FIN
+
 // ── Render principal ──
 function stkRender() {
   try { produitsRefusesAfficher(); } catch(e) {} // v7.5.192 : bouton « Relancer » des fiches refusées
@@ -20648,7 +20687,8 @@ function stkRender() {
   const physiques  = visibles.filter(p => !estVirtuel(p));
   const dispo    = physiques.filter(p => p.stock > p.seuil).length;
   const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil).length;
-  const ruptures = physiques.filter(p => p.stock === 0).length;
+  try { stkChargerDrop(); } catch(e) {}
+  const ruptures = physiques.filter(p => p.stock === 0 && !_stkDrop.ids[p.id]).length;   // v7.5.248 : le dropshipping à 0 n'est pas une rupture
   var _gstk_kpi_total=document.getElementById('stk-kpi-total'); if(_gstk_kpi_total) _gstk_kpi_total.textContent=total;
 
   var _gstk_kpi_dispo=document.getElementById('stk-kpi-dispo'); if(_gstk_kpi_dispo) _gstk_kpi_dispo.textContent=dispo;
@@ -20659,20 +20699,7 @@ function stkRender() {
 
   // Alertes visuelles
   const alertList = visibles.filter(p => !estVirtuel(p) && p.stock <= p.seuil);
-  document.getElementById('stk-alertes-wrap').innerHTML = alertList.length
-    ? alertList.map(p => {
-        const effA = p.stock;
-        const isRup = effA === 0;
-        return `<div style="display:flex;align-items:center;gap:12px;padding:10px 14px;background:${isRup?'var(--rl)':'var(--ol)'};border:1px solid ${isRup?'var(--red)':'var(--orange)'};border-radius:var(--r);margin-bottom:7px">
-          <span style="font-size:18px">${isRup?'❌':'⚠️'}</span>
-          <div style="flex:1">
-            <div style="font-size:13px;font-weight:700;color:${isRup?'var(--rd)':'var(--od)'}">${isRup?'RUPTURE DE STOCK':'Stock bas'} — ${p.nom}</div>
-            <div style="font-size:12px;color:${isRup?'var(--rd)':'var(--od)'}">Stock actuel : <strong>${effA}</strong> unité${effA>1?'s':''} · Seuil alerte : ${p.seuil}</div>
-          </div>
-          <button onclick="ouvrirAjustement('${p.id}')" style="padding:7px 12px;border-radius:var(--r);border:none;background:${isRup?'var(--red)':'var(--orange)'};color:#fff;font-size:12px;font-weight:700;font-family:var(--font);cursor:pointer">Réapprovisionner</button>
-        </div>`;
-      }).join('')
-    : '';
+  document.getElementById('stk-alertes-wrap').innerHTML = stkAlertesHtml(alertList, _stkDrop.ids, _stkOuverts);
 
   // Tableau produits
   const moisActuel = new Date().getMonth();
