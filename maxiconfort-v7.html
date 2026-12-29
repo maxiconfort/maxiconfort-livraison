@@ -20711,7 +20711,10 @@ function stkProgrammer(ms, action) {
 }
 function stkRelire() {
   var vu = ['stk-alertes-wrap', 'enc-stock-wrap', 'tdb-contenu'].some(function(id) { var el = document.getElementById(id); return !!el && el.offsetParent !== null; });
-  if (!vu || (typeof chargeEnPause === 'function' && chargeEnPause())) { stkProgrammer(30000, stkRelire); return; }   // page non affichée, ou base surchargée
+  // mêmes refus que tdbLecturePermise : page non affichée, onglet du navigateur caché, base surchargée, chargement complet en cours
+  var refus = !vu || (typeof chargeOngletCache === 'function' && chargeOngletCache()) || (typeof chargeEnPause === 'function' && chargeEnPause()) ||
+    (typeof _chargeToutVol !== 'undefined' && !!_chargeToutVol);
+  if (refus) { stkProgrammer(30000, stkRelire); return; }
   _stkDrop.at = 0; stkChargerDrop();
 }
 // STOCK-CARTES-FIN

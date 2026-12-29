@@ -147,14 +147,15 @@ function banc() {
   const poser = (f, ms) => { file.push({ id: ++n, a: t0 + ms, f }); return n; };
   const c = vm.createContext({
     Date: { now: () => t0 }, setTimeout: poser, clearTimeout: (id) => { file = file.filter((x) => x.id !== id); },
-    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : id === 'enc-stock-wrap' ? b.enc : id === 'tdb-contenu' ? b.tdb : null) }, chargeEnPause: () => !!b.pause, tdbVisible: () => !!(b.tdb && b.tdb.offsetParent),
+    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : id === 'enc-stock-wrap' ? b.enc : id === 'tdb-contenu' ? b.tdb : null) }, chargeEnPause: () => !!b.pause, chargeOngletCache: () => !!b.cache, tdbVisible: () => !!(b.tdb && b.tdb.offsetParent),
     tdbRendre: () => { b.tdbRendus = (b.tdbRendus || 0) + 1; vm.runInContext('stkChargerDrop()', c); }, encStockRedessiner: () => { b.encRendus = (b.encRendus || 0) + 1; },
     stkRender: () => { b.rendus++; vm.runInContext('stkChargerDrop()', c); },
     dropLire: () => { b.lectures.push(t0); const rep = b.rep, mode = b.mode;
       return new Promise((ok2, non) => { if (mode === 'muet') return; poser(() => (mode === 'rejet' ? non(new Error('x')) : ok2(mode === 'echec' ? null : rep)), b.latence); }); }
   });
-  vm.runInContext(html.slice(i, j), c);
+  vm.runInContext('var _chargeToutVol = false;' + html.slice(i, j), c);
   const vider = () => new Promise((r) => setImmediate(r));
+  b.volComplet = (v) => vm.runInContext('_chargeToutVol = ' + v, c); b.refuse = () => vm.runInContext('stkProgrammer(30000, stkRelire)', c);
   b.t = () => t0; b.enAttente = () => file.length;
   b.ouvrir = async () => { vm.runInContext('stkChargerDrop()', c); await vider(); };
   b.avancer = async (ms) => { const fin = t0 + ms; for (;;) { file.sort((x, y) => x.a - y.a || x.id - y.id); if (!file.length || file[0].a > fin) break; const x = file.shift(); t0 = x.a; x.f(); await vider(); } t0 = fin; await vider(); };
@@ -210,6 +211,19 @@ function banc() {
   test('base en pause (surcharge) : aucune lecture', b.lectures.length === 2);
   b.pause = false; await b.avancer(30000);
   test('fin de la pause : relue sous 30 s', b.lectures.length === 3);
+  b.cache = true; await b.avancer(900000);
+  test('onglet du navigateur caché : aucune lecture', b.lectures.length === 3);
+  b.cache = false; await b.avancer(30000);
+  test('onglet de nouveau visible : relue sous 30 s', b.lectures.length === 4);
+  b.volComplet(true); await b.avancer(900000);
+  test('chargement complet des commandes en cours : aucune lecture', b.lectures.length === 4);
+  b.volComplet(false); await b.avancer(30000);
+  test('chargement complet terminé : relue sous 30 s', b.lectures.length === 5);
+  { // tout premier essai refusé parce que l'onglet est caché (réserve Codex sur 06f4b1d)
+    const f = banc(); f.el.offsetParent = null; f.tdb = { offsetParent: {} }; f.cache = true; f.refuse(); await f.avancer(600000);
+    test('premier essai refusé, onglet toujours caché : JAMAIS de lecture malgré le refus', f.lectures.length === 0);
+    f.cache = false; await f.avancer(30000);
+    test('puis onglet visible : première lecture sous 30 s', f.lectures.length === 1); }
   b.tdb.offsetParent = null; const nT = b.lectures.length; b.rep = []; await b.avancer(900000);
   test('Tableau de bord quitté : plus de lecture', b.lectures.length === nT);
   b = banc(); await b.ouvrir(); await b.avancer(100); b.el.offsetParent = null; await b.avancer(300000); b.el.offsetParent = {}; await b.avancer(30000);
