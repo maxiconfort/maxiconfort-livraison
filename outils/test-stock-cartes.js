@@ -76,7 +76,7 @@ console.log('\n4 bis. BARRES DE STOCK (v7.5.249)');
     return f([P('d1', '', 1, 2), P('d2', '', 0, 2), P('a', '', 1, 2), P('b', '', 0, 2), P('c', '', 9, 2)], { ids: { d1: true, d2: true } }, () => {}) === '2,1,1'; })());
   test('pas de second filtre de catégorie, pas de lien vers la page où l\'on est déjà', !/<select/.test(x) && !/Ouvrir l'inventaire/.test(x));
   test('balises équilibrées (la carte est bien fermée)', (x.match(/<div/g) || []).length === (x.match(/<\/div>/g) || []).length);
-  test('Encaissements inchangé : filtre et lien présents, aucune mention du dropshipping', (() => { cb.__l = L; const e = vm.runInContext("encStockBarresHtml(__l, '')", cb); return /<select/.test(e) && /Ouvrir l'inventaire/.test(e) && /2 en rupture/.test(e) && !/dropshipping/.test(e) && (e.match(/<div/g) || []).length === (e.match(/<\/div>/g) || []).length; })());
+  test('Encaissements : même règle du dropshipping, filtre et lien gardés', (() => { cb.__l = L; const e = vm.runInContext("encStockBarresHtml(__l, '', { drop: _stkDrop.ids })", cb); return /<select/.test(e) && /Ouvrir l'inventaire/.test(e) && /1 en rupture/.test(e) && />1 en dropshipping</.test(e) && (e.match(/<div/g) || []).length === (e.match(/<\/div>/g) || []).length; })());
   el.querySelector('.enc-barres').scrollLeft = 240; tracer(L);
   test('défilement horizontal gardé quand la page se redessine', el.querySelector('.enc-barres').scrollLeft === 240);
   x = tracer([L[5]]);
@@ -117,6 +117,28 @@ function pageStock(source) {
   test('stkRender va au bout sans erreur', !r.err, r.err);
 }
 
+console.log('\n4 quater. PAGE ENCAISSEMENTS (v7.5.250) : carte redessinée seule quand la liste du dropshipping change');
+(function() {
+  const mk = () => ({ innerHTML: '', offsetParent: {}, sc: null, querySelector() { if (!/class="enc-barres"/.test(this.innerHTML)) return null; return this.sc && this.sc.de === this.innerHTML ? this.sc : (this.sc = { de: this.innerHTML, scrollLeft: 0 }); } });
+  const els = { 'enc-stock-wrap': mk(), 'enc-simple': { innerHTML: 'CAISSE' } };
+  const ce = vm.createContext({ Date, console: { error() {} }, document: { getElementById: (id) => els[id] || null }, stkRender() {}, produits: [{ id: 'd1', nom: 'Lit fictif 140x190', cat: 'Lit', stock: 0, seuil: 2 }, { id: 'm2', nom: 'Matelas fictif 90x190', cat: 'Matelas', stock: 0, seuil: 2 }] });
+  const a = html.indexOf("var encStockCat = '';"), z = html.indexOf('function encSimpleRendre() {', a);
+  vm.runInContext(html.slice(a, z) + html.slice(i, j) + '\nvar dropEchap = stkEchappe;', ce);
+  const w = els['enc-stock-wrap'];
+  vm.runInContext('encStockRedessiner()', ce);
+  test('avant lecture : 2 en rupture', /2 en rupture/.test(w.innerHTML));
+  w.querySelector('.enc-barres').scrollLeft = 90;
+  vm.runInContext('_stkDrop.ids = { d1: true }; encStockRedessiner()', ce);
+  test('après lecture : 1 en rupture, 1 en dropshipping', /1 en rupture/.test(w.innerHTML) && />1 en dropshipping</.test(w.innerHTML));
+  test('défilement gardé, reste de la page Encaissements non touché', w.querySelector('.enc-barres').scrollLeft === 90 && els['enc-simple'].innerHTML === 'CAISSE');
+  vm.runInContext("encStockCat = 'Matelas'; encStockRedessiner()", ce);
+  test('la catégorie choisie est gardée', /1 produit · Matelas/.test(w.innerHTML) && !/en dropshipping/.test(w.innerHTML));
+  delete els['enc-stock-wrap'];
+  test('page Encaissements jamais ouverte : aucune erreur', (() => { try { vm.runInContext('encStockRedessiner()', ce); return true; } catch (e) { return false; } })());
+  const enc = html.slice(html.indexOf('function encSimpleRendre() {'), html.indexOf('function dropBeneficeRelire()'));
+  test('lecture demandée à l\'ouverture d\'Encaissements, seulement après le contrôle administrateur', enc.indexOf("role !== 'admin'") > 0 && enc.indexOf('stkChargerDrop()') > enc.indexOf("role !== 'admin'"));
+})();
+
 console.log('\n5. RELECTURE DU DROPSHIPPING (horloge simulée : calendrier RÉEL du chargement et des échéances)');
 // Les minuteries et les réponses de la base passent par la même horloge : aucune date de lecture n'est modifiée à la main.
 function banc() {
@@ -125,7 +147,7 @@ function banc() {
   const poser = (f, ms) => { file.push({ id: ++n, a: t0 + ms, f }); return n; };
   const c = vm.createContext({
     Date: { now: () => t0 }, setTimeout: poser, clearTimeout: (id) => { file = file.filter((x) => x.id !== id); },
-    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : null) },
+    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : id === 'enc-stock-wrap' ? b.enc : null) }, encStockRedessiner: () => { b.encRendus = (b.encRendus || 0) + 1; },
     stkRender: () => { b.rendus++; vm.runInContext('stkChargerDrop()', c); },
     dropLire: () => { b.lectures.push(t0); const rep = b.rep, mode = b.mode;
       return new Promise((ok2, non) => { if (mode === 'muet') return; poser(() => (mode === 'rejet' ? non(new Error('x')) : ok2(mode === 'echec' ? null : rep)), b.latence); }); }
@@ -173,6 +195,13 @@ function banc() {
   test('page Stock non affichée : rien n\'est lu', b.lectures.length === 1);
   b.el.offsetParent = {}; await b.avancer(30000);
   test('page de nouveau affichée : relue sous 30 s', b.lectures.length === 2);
+  b = banc(); b.el.offsetParent = null; b.enc = { offsetParent: {} }; await b.ouvrir(); await b.avancer(100);
+  test('Encaissements : première lecture, sa carte est redessinée', b.encRendus === 1);
+  b.rep = []; await b.avancer(300100);
+  test('Encaissements seule à l\'écran : relue 5 min après aussi, carte redessinée', b.lectures.length === 2 && b.encRendus === 2);
+  b.enc.offsetParent = null; await b.avancer(900000);
+  test('aucune des deux pages à l\'écran : rien n\'est lu', b.lectures.length === 2);
+  b.enc = null; b.el.offsetParent = {};
   const el = b.el; b.el = null; await b.avancer(900000);
   test('élément absent : rien n\'est lu, aucune erreur', b.lectures.length === 2 && !!el);
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');

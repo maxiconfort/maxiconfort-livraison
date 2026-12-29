@@ -39,7 +39,7 @@ const avant = JSON.stringify(L);
 F.de(L); F.html(L, ''); F.html(L, 'Matelas'); F.html([], '');
 test('la liste d\'entrée n\'est pas modifiée (copie prise AVANT les appels)', JSON.stringify(L) === avant && L.length === 8);
 test('erreur de construction : message « Stock indisponible » affiché et erreur journalisée (jamais une chaîne vide)', /catch \(e\) \{ console\.error\('Stock d\\'un coup d\\'œil : erreur', e\); return '<div class="card enc-stock"[^]*?Stock indisponible pour le moment/.test(html));
-test('branché sur la page Encaissements (administrateur) sous les blocs', /encSimpleHtmlDe\(dropBenef\.corps, blocs, jour, archive\) \+ \(function\(\) \{ try \{ return encStockBarresHtml/.test(html));
+test('branché sur la page Encaissements (administrateur) sous les blocs, avec la règle du dropshipping', /encSimpleHtmlDe\(dropBenef\.corps, blocs, jour, archive\) \+ '<div id="enc-stock-wrap">' \+ encStockCarte\(\)/.test(html) && /encStockCat, \{ drop: _stkDrop\.ids \}\)/.test(html));
 // v7.5.239 : la dimension reste toujours visible
 const noms = ['Matelas 90x190 Mémoire de Forme 20cm — Soutien Ferme OEKO-TEX', 'Sommier Tapissier 160x200 Beige', 'Lit NICO 140x190 Blanc', 'Lit Coffre 140x190 Cuir PU Noir + Sommier à Lattes', "Canapé d'Angle Convertible 5 Places Gris - Couchage 140x200", 'Matelas 90 X 200 cm', 'Ensemble 160×200 Hybrid'];
 const dims = ['90x190', '160x200', '140x190', '140x190', '140x200', '90x200', '160x200'];
