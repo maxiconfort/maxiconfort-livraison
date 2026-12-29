@@ -235,12 +235,54 @@ const H = (iso) => Date.parse(iso);
     const al = p.rptAlertes(cmds, (id) => traces[id] || [], AUJ, MAINT);
     test('alertes : (b) relance #B, (a) #A, (c) #C ; livrée et #TEST exclues', al.relance.map((x) => x.c.id).join() === '#B' && al.aFixer.map((x) => x.c.id).join() === '#A' && al.datePassee.map((x) => x.c.id).join() === '#C', { r: al.relance.length, a: al.aFixer.length, c: al.datePassee.length });
     const h = p.rptAlertesHtml(al, 'admin');
-    test('bandeau : relance EN TÊTE, puis sans date, puis date passée ; nombre et libellés', h.indexOf('plus de 24 h') > -1 && h.indexOf('plus de 24 h') < h.indexOf('reportée(s) sans date') && h.indexOf('reportée(s) sans date') < h.indexOf('date de report passée')
-      && /1 commande\(s\) reportée\(s\) sans date/.test(h), h.slice(0, 300));
+    test('bandeau : relance EN TÊTE, puis sans date, puis date passée ; nombre et libellés', h.indexOf('plus de 24 h') > -1 && h.indexOf('plus de 24 h') < h.indexOf('Commandes reportées sans date') && h.indexOf('Commandes reportées sans date') < h.indexOf('Reports dont la date est passée')
+      && /Commandes reportées sans date<\/span><b>1<\/b>/.test(h), h.slice(0, 300));
     test('chaque ligne : bouton « Fixer la date » (ou « Replanifier ») et ouverture de la fiche', (h.match(/rptFixerDate\(/g) || []).length === 3 && /Replanifier/.test(h) && /ouvrirCmd\(/.test(h));
+    test('v7.5.252 : trois lignes repliées, aucun fond rouge', (h.match(/<details><summary/g) || []).length === 3 && !/background:/.test(h), h.slice(0, 300));
+    vm.runInContext('_trtOuverts.relance = true', p);
+    test('… une ligne ouverte le reste quand la page se redessine, les autres non', (p.rptAlertesHtml(al, 'admin').match(/<details open>/g) || []).length === 1);
+    vm.runInContext('_trtOuverts = {}', p);
     test('aucune alerte : bandeau vide', p.rptAlertesHtml({ relance: [], aFixer: [], datePassee: [] }, 'admin') === '');
     const hc = p.rptAlertesHtml(p.rptAlertes([CMD({ id: '#E', statut: 'reporté', client: '<b>X</b>', prix: 999 })], () => rep('2026-12-12T18:00:00Z'), AUJ, MAINT), 'collab');
     test('collaboratrice : même bandeau, aucun montant ; nom du client échappé', hc.indexOf('999') < 0 && hc.indexOf('€') < 0 && hc.indexOf('<b>X</b>') < 0 && hc.indexOf('&lt;b&gt;') > -1);
+    // v7.5.252 (avis Codex sur cf730e1) : lignes GLS (échappement, bouton « Livré ») et affichage du cadre « À traiter »
+    const gls = (role, cmds) => {
+      const r = nouveauBac({ role }); r.bac.commandes = cmds;
+      vm.runInContext(extraireFonction('function getGLSEnRetard()') + '\n' + extraireFonction('function renderDashGLSRetard()') + '\n' + extraireFonction('function tdbEur(n)'), r.bac);
+      r.rendre = () => { r.bac.renderDashGLSRetard(); r.bac.renderDashReports(); return r.els['dash-a-traiter'].style.display; };
+      return r;
+    };
+    const vieux = new Date(Date.now() - 10 * 864e5).toISOString().slice(0, 10);
+    const G = (plus) => CMD(Object.assign({ id: '#G1', transporteur: 'GLS', trackingTransporteur: '00TEST', statut: 'en-attente', date: vieux, prix: 189.9 }, plus || {}));
+    const R1 = CMD({ id: '#R1', statut: 'reporté', transporteur: 'RANOU', updatedAt: new Date().toISOString() });
+    {
+      const mal = '#G"1\'<img src=x onerror=alert(1)>&amp;';
+      const r = gls('admin', [G({ id: mal, client: '<script>x</script>"\'&', trackingTransporteur: '"><b>T\'&1' })]); r.rendre();
+      const hg = r.els['dash-gls-retard'].innerHTML;
+      test('GLS : numéro, client et suivi piégés (balises, guillemets, apostrophe, &) : aucune balise injectée', !/<img|<script|<b>T/.test(hg) && /&lt;script&gt;x&lt;\/script&gt;&quot;&#39;&amp;/.test(hg) && /&quot;&gt;&lt;b&gt;T&#39;&amp;1/.test(hg), hg.slice(0, 900));
+      const href = /href="([^"]*)"/.exec(hg);
+      test('… lien de suivi : numéro encodé dans l\'adresse GLS', !!href && href[1] === 'https://gls-group.eu/FR/fr/suivi-colis.html?match=' + encodeURIComponent('"><b>T\'&1'), href && href[1]);
+      const btn = /<button class="trt-b" data-id="([^"]*)" onclick="([^"]*)">Livré<\/button>/.exec(hg);
+      const decode = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+      r.bac._recu = []; r.bac.marquerLivreGLS = (id) => r.bac._recu.push(id); r.bac.alert = () => r.bac._recu.push('ALERTE');
+      if (btn) { r.bac._bouton = { dataset: { id: decode(btn[1]) } }; vm.runInContext('(function(){' + decode(btn[2]) + '}).call(_bouton)', r.bac); }
+      test('… bouton « Livré » : le numéro EXACT est transmis, une seule fois, rien d\'autre n\'est exécuté', JSON.stringify(r.bac._recu) === JSON.stringify([mal]), r.bac._recu);
+    }
+    {
+      test('cadre « À traiter » : rien à traiter = masqué', gls('admin', []).rendre() === 'none');
+      const g = gls('admin', [G()]);
+      test('… colis GLS seuls : affiché, reports masqués', g.rendre() === 'block' && g.els['dash-gls-retard'].style.display === 'block' && g.els['dash-reports'].style.display === 'none');
+      g.bac.commandes = [G({ statut: 'livré' })];
+      test('… colis livré : le cadre disparaît et son contenu est vidé', g.rendre() === 'none' && g.els['dash-gls-retard'].innerHTML === '');
+      const p2 = gls('admin', [R1]);
+      test('… reports seuls : affiché, GLS masqué', p2.rendre() === 'block' && p2.els['dash-reports'].style.display === 'block' && p2.els['dash-gls-retard'].style.display === 'none');
+      p2.bac.commandes = [G(), R1]; const deux = p2.rendre(); p2.bac.commandes = [R1]; const reste = p2.rendre(); p2.bac.commandes = [];
+      test('… les deux, puis un seul, puis aucun : affiché, affiché, masqué', deux === 'block' && reste === 'block' && p2.rendre() === 'none');
+      const c = gls('collab', [G(), R1]);
+      test('… collaboratrice : reports seulement, aucun colis GLS', c.rendre() === 'block' && c.els['dash-gls-retard'].innerHTML === '' && c.els['dash-gls-retard'].style.display === 'none');
+      const l = gls('livreur', [G(), R1]);
+      test('… livreur : rien', l.rendre() === 'none' && l.els['dash-gls-retard'].innerHTML === '' && l.els['dash-reports'].innerHTML === '');
+    }
     // page : bandeau du tableau de bord visible admin ET collaboratrice, jamais livreur
     for (const r of ['admin', 'collab', 'livreur']) {
       const { bac, els } = nouveauBac({ role: r });
@@ -354,7 +396,7 @@ const H = (iso) => Date.parse(iso);
     const sc = extraireFonction('function saveCmd()');
     test('fiche modifiée : changement de date tracé après un enregistrement accepté ; SMS de tournée toujours réinitialisés (inchangé)', /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx\)/.test(sc) && /var _rptNouvelle = cmdData\.date;/.test(sc) && /resetSmsTourneeFlags\(cmdData\.id\)/.test(sc) && /r && r\.definitif\) return;[^\n]*rptApresChangementDate/.test(sc));
     test('ajout à une tournée depuis le Suivi (date alignée) : changement de date tracé', /rptApresChangementDate\(/.test(extraireFonction('async function suiviValiderAjoutTournee()')));
-    test('tableau de bord : emplacement « dash-reports » en tête et rendu dans renderDash', /<div id="dash-reports"[^>]*><\/div>\s*<!--[^\n]*-->\s*\n?\s*<div id="dash-gls-retard"|<div id="dash-reports"[^>]*><\/div>[\s\S]{0,200}<div id="dash-gls-retard"/.test(html) && /renderDashReports\(\)/.test(extraireFonction('function renderDash()')));
+    test('tableau de bord : bloc « À traiter » en tête (GLS puis reports) et rendu dans renderDash', /id="p-dashboard">\s*<!--[^\n]*-->\s*<section class="trt" id="dash-a-traiter"[\s\S]{0,300}<div id="dash-gls-retard"[\s\S]{0,250}<div id="dash-reports"[^>]*><\/div>\s*<\/section>/.test(html) && /renderDashReports\(\)/.test(extraireFonction('function renderDash()')));
     test('tournée (bureau) : pastille par arrêt + clients reportés partis', /rptArretHtml\(t, s\)/.test(extraireFonction('function afficherTournee(id)')) && /rptFantomesTourneeHtml\(t\)/.test(extraireFonction('function afficherTournee(id)')));
     test('tournée (livreur) : pastille sur la carte de l\'arrêt', /rptArretHtml\(t, s\)/.test(extraireFonction('function renderLivreur()')));
     test('fiche commande : section « Suivi des reports » (tous les rôles qui ouvrent la fiche)', /rptFichePage\(c\)/.test(extraireFonction('function ouvrirCmd(id)')));
