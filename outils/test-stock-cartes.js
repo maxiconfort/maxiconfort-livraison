@@ -89,6 +89,34 @@ console.log('\n4 bis. BARRES DE STOCK (v7.5.249)');
   test('branché dans stkRender sur la liste FILTRÉE, et présent dans la page Stock', /stkBarresRendre\(list\);/.test(html) && /id="stk-barres-wrap"/.test(html.slice(html.indexOf('id="p-stock"'), html.indexOf('id="p-arrivages"'))));
 }
 
+console.log('\n4 ter. VRAI stkRender : la recherche et la catégorie de la page changent les barres');
+function pageStock(source) {
+  const els = {}, el = (id) => els[id] || (els[id] = { value: '', innerHTML: '', textContent: '', style: {}, querySelector: () => null, after: () => {} });
+  const cp = vm.createContext({ Date, console, document: { getElementById: (id) => (id === 'stk-footer' ? null : el(id)), createElement: () => ({ style: {} }), querySelectorAll: () => [] }, role: 'admin', commandes: [], ARR_ETAT: { entrant: {}, revients: {} }, stkMouvements: [],
+    getStockDispo: (p) => p.stock, aoEst: () => false, venEst: () => true, aoBadge: () => '', venBadge: () => '', arrEsc: (s) => s, produitsRefusesAfficher: () => {},
+    produits: [{ id: 'm1', nom: 'Matelas fictif 90x190', cat: 'Matelas', stock: 8, seuil: 2, prix: 1 }, { id: 'm2', nom: 'Matelas fictif 140x190', cat: 'Matelas', stock: 0, seuil: 2, prix: 1 }, { id: 's1', nom: 'Sommier fictif 90x190', cat: 'Sommier', stock: 1, seuil: 2, prix: 1 }, { id: 'x1', nom: 'Matelas masqué 90x190', cat: 'Matelas', stock: 4, seuil: 1, prix: 1, actif: false }] });
+  const a = source.indexOf("var encStockCat = '';"), z = source.indexOf('function encSimpleRendre() {', a), r = source.indexOf('// STOCK-CARTES —'), f = source.indexOf('function stkFilter() {');
+  if ([a, z, r, f].some((n) => n < 0)) throw new Error('extraction stkRender');
+  vm.runInContext(source.slice(a, z) + source.slice(r, f) + 'function stkFilter() { stkRender(); }\nvar dropEchap = stkEchappe;', cp);
+  return (recherche, categorie) => {
+    el('stk-search').value = recherche; el('stk-cat-filter').value = categorie;
+    try { vm.runInContext('stkFilter()', cp); } catch (e) { cp.derniereErreur = e; }
+    return { noms: [...el('stk-barres-wrap').innerHTML.matchAll(/title="([^"]*?) — /g)].map((m) => m[1]).join(' | '), kpi: el('stk-kpi-total').textContent, rup: el('stk-kpi-rupture').textContent, err: cp.derniereErreur && cp.derniereErreur.message };
+  };
+}
+{
+  const p = pageStock(html); let r = p('', '');
+  test('sans filtre : les 3 produits visibles, la fiche masquée écartée', r.noms === 'Matelas fictif 90x190 | Matelas fictif 140x190 | Sommier fictif 90x190', r);
+  r = p('', 'Sommier'); test('catégorie « Sommier » : une seule barre', r.noms === 'Sommier fictif 90x190', r);
+  r = p('90x190', ''); test('recherche « 90x190 » : les deux produits concernés', r.noms === 'Matelas fictif 90x190 | Sommier fictif 90x190', r);
+  r = p('90X190', 'Matelas'); test('recherche ET catégorie ensemble', r.noms === 'Matelas fictif 90x190', r);
+  test('les compteurs du haut restent sur TOUT le stock pendant un filtre (inchangé)', r.kpi === 3 && r.rup === 1, r);
+  r = p('introuvable', ''); test('recherche sans résultat : aucune barre', r.noms === '', r);
+  r = p('', ''); test('filtres effacés : toutes les barres reviennent', r.noms.split(' | ').length === 3, r);
+  test('preuve par l\'erreur : si les barres recevaient la liste NON filtrée, le test le verrait', pageStock(html.replace('stkBarresRendre(list);', 'stkBarresRendre(visibles);'))('', 'Sommier').noms !== 'Sommier fictif 90x190');
+  test('stkRender va au bout sans erreur', !r.err, r.err);
+}
+
 console.log('\n5. RELECTURE DU DROPSHIPPING (horloge simulée : calendrier RÉEL du chargement et des échéances)');
 // Les minuteries et les réponses de la base passent par la même horloge : aucune date de lecture n'est modifiée à la main.
 function banc() {
