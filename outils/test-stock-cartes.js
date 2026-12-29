@@ -66,6 +66,14 @@ console.log('\n4 bis. BARRES DE STOCK (v7.5.249)');
   vm.runInContext('_stkDrop.ids = { d1: true, d2: true }', cb); x = tracer(L);
   test('dropshipping à 0 : gris, compté à part, plus dans les ruptures (même règle que le compteur du haut)', /1 en rupture/.test(x) && /1 sous le seuil/.test(x) && />1 en dropshipping</.test(x));
   test('dropshipping avec du stock : barre verte normale', (x.match(/background:#34C759/g) || []).length === 2 && (x.match(/background:#C7C7CC/g) || []).length === 1);
+  [1, 2].forEach((q) => { const y = tracer([{ id: 'd1', nom: 'Lit fictif 140x190', cat: 'Lit', stock: q, seuil: 2 }]);
+    test('dropshipping avec ' + q + ' en stock pour un seuil de 2 : barre VERTE, ni orange ni gris, ni « sous le seuil » ni « en dropshipping »', /background:#34C759/.test(y) && !/#FF9500|#C7C7CC|sous le seuil|en dropshipping/.test(y));
+    test('… et absent des cartes d\'alerte (stock ' + q + ')', rendre([P('d1', 'Lit fictif', q, 2)], D, {}) === ''); });
+  test('même stock sans dropshipping : reste orange, sous le seuil', (() => { const y = tracer([{ id: 'zz', nom: 'Lit fictif', cat: 'Lit', stock: 1, seuil: 2 }]); return /background:#FF9500/.test(y) && /1 sous le seuil/.test(y); })());
+  test('compteurs du haut : même règle (en stock dès 1 pièce, jamais « stock bas »)', (() => {
+    const deb = html.indexOf('  const dispo    = physiques'), fin = html.indexOf('\n', html.indexOf('  const ruptures = physiques')); if (deb < 0 || fin < deb) return false;
+    const f = new Function('physiques', '_stkDrop', 'stkChargerDrop', html.slice(deb, fin) + '\nreturn [dispo, alertes, ruptures].join();');
+    return f([P('d1', '', 1, 2), P('d2', '', 0, 2), P('a', '', 1, 2), P('b', '', 0, 2), P('c', '', 9, 2)], { ids: { d1: true, d2: true } }, () => {}) === '2,1,1'; })());
   test('pas de second filtre de catégorie, pas de lien vers la page où l\'on est déjà', !/<select/.test(x) && !/Ouvrir l'inventaire/.test(x));
   test('balises équilibrées (la carte est bien fermée)', (x.match(/<div/g) || []).length === (x.match(/<\/div>/g) || []).length);
   test('Encaissements inchangé : filtre et lien présents, aucune mention du dropshipping', (() => { cb.__l = L; const e = vm.runInContext("encStockBarresHtml(__l, '')", cb); return /<select/.test(e) && /Ouvrir l'inventaire/.test(e) && /2 en rupture/.test(e) && !/dropshipping/.test(e) && (e.match(/<div/g) || []).length === (e.match(/<\/div>/g) || []).length; })());

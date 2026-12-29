@@ -6775,7 +6775,7 @@ function encStockBarresHtml(liste, categorie, opts) {
   // texte HORIZONTAL et plus grand, désignation COMPLÈTE sur plusieurs lignes (rien n'est tronqué), dimension en gros, nombre en très gros, barres
   // arrondies, couleurs système iOS, beaucoup d'espace. Lecture seule.
   var d = encStockBarresDe(liste), cat = categorie || '', drop = opts && opts.drop;
-  if (drop) d.barres.forEach(function(b) { if (drop[b.id] && (b.etat === 'rupture' || b.etat === 'bas')) b.etat = 'drop'; });
+  if (drop) d.barres.forEach(function(b) { if (drop[b.id]) b.etat = b.etat === 'rupture' ? 'drop' : b.etat === 'bas' ? 'ok' : b.etat; });   // dropshipping : 0 = gris ; il en reste = vert, même sous le seuil
   var vis = d.barres.filter(function(b) { return !cat || b.cat === cat; });
   var max = vis.reduce(function(m, b) { return Math.max(m, b.stock || 0); }, 0) || 1;
   var coul = { rupture: '#FF3B30', bas: '#FF9500', ok: '#34C759', inconnu: '#C7C7CC', drop: '#C7C7CC' };
@@ -20643,7 +20643,7 @@ function stkEchappe(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, f
 function stkAlertesHtml(alertes, dropIds, ouverts) {
   dropIds = dropIds || {}; ouverts = ouverts || {};
   var rup = [], bas = [], drop = [];
-  (alertes || []).forEach(function(p) { if (dropIds[p.id]) drop.push(p); else if (p.stock === 0) rup.push(p); else bas.push(p); });
+  (alertes || []).forEach(function(p) { if (dropIds[p.id]) { if (!(p.stock > 0)) drop.push(p); } else if (p.stock === 0) rup.push(p); else bas.push(p); });
   var ligne = function(p) {
     return '<div style="display:flex;align-items:center;gap:10px;padding:6px 4px;border-top:1px solid var(--brd);font-size:12px"><span style="flex:1;color:var(--text)">' + stkEchappe(p.nom) + '</span>' +
       '<span style="color:var(--t3);white-space:nowrap">' + p.stock + ' · seuil ' + p.seuil + '</span>' +
@@ -20721,8 +20721,9 @@ function stkRender() {
   // vraie dispo de chaque ensemble reste affichée dans le tableau (getStockDispo).
   const estVirtuel = p => p.composants && Array.isArray(p.composants) && p.composants.length > 0;
   const physiques  = visibles.filter(p => !estVirtuel(p));
-  const dispo    = physiques.filter(p => p.stock > p.seuil).length;
-  const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil).length;
+  // v7.5.249 : un produit en dropshipping dont il reste du stock est « en stock », jamais « stock bas » (on n'en rachète pas d'avance)
+  const dispo    = physiques.filter(p => p.stock > p.seuil || (p.stock > 0 && _stkDrop.ids[p.id])).length;
+  const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil && !_stkDrop.ids[p.id]).length;
   try { stkChargerDrop(); } catch(e) {}
   const ruptures = physiques.filter(p => p.stock === 0 && !_stkDrop.ids[p.id]).length;   // v7.5.248 : le dropshipping à 0 n'est pas une rupture
   var _gstk_kpi_total=document.getElementById('stk-kpi-total'); if(_gstk_kpi_total) _gstk_kpi_total.textContent=total;
