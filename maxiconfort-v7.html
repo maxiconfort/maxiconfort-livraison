@@ -2231,6 +2231,9 @@ Maxiconfort — {TEL_CONTACT}</textarea>
       <div class="kpi re"><div class="kpi-ico">❌</div><div class="kpi-v" id="stk-kpi-rupture">—</div><div class="kpi-l">Ruptures</div></div>
     </div>
 
+    <!-- v7.5.249 : barres de stock (mêmes que la page Encaissements) -->
+    <div id="stk-barres-wrap" style="margin-bottom:16px"></div>
+
     <!-- Alertes stock bas -->
     <div id="stk-alertes-wrap" style="margin-bottom:16px"></div>
 
@@ -6765,32 +6768,37 @@ function encStockLibelle(nom) {
   var complet = (m ? (n.slice(0, m.index) + ' ' + n.slice(m.index + m[0].length)) : n).replace(/\s+/g, ' ').replace(/\s+([,;])/g, '$1').trim();   // les signes + - – — du nom du produit sont conservés (jamais retirés en début ou fin)
   return { dim: dim, court: reste.length > max ? reste.slice(0, max - 1) + '…' : reste, nom: complet };
 }
-function encStockBarresHtml(liste, categorie) {
+// v7.5.249 (demande de Borhen, 29/12) : les mêmes barres sur la page Stock. opts = { drop: {id:true} } : `liste` est alors DÉJÀ filtrée par la
+// recherche et la catégorie de cette page (pas de second filtre), et un produit en dropshipping à 0 est GRIS, jamais compté en rupture.
+function encStockBarresHtml(liste, categorie, opts) {
   // v7.5.240 (retour de Borhen, 19/12 : « le nom du modèle est coupé, il faut forcer sur les yeux ; inspire-toi d'Apple ») : design épuré —
   // texte HORIZONTAL et plus grand, désignation COMPLÈTE sur plusieurs lignes (rien n'est tronqué), dimension en gros, nombre en très gros, barres
   // arrondies, couleurs système iOS, beaucoup d'espace. Lecture seule.
-  var d = encStockBarresDe(liste), cat = categorie || '';
+  var d = encStockBarresDe(liste), cat = categorie || '', drop = opts && opts.drop;
+  if (drop) d.barres.forEach(function(b) { if (drop[b.id]) b.etat = b.etat === 'rupture' ? 'drop' : b.etat === 'bas' ? 'ok' : b.etat; });   // dropshipping : 0 = gris ; il en reste = vert, même sous le seuil
   var vis = d.barres.filter(function(b) { return !cat || b.cat === cat; });
   var max = vis.reduce(function(m, b) { return Math.max(m, b.stock || 0); }, 0) || 1;
-  var coul = { rupture: '#FF3B30', bas: '#FF9500', ok: '#34C759', inconnu: '#C7C7CC' };
+  var coul = { rupture: '#FF3B30', bas: '#FF9500', ok: '#34C759', inconnu: '#C7C7CC', drop: '#C7C7CC' };
   var nbR = vis.filter(function(b) { return b.etat === 'rupture'; }).length, nbB = vis.filter(function(b) { return b.etat === 'bas'; }).length;
+  var nbD = vis.filter(function(b) { return b.etat === 'drop'; }).length;
   var nbI = vis.filter(function(b) { return b.etat === 'inconnu'; }).length;   // stock jamais compté : jamais présenté comme « en stock »
   var h = '<div class="card enc-stock" style="padding:20px 18px;border-radius:22px">' +
     '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
     '<div style="font-size:22px;font-weight:700;letter-spacing:-.3px;color:var(--text)">Stock</div>' +
-    '<select aria-label="Catégorie" onchange="encStockCat=this.value;encSimpleRendre()" style="padding:8px 12px;border-radius:12px;border:none;background:var(--bg2);color:var(--text);font-size:15px;font-family:var(--font)"><option value="">Tout</option>' +
-    d.cats.map(function(c) { return '<option value="' + dropEchap(c) + '"' + (c === cat ? ' selected' : '') + '>' + dropEchap(c) + '</option>'; }).join('') + '</select></div>' +
+    (opts ? '' : '<select aria-label="Catégorie" onchange="encStockCat=this.value;encSimpleRendre()" style="padding:8px 12px;border-radius:12px;border:none;background:var(--bg2);color:var(--text);font-size:15px;font-family:var(--font)"><option value="">Tout</option>' +
+    d.cats.map(function(c) { return '<option value="' + dropEchap(c) + '"' + (c === cat ? ' selected' : '') + '>' + dropEchap(c) + '</option>'; }).join('') + '</select>') + '</div>' +
     '<div style="font-size:16px;color:var(--t2);margin:6px 0 18px;line-height:1.5">' + vis.length + ' produit' + (vis.length > 1 ? 's' : '') + (cat ? ' · ' + dropEchap(cat) : '') +
     (nbR ? ' · <span style="color:#FF3B30;font-weight:600">' + nbR + ' en rupture</span>' : '') + (nbB ? ' · <span style="color:#FF9500;font-weight:600">' + nbB + ' sous le seuil</span>' : '') +
     (nbI ? ' · <span style="color:#8E8E93;font-weight:600">' + nbI + ' à compter</span>' : '') +
-    (!nbR && !nbB && !nbI && vis.length ? ' · <span style="color:#34C759;font-weight:600">tout est en stock</span>' : '') + '</div>';
-  var pied = '<div style="font-size:14px;color:var(--t3);margin-top:14px">Lecture seule · <a href="#" onclick="tdbAller(\'stock\');return false" style="color:#007AFF;text-decoration:none">Ouvrir l\'inventaire</a></div></div>';
-  if (!vis.length) return h + '<div style="font-size:16px;color:var(--t3)">Aucun produit à afficher.</div>' + pied;
-  h += '<div style="display:flex;align-items:flex-start;gap:14px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch">';
+    (nbD ? ' · <span style="color:#8E8E93;font-weight:600">' + nbD + ' en dropshipping</span>' : '') +
+    (!nbR && !nbB && !nbI && !nbD && vis.length ? ' · <span style="color:#34C759;font-weight:600">tout est en stock</span>' : '') + '</div>';
+  var pied = opts ? '</div>' : '<div style="font-size:14px;color:var(--t3);margin-top:14px">Lecture seule · <a href="#" onclick="tdbAller(\'stock\');return false" style="color:#007AFF;text-decoration:none">Ouvrir l\'inventaire</a></div></div>';
+  if (!vis.length) return h + '<div style="font-size:16px;color:var(--t3)">Aucun produit à afficher.' + (opts ? ' Les ensembles sont dans le tableau ci-dessous.' : '') + '</div>' + pied;
+  h += '<div class="enc-barres" style="display:flex;align-items:flex-start;gap:14px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch">';
   vis.forEach(function(b) {
     var hauteur = b.stock == null ? 6 : Math.max(b.stock > 0 ? 10 : 5, Math.round(150 * b.stock / max));
     var l = encStockLibelle(b.nom);
-    h += '<div title="' + dropEchap(b.nom + ' — ' + (b.stock == null ? 'stock inconnu' : b.stock + ' pièce' + (b.stock > 1 ? 's' : '') + ' (seuil ' + b.seuil + ')')) + '" style="flex:0 0 92px;scroll-snap-align:start;display:flex;flex-direction:column;align-items:center">' +
+    h += '<div title="' + dropEchap(b.nom + ' — ' + (b.stock == null ? 'stock inconnu' : b.stock + ' pièce' + (b.stock > 1 ? 's' : '') + (b.etat === 'drop' ? ' (dropshipping : acheté au jour le jour)' : ' (seuil ' + b.seuil + ')'))) + '" style="flex:0 0 92px;scroll-snap-align:start;display:flex;flex-direction:column;align-items:center">' +
       '<div style="height:196px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end">' +
         '<div style="font-size:28px;font-weight:700;letter-spacing:-.5px;line-height:1.1;color:' + (b.etat === 'ok' ? 'var(--text)' : coul[b.etat]) + '">' + (b.stock == null ? '?' : b.stock) + '</div>' +
         '<div style="width:44px;height:' + hauteur + 'px;background:' + coul[b.etat] + ';border-radius:12px;margin-top:8px"></div></div>' +
@@ -20635,7 +20643,7 @@ function stkEchappe(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, f
 function stkAlertesHtml(alertes, dropIds, ouverts) {
   dropIds = dropIds || {}; ouverts = ouverts || {};
   var rup = [], bas = [], drop = [];
-  (alertes || []).forEach(function(p) { if (dropIds[p.id]) drop.push(p); else if (p.stock === 0) rup.push(p); else bas.push(p); });
+  (alertes || []).forEach(function(p) { if (dropIds[p.id]) { if (!(p.stock > 0)) drop.push(p); } else if (p.stock === 0) rup.push(p); else bas.push(p); });
   var ligne = function(p) {
     return '<div style="display:flex;align-items:center;gap:10px;padding:6px 4px;border-top:1px solid var(--brd);font-size:12px"><span style="flex:1;color:var(--text)">' + stkEchappe(p.nom) + '</span>' +
       '<span style="color:var(--t3);white-space:nowrap">' + p.stock + ' · seuil ' + p.seuil + '</span>' +
@@ -20651,6 +20659,16 @@ function stkAlertesHtml(alertes, dropIds, ouverts) {
   return carte('rup', '❌ Ruptures à réapprovisionner', rup, 'var(--rl)', 'var(--red)', 'var(--rd)', '') +
          carte('bas', '⚠️ Stock bas', bas, 'var(--ol)', 'var(--orange)', 'var(--od)', '') +
          carte('drop', '🌐 Dropshipping — acheté au jour le jour', drop, 'var(--bg2)', 'var(--brd)', 'var(--t3)', 'Pas de stock : « 0 » est normal, le livreur achète chez le fournisseur le jour de la livraison.');
+}
+// v7.5.249 : barres de stock de la page Encaissements, pour les produits affichés (recherche et catégorie de la page). La position du
+// défilement horizontal est gardée quand la page se redessine. Une erreur ici n'empêche jamais l'inventaire de s'afficher.
+function stkBarresRendre(liste) {
+  var el = document.getElementById('stk-barres-wrap'); if (!el) return;
+  try {
+    var av = el.querySelector('.enc-barres'), x = av ? av.scrollLeft : 0;
+    el.innerHTML = encStockBarresHtml(liste, '', { drop: _stkDrop.ids });
+    var ap = el.querySelector('.enc-barres'); if (ap && x) ap.scrollLeft = x;
+  } catch (e) { console.error('Barres de stock : erreur', e); el.innerHTML = ''; }
 }
 function stkChargerDrop() {
   var n = Date.now();
@@ -20703,8 +20721,9 @@ function stkRender() {
   // vraie dispo de chaque ensemble reste affichée dans le tableau (getStockDispo).
   const estVirtuel = p => p.composants && Array.isArray(p.composants) && p.composants.length > 0;
   const physiques  = visibles.filter(p => !estVirtuel(p));
-  const dispo    = physiques.filter(p => p.stock > p.seuil).length;
-  const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil).length;
+  // v7.5.249 : un produit en dropshipping dont il reste du stock est « en stock », jamais « stock bas » (on n'en rachète pas d'avance)
+  const dispo    = physiques.filter(p => p.stock > p.seuil || (p.stock > 0 && _stkDrop.ids[p.id])).length;
+  const alertes  = physiques.filter(p => p.stock > 0 && p.stock <= p.seuil && !_stkDrop.ids[p.id]).length;
   try { stkChargerDrop(); } catch(e) {}
   const ruptures = physiques.filter(p => p.stock === 0 && !_stkDrop.ids[p.id]).length;   // v7.5.248 : le dropshipping à 0 n'est pas une rupture
   var _gstk_kpi_total=document.getElementById('stk-kpi-total'); if(_gstk_kpi_total) _gstk_kpi_total.textContent=total;
@@ -20718,6 +20737,7 @@ function stkRender() {
   // Alertes visuelles
   const alertList = visibles.filter(p => !estVirtuel(p) && p.stock <= p.seuil);
   document.getElementById('stk-alertes-wrap').innerHTML = stkAlertesHtml(alertList, _stkDrop.ids, _stkOuverts);
+  stkBarresRendre(list);
 
   // Tableau produits
   const moisActuel = new Date().getMonth();

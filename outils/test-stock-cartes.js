@@ -48,6 +48,75 @@ test('stkRender utilise stkAlertesHtml avec la liste du dropshipping', /stk-aler
 test('le KPI « Ruptures » ne compte plus le dropshipping', /const ruptures = physiques\.filter\(p => p\.stock === 0 && !_stkDrop\.ids\[p\.id\]\)\.length/.test(html));
 test('relecture du dropshipping : table drop_produits seulement (colonnes produit_id, actif)', /dropLire\('drop_produits', 'select=produit_id,actif'\)/.test(html));
 
+console.log('\n4 bis. BARRES DE STOCK (v7.5.249)');
+{
+  const a = html.indexOf("var encStockCat = '';"), z = html.indexOf('function encSimpleRendre() {', a);
+  const el = { innerHTML: '', sc: null, querySelector() { if (!/class="enc-barres"/.test(this.innerHTML)) return null; return this.sc && this.sc.de === this.innerHTML ? this.sc : (this.sc = { de: this.innerHTML, scrollLeft: 0 }); } };
+  let absent = false, erreurs = 0;
+  const cb = vm.createContext({ Date, console: { error: () => { erreurs++; } }, document: { getElementById: (id) => (id === 'stk-barres-wrap' && !absent ? el : null) } });
+  vm.runInContext(html.slice(a, z) + '\nvar dropEchap = stkEchappe;\n' + html.slice(i, j), cb);
+  const L = [{ id: 'm1', nom: 'Matelas fictif 90x190', cat: 'Matelas', stock: 8, seuil: 2 }, { id: 'm2', nom: 'Matelas fictif 140x190', cat: 'Matelas', stock: 0, seuil: 2 }, { id: 's1', nom: 'Sommier fictif 90x190', cat: 'Sommier', stock: 1, seuil: 2 },
+    { id: 'd1', nom: 'Lit fictif 140x190', cat: 'Lit', stock: 0, seuil: 2 }, { id: 'd2', nom: 'Lit fictif 160x200', cat: 'Lit', stock: 5, seuil: 2 }, { id: 'e1', nom: 'Ensemble fictif', cat: 'Ensemble', stock: 3, seuil: 1, composants: [{ id: 'm1' }] }];
+  const avant = JSON.stringify(L);
+  const tracer = (l) => { cb.__l = l; vm.runInContext('stkBarresRendre(__l)', cb); return el.innerHTML; };
+  const nb = (x) => (x.match(/flex:0 0 92px/g) || []).length;
+  let x = tracer(L);
+  test('une barre par produit physique, ensembles écartés', nb(x) === 5, nb(x));
+  test('dropshipping pas encore lu : classement d\'origine (2 ruptures)', /2 en rupture/.test(x) && !/en dropshipping/.test(x));
+  vm.runInContext('_stkDrop.ids = { d1: true, d2: true }', cb); x = tracer(L);
+  test('dropshipping à 0 : gris, compté à part, plus dans les ruptures (même règle que le compteur du haut)', /1 en rupture/.test(x) && /1 sous le seuil/.test(x) && />1 en dropshipping</.test(x));
+  test('dropshipping avec du stock : barre verte normale', (x.match(/background:#34C759/g) || []).length === 2 && (x.match(/background:#C7C7CC/g) || []).length === 1);
+  [1, 2].forEach((q) => { const y = tracer([{ id: 'd1', nom: 'Lit fictif 140x190', cat: 'Lit', stock: q, seuil: 2 }]);
+    test('dropshipping avec ' + q + ' en stock pour un seuil de 2 : barre VERTE, ni orange ni gris, ni « sous le seuil » ni « en dropshipping »', /background:#34C759/.test(y) && !/#FF9500|#C7C7CC|sous le seuil|en dropshipping/.test(y));
+    test('… et absent des cartes d\'alerte (stock ' + q + ')', rendre([P('d1', 'Lit fictif', q, 2)], D, {}) === ''); });
+  test('même stock sans dropshipping : reste orange, sous le seuil', (() => { const y = tracer([{ id: 'zz', nom: 'Lit fictif', cat: 'Lit', stock: 1, seuil: 2 }]); return /background:#FF9500/.test(y) && /1 sous le seuil/.test(y); })());
+  test('compteurs du haut : même règle (en stock dès 1 pièce, jamais « stock bas »)', (() => {
+    const deb = html.indexOf('  const dispo    = physiques'), fin = html.indexOf('\n', html.indexOf('  const ruptures = physiques')); if (deb < 0 || fin < deb) return false;
+    const f = new Function('physiques', '_stkDrop', 'stkChargerDrop', html.slice(deb, fin) + '\nreturn [dispo, alertes, ruptures].join();');
+    return f([P('d1', '', 1, 2), P('d2', '', 0, 2), P('a', '', 1, 2), P('b', '', 0, 2), P('c', '', 9, 2)], { ids: { d1: true, d2: true } }, () => {}) === '2,1,1'; })());
+  test('pas de second filtre de catégorie, pas de lien vers la page où l\'on est déjà', !/<select/.test(x) && !/Ouvrir l'inventaire/.test(x));
+  test('balises équilibrées (la carte est bien fermée)', (x.match(/<div/g) || []).length === (x.match(/<\/div>/g) || []).length);
+  test('Encaissements inchangé : filtre et lien présents, aucune mention du dropshipping', (() => { cb.__l = L; const e = vm.runInContext("encStockBarresHtml(__l, '')", cb); return /<select/.test(e) && /Ouvrir l'inventaire/.test(e) && /2 en rupture/.test(e) && !/dropshipping/.test(e) && (e.match(/<div/g) || []).length === (e.match(/<\/div>/g) || []).length; })());
+  el.querySelector('.enc-barres').scrollLeft = 240; tracer(L);
+  test('défilement horizontal gardé quand la page se redessine', el.querySelector('.enc-barres').scrollLeft === 240);
+  x = tracer([L[5]]);
+  test('filtre « Ensemble » : message clair, aucune barre', nb(x) === 0 && /Les ensembles sont dans le tableau/.test(x));
+  test('nom piégé échappé', !/<img/.test(tracer([{ id: 'p', nom: '<img src=x onerror=alert(1)>', cat: 'Lit', stock: 1, seuil: 1 }])));
+  test('la liste n\'est jamais modifiée', JSON.stringify(L) === avant);
+  absent = true; test('emplacement absent : aucune erreur', (() => { tracer(L); return erreurs === 0; })()); absent = false;
+  vm.runInContext('encStockBarresHtml = function() { throw new Error("x"); }', cb);
+  test('erreur d\'affichage : journalisée, l\'inventaire continue', tracer(L) === '' && erreurs === 1);
+  test('branché dans stkRender sur la liste FILTRÉE, et présent dans la page Stock', /stkBarresRendre\(list\);/.test(html) && /id="stk-barres-wrap"/.test(html.slice(html.indexOf('id="p-stock"'), html.indexOf('id="p-arrivages"'))));
+}
+
+console.log('\n4 ter. VRAI stkRender : la recherche et la catégorie de la page changent les barres');
+function pageStock(source) {
+  const els = {}, el = (id) => els[id] || (els[id] = { value: '', innerHTML: '', textContent: '', style: {}, querySelector: () => null, after: () => {} });
+  const cp = vm.createContext({ Date, console, document: { getElementById: (id) => (id === 'stk-footer' ? null : el(id)), createElement: () => ({ style: {} }), querySelectorAll: () => [] }, role: 'admin', commandes: [], ARR_ETAT: { entrant: {}, revients: {} }, stkMouvements: [],
+    getStockDispo: (p) => p.stock, aoEst: () => false, venEst: () => true, aoBadge: () => '', venBadge: () => '', arrEsc: (s) => s, produitsRefusesAfficher: () => {},
+    produits: [{ id: 'm1', nom: 'Matelas fictif 90x190', cat: 'Matelas', stock: 8, seuil: 2, prix: 1 }, { id: 'm2', nom: 'Matelas fictif 140x190', cat: 'Matelas', stock: 0, seuil: 2, prix: 1 }, { id: 's1', nom: 'Sommier fictif 90x190', cat: 'Sommier', stock: 1, seuil: 2, prix: 1 }, { id: 'x1', nom: 'Matelas masqué 90x190', cat: 'Matelas', stock: 4, seuil: 1, prix: 1, actif: false }] });
+  const a = source.indexOf("var encStockCat = '';"), z = source.indexOf('function encSimpleRendre() {', a), r = source.indexOf('// STOCK-CARTES —'), f = source.indexOf('function stkFilter() {');
+  if ([a, z, r, f].some((n) => n < 0)) throw new Error('extraction stkRender');
+  vm.runInContext(source.slice(a, z) + source.slice(r, f) + 'function stkFilter() { stkRender(); }\nvar dropEchap = stkEchappe;', cp);
+  return (recherche, categorie) => {
+    el('stk-search').value = recherche; el('stk-cat-filter').value = categorie;
+    try { vm.runInContext('stkFilter()', cp); } catch (e) { cp.derniereErreur = e; }
+    return { noms: [...el('stk-barres-wrap').innerHTML.matchAll(/title="([^"]*?) — /g)].map((m) => m[1]).join(' | '), kpi: el('stk-kpi-total').textContent, rup: el('stk-kpi-rupture').textContent, err: cp.derniereErreur && cp.derniereErreur.message };
+  };
+}
+{
+  const p = pageStock(html); let r = p('', '');
+  test('sans filtre : les 3 produits visibles, la fiche masquée écartée', r.noms === 'Matelas fictif 90x190 | Matelas fictif 140x190 | Sommier fictif 90x190', r);
+  r = p('', 'Sommier'); test('catégorie « Sommier » : une seule barre', r.noms === 'Sommier fictif 90x190', r);
+  r = p('90x190', ''); test('recherche « 90x190 » : les deux produits concernés', r.noms === 'Matelas fictif 90x190 | Sommier fictif 90x190', r);
+  r = p('90X190', 'Matelas'); test('recherche ET catégorie ensemble', r.noms === 'Matelas fictif 90x190', r);
+  test('les compteurs du haut restent sur TOUT le stock pendant un filtre (inchangé)', r.kpi === 3 && r.rup === 1, r);
+  r = p('introuvable', ''); test('recherche sans résultat : aucune barre', r.noms === '', r);
+  r = p('', ''); test('filtres effacés : toutes les barres reviennent', r.noms.split(' | ').length === 3, r);
+  test('preuve par l\'erreur : si les barres recevaient la liste NON filtrée, le test le verrait', pageStock(html.replace('stkBarresRendre(list);', 'stkBarresRendre(visibles);'))('', 'Sommier').noms !== 'Sommier fictif 90x190');
+  test('stkRender va au bout sans erreur', !r.err, r.err);
+}
+
 console.log('\n5. RELECTURE DU DROPSHIPPING (horloge simulée : calendrier RÉEL du chargement et des échéances)');
 // Les minuteries et les réponses de la base passent par la même horloge : aucune date de lecture n'est modifiée à la main.
 function banc() {
