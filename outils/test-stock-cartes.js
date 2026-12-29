@@ -48,6 +48,39 @@ test('stkRender utilise stkAlertesHtml avec la liste du dropshipping', /stk-aler
 test('le KPI « Ruptures » ne compte plus le dropshipping', /const ruptures = physiques\.filter\(p => p\.stock === 0 && !_stkDrop\.ids\[p\.id\]\)\.length/.test(html));
 test('relecture du dropshipping : table drop_produits seulement (colonnes produit_id, actif)', /dropLire\('drop_produits', 'select=produit_id,actif'\)/.test(html));
 
+console.log('\n4 bis. BARRES DE STOCK (v7.5.249)');
+{
+  const a = html.indexOf("var encStockCat = '';"), z = html.indexOf('function encSimpleRendre() {', a);
+  const el = { innerHTML: '', sc: null, querySelector() { if (!/class="enc-barres"/.test(this.innerHTML)) return null; return this.sc && this.sc.de === this.innerHTML ? this.sc : (this.sc = { de: this.innerHTML, scrollLeft: 0 }); } };
+  let absent = false, erreurs = 0;
+  const cb = vm.createContext({ Date, console: { error: () => { erreurs++; } }, document: { getElementById: (id) => (id === 'stk-barres-wrap' && !absent ? el : null) } });
+  vm.runInContext(html.slice(a, z) + '\nvar dropEchap = stkEchappe;\n' + html.slice(i, j), cb);
+  const L = [{ id: 'm1', nom: 'Matelas fictif 90x190', cat: 'Matelas', stock: 8, seuil: 2 }, { id: 'm2', nom: 'Matelas fictif 140x190', cat: 'Matelas', stock: 0, seuil: 2 }, { id: 's1', nom: 'Sommier fictif 90x190', cat: 'Sommier', stock: 1, seuil: 2 },
+    { id: 'd1', nom: 'Lit fictif 140x190', cat: 'Lit', stock: 0, seuil: 2 }, { id: 'd2', nom: 'Lit fictif 160x200', cat: 'Lit', stock: 5, seuil: 2 }, { id: 'e1', nom: 'Ensemble fictif', cat: 'Ensemble', stock: 3, seuil: 1, composants: [{ id: 'm1' }] }];
+  const avant = JSON.stringify(L);
+  const tracer = (l) => { cb.__l = l; vm.runInContext('stkBarresRendre(__l)', cb); return el.innerHTML; };
+  const nb = (x) => (x.match(/flex:0 0 92px/g) || []).length;
+  let x = tracer(L);
+  test('une barre par produit physique, ensembles écartés', nb(x) === 5, nb(x));
+  test('dropshipping pas encore lu : classement d\'origine (2 ruptures)', /2 en rupture/.test(x) && !/en dropshipping/.test(x));
+  vm.runInContext('_stkDrop.ids = { d1: true, d2: true }', cb); x = tracer(L);
+  test('dropshipping à 0 : gris, compté à part, plus dans les ruptures (même règle que le compteur du haut)', /1 en rupture/.test(x) && /1 sous le seuil/.test(x) && />1 en dropshipping</.test(x));
+  test('dropshipping avec du stock : barre verte normale', (x.match(/background:#34C759/g) || []).length === 2 && (x.match(/background:#C7C7CC/g) || []).length === 1);
+  test('pas de second filtre de catégorie, pas de lien vers la page où l\'on est déjà', !/<select/.test(x) && !/Ouvrir l'inventaire/.test(x));
+  test('balises équilibrées (la carte est bien fermée)', (x.match(/<div/g) || []).length === (x.match(/<\/div>/g) || []).length);
+  test('Encaissements inchangé : filtre et lien présents, aucune mention du dropshipping', (() => { cb.__l = L; const e = vm.runInContext("encStockBarresHtml(__l, '')", cb); return /<select/.test(e) && /Ouvrir l'inventaire/.test(e) && /2 en rupture/.test(e) && !/dropshipping/.test(e) && (e.match(/<div/g) || []).length === (e.match(/<\/div>/g) || []).length; })());
+  el.querySelector('.enc-barres').scrollLeft = 240; tracer(L);
+  test('défilement horizontal gardé quand la page se redessine', el.querySelector('.enc-barres').scrollLeft === 240);
+  x = tracer([L[5]]);
+  test('filtre « Ensemble » : message clair, aucune barre', nb(x) === 0 && /Les ensembles sont dans le tableau/.test(x));
+  test('nom piégé échappé', !/<img/.test(tracer([{ id: 'p', nom: '<img src=x onerror=alert(1)>', cat: 'Lit', stock: 1, seuil: 1 }])));
+  test('la liste n\'est jamais modifiée', JSON.stringify(L) === avant);
+  absent = true; test('emplacement absent : aucune erreur', (() => { tracer(L); return erreurs === 0; })()); absent = false;
+  vm.runInContext('encStockBarresHtml = function() { throw new Error("x"); }', cb);
+  test('erreur d\'affichage : journalisée, l\'inventaire continue', tracer(L) === '' && erreurs === 1);
+  test('branché dans stkRender sur la liste FILTRÉE, et présent dans la page Stock', /stkBarresRendre\(list\);/.test(html) && /id="stk-barres-wrap"/.test(html.slice(html.indexOf('id="p-stock"'), html.indexOf('id="p-arrivages"'))));
+}
+
 console.log('\n5. RELECTURE DU DROPSHIPPING (horloge simulée : calendrier RÉEL du chargement et des échéances)');
 // Les minuteries et les réponses de la base passent par la même horloge : aucune date de lecture n'est modifiée à la main.
 function banc() {
