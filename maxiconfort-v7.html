@@ -6768,13 +6768,13 @@ function encStockLibelle(nom) {
   var complet = (m ? (n.slice(0, m.index) + ' ' + n.slice(m.index + m[0].length)) : n).replace(/\s+/g, ' ').replace(/\s+([,;])/g, '$1').trim();   // les signes + - – — du nom du produit sont conservés (jamais retirés en début ou fin)
   return { dim: dim, court: reste.length > max ? reste.slice(0, max - 1) + '…' : reste, nom: complet };
 }
-// v7.5.249 (demande de Borhen, 29/12) : les mêmes barres sur la page Stock. opts = { drop: {id:true} } : `liste` est alors DÉJÀ filtrée par la
-// recherche et la catégorie de cette page (pas de second filtre), et un produit en dropshipping à 0 est GRIS, jamais compté en rupture.
+// v7.5.249 (demande de Borhen, 29/12) : les mêmes barres sur la page Stock. opts.drop = {id:true} : un produit en dropshipping à 0 est GRIS,
+// jamais compté en rupture (v7.5.250 : sur les deux pages). opts.pageStock : `liste` est DÉJÀ filtrée par la recherche et la catégorie (pas de second filtre).
 function encStockBarresHtml(liste, categorie, opts) {
   // v7.5.240 (retour de Borhen, 19/12 : « le nom du modèle est coupé, il faut forcer sur les yeux ; inspire-toi d'Apple ») : design épuré —
   // texte HORIZONTAL et plus grand, désignation COMPLÈTE sur plusieurs lignes (rien n'est tronqué), dimension en gros, nombre en très gros, barres
   // arrondies, couleurs système iOS, beaucoup d'espace. Lecture seule.
-  var d = encStockBarresDe(liste), cat = categorie || '', drop = opts && opts.drop;
+  var d = encStockBarresDe(liste), cat = categorie || '', drop = opts && opts.drop, ps = !!(opts && opts.pageStock);
   if (drop) d.barres.forEach(function(b) { if (drop[b.id]) b.etat = b.etat === 'rupture' ? 'drop' : b.etat === 'bas' ? 'ok' : b.etat; });   // dropshipping : 0 = gris ; il en reste = vert, même sous le seuil
   var vis = d.barres.filter(function(b) { return !cat || b.cat === cat; });
   var max = vis.reduce(function(m, b) { return Math.max(m, b.stock || 0); }, 0) || 1;
@@ -6785,15 +6785,15 @@ function encStockBarresHtml(liste, categorie, opts) {
   var h = '<div class="card enc-stock" style="padding:20px 18px;border-radius:22px">' +
     '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
     '<div style="font-size:22px;font-weight:700;letter-spacing:-.3px;color:var(--text)">Stock</div>' +
-    (opts ? '' : '<select aria-label="Catégorie" onchange="encStockCat=this.value;encSimpleRendre()" style="padding:8px 12px;border-radius:12px;border:none;background:var(--bg2);color:var(--text);font-size:15px;font-family:var(--font)"><option value="">Tout</option>' +
+    (ps ? '' : '<select aria-label="Catégorie" onchange="encStockCat=this.value;encSimpleRendre()" style="padding:8px 12px;border-radius:12px;border:none;background:var(--bg2);color:var(--text);font-size:15px;font-family:var(--font)"><option value="">Tout</option>' +
     d.cats.map(function(c) { return '<option value="' + dropEchap(c) + '"' + (c === cat ? ' selected' : '') + '>' + dropEchap(c) + '</option>'; }).join('') + '</select>') + '</div>' +
     '<div style="font-size:16px;color:var(--t2);margin:6px 0 18px;line-height:1.5">' + vis.length + ' produit' + (vis.length > 1 ? 's' : '') + (cat ? ' · ' + dropEchap(cat) : '') +
     (nbR ? ' · <span style="color:#FF3B30;font-weight:600">' + nbR + ' en rupture</span>' : '') + (nbB ? ' · <span style="color:#FF9500;font-weight:600">' + nbB + ' sous le seuil</span>' : '') +
     (nbI ? ' · <span style="color:#8E8E93;font-weight:600">' + nbI + ' à compter</span>' : '') +
     (nbD ? ' · <span style="color:#8E8E93;font-weight:600">' + nbD + ' en dropshipping</span>' : '') +
     (!nbR && !nbB && !nbI && !nbD && vis.length ? ' · <span style="color:#34C759;font-weight:600">tout est en stock</span>' : '') + '</div>';
-  var pied = opts ? '</div>' : '<div style="font-size:14px;color:var(--t3);margin-top:14px">Lecture seule · <a href="#" onclick="tdbAller(\'stock\');return false" style="color:#007AFF;text-decoration:none">Ouvrir l\'inventaire</a></div></div>';
-  if (!vis.length) return h + '<div style="font-size:16px;color:var(--t3)">Aucun produit à afficher.' + (opts ? ' Les ensembles sont dans le tableau ci-dessous.' : '') + '</div>' + pied;
+  var pied = ps ? '</div>' : '<div style="font-size:14px;color:var(--t3);margin-top:14px">Lecture seule · <a href="#" onclick="tdbAller(\'stock\');return false" style="color:#007AFF;text-decoration:none">Ouvrir l\'inventaire</a></div></div>';
+  if (!vis.length) return h + '<div style="font-size:16px;color:var(--t3)">Aucun produit à afficher.' + (ps ? ' Les ensembles sont dans le tableau ci-dessous.' : '') + '</div>' + pied;
   h += '<div class="enc-barres" style="display:flex;align-items:flex-start;gap:14px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch">';
   vis.forEach(function(b) {
     var hauteur = b.stock == null ? 6 : Math.max(b.stock > 0 ? 10 : 5, Math.round(150 * b.stock / max));
@@ -6807,6 +6807,14 @@ function encStockBarresHtml(liste, categorie, opts) {
         '<div style="font-size:14px;line-height:1.3;color:var(--t2);margin-top:2px;overflow-wrap:anywhere">' + dropEchap(l.nom) + '</div></div></div>';
   });
   return h + '</div>' + pied;
+}
+// v7.5.250 (GO de Borhen, 29/12) : même règle que la page Stock — le dropshipping à 0 est gris, plus compté en rupture. La liste est lue par
+// stkChargerDrop (une seule lecture pour les deux pages) ; quand elle change, seule CETTE carte est redessinée, pas la caisse.
+function encStockCarte() {
+  try { return encStockBarresHtml(typeof produits !== 'undefined' ? produits : [], encStockCat, { drop: _stkDrop.ids }); } catch (e) { console.error('Stock d\'un coup d\'œil : erreur', e); return '<div class="card enc-stock" style="padding:16px"><div style="font-size:13px;font-weight:800;color:var(--t2);text-transform:uppercase">📦 Stock d\'un coup d\'œil</div><div style="font-size:14px;font-weight:700;color:var(--orange);margin-top:8px">⚠️ Stock indisponible pour le moment (erreur d\'affichage). Ouvrez l\'inventaire pour voir le stock.</div></div>'; }
+}
+function encStockRedessiner() {
+  var el = document.getElementById('enc-stock-wrap'); if (el) stkPoserBarres(el, encStockCarte());
 }
 function encSimpleRendre() {
   var el = document.getElementById('enc-simple'), det = document.getElementById('fin-detail');
@@ -6825,7 +6833,8 @@ function encSimpleRendre() {
   var parLv = {};
   infos.forEach(function(x) { var k = String(x.lv || '?').toUpperCase(); (parLv[k] = parLv[k] || { lv: x.lv, l: [] }).l.push(x); });
   var blocs = Object.keys(parLv).sort().map(function(k) { return encVerdictLivreur(parLv[k].lv, parLv[k].l); });
-  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour, archive) + (function() { try { return encStockBarresHtml(typeof produits !== 'undefined' ? produits : [], encStockCat); } catch (e) { console.error('Stock d\'un coup d\'œil : erreur', e); return '<div class="card enc-stock" style="padding:16px"><div style="font-size:13px;font-weight:800;color:var(--t2);text-transform:uppercase">📦 Stock d\'un coup d\'œil</div><div style="font-size:14px;font-weight:700;color:var(--orange);margin-top:8px">⚠️ Stock indisponible pour le moment (erreur d\'affichage). Ouvrez l\'inventaire pour voir le stock.</div></div>'; } })();
+  el.innerHTML = encSimpleHtmlDe(dropBenef.corps, blocs, jour, archive) + '<div id="enc-stock-wrap">' + encStockCarte() + '</div>';
+  try { stkChargerDrop(); } catch(e) {}
 }
 function dropBeneficeRelire() { dropBenef.at = 0; dropBenef.corps = null; dropBeneficeCarte(); }
 async function dropAchatAutoCorriger(id) {
@@ -20664,11 +20673,12 @@ function stkAlertesHtml(alertes, dropIds, ouverts) {
 // défilement horizontal est gardée quand la page se redessine. Une erreur ici n'empêche jamais l'inventaire de s'afficher.
 function stkBarresRendre(liste) {
   var el = document.getElementById('stk-barres-wrap'); if (!el) return;
-  try {
-    var av = el.querySelector('.enc-barres'), x = av ? av.scrollLeft : 0;
-    el.innerHTML = encStockBarresHtml(liste, '', { drop: _stkDrop.ids });
-    var ap = el.querySelector('.enc-barres'); if (ap && x) ap.scrollLeft = x;
-  } catch (e) { console.error('Barres de stock : erreur', e); el.innerHTML = ''; }
+  try { stkPoserBarres(el, encStockBarresHtml(liste, '', { drop: _stkDrop.ids, pageStock: true })); } catch (e) { console.error('Barres de stock : erreur', e); el.innerHTML = ''; }
+}
+function stkPoserBarres(el, html) {
+  var av = el.querySelector('.enc-barres'), x = av ? av.scrollLeft : 0;
+  el.innerHTML = html;
+  var ap = el.querySelector('.enc-barres'); if (ap && x) ap.scrollLeft = x;
 }
 function stkChargerDrop() {
   var n = Date.now();
@@ -20682,7 +20692,7 @@ function stkChargerDrop() {
     // lecture en échec : la liste est VIDÉE (retour au classement d'avant, rupture / stock bas) plutôt que de garder une liste peut-être périmée
     var ids = {}; if (Array.isArray(rows)) rows.forEach(function(r) { if (r && r.actif) ids[r.produit_id] = true; });
     var avant = JSON.stringify(_stkDrop.ids); _stkDrop.ids = ids;
-    if (JSON.stringify(ids) !== avant) { try { stkRender(); } catch(e) {} }
+    if (JSON.stringify(ids) !== avant) { try { stkRender(); } catch(e) {} try { encStockRedessiner(); } catch(e) {} }
   };
   stkProgrammer(60000, function() { finir(null); });         // lecture sans réponse après 1 min : comptée comme un échec, sinon plus aucune relecture
   dropLire('drop_produits', 'select=produit_id,actif').then(finir, function() { finir(null); });
@@ -20696,8 +20706,8 @@ function stkProgrammer(ms, action) {
   _stkEcheance = setTimeout(function() { _stkEcheance = null; action(); }, ms);
 }
 function stkRelire() {
-  var el = document.getElementById('stk-alertes-wrap');
-  if (!el || el.offsetParent === null) { stkProgrammer(30000, stkRelire); return; }
+  var vu = ['stk-alertes-wrap', 'enc-stock-wrap'].some(function(id) { var el = document.getElementById(id); return !!el && el.offsetParent !== null; });
+  if (!vu) { stkProgrammer(30000, stkRelire); return; }
   _stkDrop.at = 0; stkChargerDrop();
 }
 // STOCK-CARTES-FIN
