@@ -235,9 +235,13 @@ const H = (iso) => Date.parse(iso);
     const al = p.rptAlertes(cmds, (id) => traces[id] || [], AUJ, MAINT);
     test('alertes : (b) relance #B, (a) #A, (c) #C ; livrée et #TEST exclues', al.relance.map((x) => x.c.id).join() === '#B' && al.aFixer.map((x) => x.c.id).join() === '#A' && al.datePassee.map((x) => x.c.id).join() === '#C', { r: al.relance.length, a: al.aFixer.length, c: al.datePassee.length });
     const h = p.rptAlertesHtml(al, 'admin');
-    test('bandeau : relance EN TÊTE, puis sans date, puis date passée ; nombre et libellés', h.indexOf('plus de 24 h') > -1 && h.indexOf('plus de 24 h') < h.indexOf('reportée(s) sans date') && h.indexOf('reportée(s) sans date') < h.indexOf('date de report passée')
-      && /1 commande\(s\) reportée\(s\) sans date/.test(h), h.slice(0, 300));
+    test('bandeau : relance EN TÊTE, puis sans date, puis date passée ; nombre et libellés', h.indexOf('plus de 24 h') > -1 && h.indexOf('plus de 24 h') < h.indexOf('Commandes reportées sans date') && h.indexOf('Commandes reportées sans date') < h.indexOf('Reports dont la date est passée')
+      && /Commandes reportées sans date<\/span><b>1<\/b>/.test(h), h.slice(0, 300));
     test('chaque ligne : bouton « Fixer la date » (ou « Replanifier ») et ouverture de la fiche', (h.match(/rptFixerDate\(/g) || []).length === 3 && /Replanifier/.test(h) && /ouvrirCmd\(/.test(h));
+    test('v7.5.252 : trois lignes repliées, aucun fond rouge', (h.match(/<details><summary/g) || []).length === 3 && !/background:/.test(h), h.slice(0, 300));
+    vm.runInContext('_trtOuverts.relance = true', p);
+    test('… une ligne ouverte le reste quand la page se redessine, les autres non', (p.rptAlertesHtml(al, 'admin').match(/<details open>/g) || []).length === 1);
+    vm.runInContext('_trtOuverts = {}', p);
     test('aucune alerte : bandeau vide', p.rptAlertesHtml({ relance: [], aFixer: [], datePassee: [] }, 'admin') === '');
     const hc = p.rptAlertesHtml(p.rptAlertes([CMD({ id: '#E', statut: 'reporté', client: '<b>X</b>', prix: 999 })], () => rep('2026-12-12T18:00:00Z'), AUJ, MAINT), 'collab');
     test('collaboratrice : même bandeau, aucun montant ; nom du client échappé', hc.indexOf('999') < 0 && hc.indexOf('€') < 0 && hc.indexOf('<b>X</b>') < 0 && hc.indexOf('&lt;b&gt;') > -1);
@@ -354,7 +358,7 @@ const H = (iso) => Date.parse(iso);
     const sc = extraireFonction('function saveCmd()');
     test('fiche modifiée : changement de date tracé après un enregistrement accepté ; SMS de tournée toujours réinitialisés (inchangé)', /rptApresChangementDate\(cmdData\.id, _ancienneDateLiv, _rptNouvelle, r, _rptCtx\)/.test(sc) && /var _rptNouvelle = cmdData\.date;/.test(sc) && /resetSmsTourneeFlags\(cmdData\.id\)/.test(sc) && /r && r\.definitif\) return;[^\n]*rptApresChangementDate/.test(sc));
     test('ajout à une tournée depuis le Suivi (date alignée) : changement de date tracé', /rptApresChangementDate\(/.test(extraireFonction('async function suiviValiderAjoutTournee()')));
-    test('tableau de bord : emplacement « dash-reports » en tête et rendu dans renderDash', /<div id="dash-reports"[^>]*><\/div>\s*<!--[^\n]*-->\s*\n?\s*<div id="dash-gls-retard"|<div id="dash-reports"[^>]*><\/div>[\s\S]{0,200}<div id="dash-gls-retard"/.test(html) && /renderDashReports\(\)/.test(extraireFonction('function renderDash()')));
+    test('tableau de bord : bloc « À traiter » en tête (GLS puis reports) et rendu dans renderDash', /id="p-dashboard">\s*<!--[^\n]*-->\s*<section class="trt" id="dash-a-traiter"[\s\S]{0,300}<div id="dash-gls-retard"[\s\S]{0,250}<div id="dash-reports"[^>]*><\/div>\s*<\/section>/.test(html) && /renderDashReports\(\)/.test(extraireFonction('function renderDash()')));
     test('tournée (bureau) : pastille par arrêt + clients reportés partis', /rptArretHtml\(t, s\)/.test(extraireFonction('function afficherTournee(id)')) && /rptFantomesTourneeHtml\(t\)/.test(extraireFonction('function afficherTournee(id)')));
     test('tournée (livreur) : pastille sur la carte de l\'arrêt', /rptArretHtml\(t, s\)/.test(extraireFonction('function renderLivreur()')));
     test('fiche commande : section « Suivi des reports » (tous les rôles qui ouvrent la fiche)', /rptFichePage\(c\)/.test(extraireFonction('function ouvrirCmd(id)')));

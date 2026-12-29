@@ -785,8 +785,28 @@ html .lv-dep-btn{border:0 !important;background:var(--bl) !important;color:var(-
 .tdb-ligne b small{display:inline}
 .tdb-ligne-t span{font-weight:600}
 .tdb-ligne-t a{color:var(--blue);text-decoration:none;font-size:15px}
-.tdb-ligne.rouge,.tdb-ligne.rouge b{color:var(--rd)}
-.tdb-ligne.orange,.tdb-ligne.orange b{color:var(--od)}
+/* v7.5.252 : la couleur se réduit à un point, le texte reste normal */
+.tdb-ligne.rouge>span::before,.tdb-ligne.orange>span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:10px;vertical-align:middle;background:var(--orange)}
+.tdb-ligne.rouge>span::before{background:var(--red)}
+.trt{background:var(--carte);border-radius:18px;box-shadow:var(--ombre);overflow:hidden;margin-bottom:18px;color:var(--texte)}
+.trt-t{padding:14px 18px;font-size:16px;font-weight:600}
+.trt details{border-top:1px solid var(--sep)}
+.trt summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:13px 18px;font-size:15px}
+.trt summary::-webkit-details-marker{display:none}
+.trt summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+.trt summary>span{flex:1;min-width:0}
+.trt summary small{font-size:13px;color:var(--gris)}
+.trt summary b{font-weight:600}
+.trt summary>i{width:8px;height:8px;border-radius:50%;flex:none;background:var(--orange)}
+.trt summary>i.rouge{background:var(--red)}
+.trt summary::after{content:"›";color:var(--gris);font-size:18px;line-height:1;transition:transform .15s}
+.trt details[open]>summary::after{transform:rotate(90deg)}
+.trt-aide{padding:0 18px 10px 36px;font-size:13px;color:var(--gris);line-height:1.4}
+.trt-l{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 18px 10px 36px;border-top:1px solid var(--sep)}
+.trt-l>div:first-child{flex:1;min-width:180px}
+.trt-n{font-size:14px;font-weight:600}
+.trt-d{font-size:12.5px;color:var(--gris);margin-top:2px}
+.trt-b{display:inline-block;background:var(--doux);color:var(--texte);border:1px solid var(--sep);border-radius:10px;padding:8px 12px;font-size:13px;font-weight:600;font-family:var(--font);text-decoration:none;cursor:pointer;white-space:nowrap}
 .tdb-ligne.vide span{color:var(--t3)}
 .tdb-zone span{position:relative;flex:1;min-width:0;padding-bottom:7px}
 .tdb-zone em{font-style:normal;color:var(--t3);margin-right:8px;font-weight:600}
@@ -888,10 +908,14 @@ html .nav-plus .ni{font-size:14.5px}
 
   <!-- ─── PAGE TABLEAU DE BORD (v7.5.137 : CA par période, comparaison, ventes, encaissé, livraisons, stock, marge, top zones) ─── -->
   <div class="page on" id="p-dashboard">
-    <!-- 14/12/2026 : alertes du suivi des reports (sans date, relance 24 h, date passée) — admin et collaboratrices (bloc RPT) -->
-    <div id="dash-reports" style="display:none;margin-bottom:18px"></div>
-    <!-- v7.5.8 : Alerte colis GLS en attente de validation -->
-    <div id="dash-gls-retard" style="display:none;margin-bottom:18px"></div>
+    <!-- v7.5.252 : un seul bloc « À traiter », lignes repliées (nombre toujours visible) ; masqué quand il n'y a rien -->
+    <section class="trt" id="dash-a-traiter" style="display:none" aria-label="À traiter">
+      <div class="trt-t">À traiter</div>
+      <!-- v7.5.8 : colis GLS en attente de validation (administrateur) -->
+      <div id="dash-gls-retard" style="display:none"></div>
+      <!-- 14/12/2026 : suivi des reports (sans date, relance 24 h, date passée) — admin et collaboratrices (bloc RPT) -->
+      <div id="dash-reports" style="display:none"></div>
+    </section>
     <div class="tdb-tete">
       <div><div class="tdb-date" id="tdb-date"></div><h1 class="tdb-titre" id="tdb-titre">Aujourd’hui</h1></div>
       <div class="seg-d" id="dash-periode-seg" role="group" aria-label="Période"><button type="button" data-v="jour" class="on" onclick="segDashPeriode('jour')">Jour</button><button type="button" data-v="semaine" onclick="segDashPeriode('semaine')">Semaine</button><button type="button" data-v="mois" onclick="segDashPeriode('mois')">Mois</button><button type="button" data-v="annee" onclick="segDashPeriode('annee')">Année</button></div>
@@ -10890,37 +10914,24 @@ function renderDashGLSRetard() {
   var box = document.getElementById('dash-gls-retard');
   if (!box) return;
   // Visible seulement pour admin
-  if (typeof role !== 'undefined' && role !== 'admin') { box.style.display = 'none'; return; }
-  var liste = getGLSEnRetard();
-  if (liste.length === 0) { box.style.display = 'none'; return; }
+  var liste = (typeof role !== 'undefined' && role !== 'admin') ? [] : getGLSEnRetard();
+  if (!liste.length) { box.style.display = 'none'; box.innerHTML = ''; trtCadre(); return; }
   var total = liste.reduce(function(s,c){ return s + (parseFloat(c.prix)||0); }, 0);
-  var html = '<div style="background:linear-gradient(135deg,#FFE4E1 0%,#FFD4D4 100%);border:2px solid #DC143C;border-radius:14px;padding:16px;box-shadow:0 4px 12px rgba(220,20,60,.15)">' +
-    '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;gap:12px;flex-wrap:wrap">' +
-      '<div style="flex:1;min-width:200px">' +
-        '<div style="font-size:14px;font-weight:900;color:#8B0000;text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px">🚨 Colis GLS à valider</div>' +
-        '<div style="font-size:12px;color:#8B0000;line-height:1.4">' + liste.length + ' colis expédié(s) avec tracking — date livraison dépassée depuis +3 jours.<br>Vérifie le tracking GLS, et si arrivés → clique "Marquer livré". <strong>CA à débloquer : ' + total.toLocaleString('fr-FR') + ' €</strong></div>' +
-      '</div>' +
-      '<div style="background:#8B0000;color:#fff;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:800;white-space:nowrap">' + liste.length + ' à traiter</div>' +
-    '</div>' +
-    '<div style="display:flex;flex-direction:column;gap:8px">';
+  var corps = '<div class="trt-aide">Colis expédiés avec un numéro de suivi, date de livraison dépassée depuis plus de 3 jours. Vérifie le suivi GLS ; si le colis est arrivé, clique « Livré ».</div>';
   liste.forEach(function(c){
-    var dAff = c.date ? new Date(c.date).toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}) : '?';
-    var jours = c.date ? Math.floor((Date.now() - new Date(c.date).getTime())/86400000) : '?';
+    var j = Math.floor((Date.now() - new Date(c.date).getTime())/86400000);
     var tk = c.trackingTransporteur || c.tracking_transporteur || '';
-    html += '<div style="background:#fff;border:1px solid rgba(139,0,0,.2);border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
-      '<div style="flex:1;min-width:180px">' +
-        '<div style="font-size:13px;font-weight:800;color:#333">#' + c.id + ' · ' + arrEsc(c.client||'?') + ' · ' + (parseFloat(c.prix)||0).toLocaleString('fr-FR') + ' €</div>' +
-        '<div style="font-size:11px;color:#666;margin-top:2px">📅 Livraison prévue ' + dAff + ' · <span style="color:#8B0000;font-weight:700">J+' + jours + '</span> · 📦 ' + tk + '</div>' +
+    corps += '<div class="trt-l"><div>' +
+        '<div class="trt-n">' + rptEsc(c.id) + ' · ' + rptEsc(c.client||'?') + ' · ' + tdbEur(c.prix) + '</div>' +
+        '<div class="trt-d">Prévu le ' + new Date(c.date).toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}) + ' · ' + j + ' jours de retard · ' + rptEsc(tk) + '</div>' +
       '</div>' +
-      '<div style="display:flex;gap:6px">' +
-        '<a href="https://gls-group.eu/FR/fr/suivi-colis.html?match=' + encodeURIComponent(tk) + '" target="_blank" style="background:#185FA5;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:700;text-decoration:none;font-family:var(--font);white-space:nowrap">🔍 Tracking GLS</a>' +
-        '<button onclick="marquerLivreGLS(\'' + c.id + '\')" style="background:#28a745;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:700;cursor:pointer;font-family:var(--font);white-space:nowrap">✅ Livré</button>' +
-      '</div>' +
+      '<a class="trt-b" href="https://gls-group.eu/FR/fr/suivi-colis.html?match=' + encodeURIComponent(tk) + '" target="_blank" rel="noopener">Suivi GLS</a>' +
+      '<button class="trt-b" onclick="marquerLivreGLS(\'' + rptJs(c.id) + '\')">Livré</button>' +
     '</div>';
   });
-  html += '</div></div>';
-  box.innerHTML = html;
+  box.innerHTML = trtSectionHtml('gls', true, 'Colis GLS à valider', tdbEur(total) + ' à débloquer', liste.length, corps);
   box.style.display = 'block';
+  trtCadre();
 }
 
 async function marquerLivreGLS(cmdId) {
@@ -11113,35 +11124,46 @@ function rptAlertes(cmds, tracesDe, aujourdhui, maintenantMs, origineDe) {
   r.datePassee.sort(function(a, b) { return String(a.c.date || '').localeCompare(String(b.c.date || '')); });
   return r;
 }
+// v7.5.252 (GO de Borhen, 29/12) : une ligne repliée du bloc « À traiter ». Le nombre reste visible sans cliquer ; l'état ouvert / fermé
+// est gardé quand la page se redessine. « titre », « sous » et « corps » arrivent déjà échappés.
+var _trtOuverts = {};
+function trtSectionHtml(cle, rouge, titre, sous, n, corps) {
+  return '<details' + (_trtOuverts[cle] ? ' open' : '') + '><summary onclick="_trtOuverts.' + cle + ' = !this.parentNode.open"><i' + (rouge ? ' class="rouge"' : '') + '></i>' +
+    '<span>' + titre + (sous ? ' <small>· ' + sous + '</small>' : '') + '</span><b>' + n + '</b></summary>' + corps + '</details>';
+}
+/** Le cadre n'apparaît que si l'un de ses deux contenus est affiché. */
+function trtCadre() {
+  var cadre = document.getElementById('dash-a-traiter'); if (!cadre) return;
+  var plein = ['dash-gls-retard', 'dash-reports'].some(function(id) { var b = document.getElementById(id); return !!b && b.style.display === 'block'; });
+  cadre.style.display = plein ? 'block' : 'none';
+}
 function rptLigneAlerteHtml(x, bouton) {
   var c = x.c, e = x.e;
   var detail = e.niveau === 'date_passee'
     ? 'reportée au ' + rptCourt(c.date) + ' (date passée), toujours ' + rptEsc(c.statut || 'non livrée')
     : (e.origine ? 'prévue le ' + rptCourt(e.origine) : 'sans date de livraison') + (e.proposee ? ' · le client propose le ' + rptCourt(e.proposee) : '') + (e.nb > 1 ? ' · ' + e.nb + 'e report' : '')
       + (e.depuis ? ' · signalée le ' + rptEsc(rptHeure(e.depuis)) : '') + (e.sansTrace ? ' · (statut « ' + rptEsc(c.statut) + ' », sans trace)' : '');
-  return '<div class="rpt-ligne" style="background:#fff;border:1px solid rgba(139,0,0,.2);border-radius:10px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
-    '<div style="flex:1;min-width:180px;cursor:pointer" onclick="ouvrirCmd(\'' + rptJs(c.id) + '\')">' +
-      '<div style="font-size:13px;font-weight:800;color:#333">' + rptEsc(c.id) + ' · ' + rptEsc(c.client || '?') + '</div>' +
-      '<div style="font-size:11px;color:#666;margin-top:2px">' + detail + '</div>' +
+  return '<div class="rpt-ligne trt-l">' +
+    '<div style="cursor:pointer" onclick="ouvrirCmd(\'' + rptJs(c.id) + '\')">' +
+      '<div class="trt-n">' + rptEsc(c.id) + ' · ' + rptEsc(c.client || '?') + '</div>' +
+      '<div class="trt-d">' + detail + '</div>' +
     '</div>' +
-    '<button onclick="rptFixerDate(\'' + rptJs(c.id) + '\')" style="background:#8B0000;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:800;cursor:pointer;font-family:var(--font);white-space:nowrap">' + bouton + '</button>' +
+    '<button class="trt-b" onclick="rptFixerDate(\'' + rptJs(c.id) + '\')">' + bouton + '</button>' +
   '</div>';
 }
-// Bandeau du tableau de bord (même présentation que l'alerte GLS) : (b) en tête, puis (a), puis (c). Aucun montant (collaboratrices).
+// Lignes du bloc « À traiter » du tableau de bord : (b) en tête, puis (a), puis (c). Aucun montant (collaboratrices).
 function rptAlertesHtml(al, qui) {
   if (!al || !(al.relance.length || al.aFixer.length || al.datePassee.length)) return '';
-  var section = function(liste, titre, texte, fond, bord, couleur, bouton) {
+  var section = function(cle, liste, rouge, titre, texte, bouton) {
     if (!liste.length) return '';
-    var h = '<div style="background:' + fond + ';border:2px solid ' + bord + ';border-radius:14px;padding:14px;margin-bottom:10px">' +
-      '<div style="font-size:14px;font-weight:900;color:' + couleur + ';text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px">' + titre + '</div>' +
-      '<div style="font-size:12px;color:' + couleur + ';line-height:1.4;margin-bottom:10px">' + texte + '</div><div style="display:flex;flex-direction:column;gap:7px">';
+    var h = '<div class="trt-aide">' + texte + '</div>';
     liste.slice(0, RPT_LISTE_MAX).forEach(function(x) { h += rptLigneAlerteHtml(x, bouton); });
-    if (liste.length > RPT_LISTE_MAX) h += '<div style="font-size:12px;color:' + couleur + ';font-weight:700">… et ' + (liste.length - RPT_LISTE_MAX) + ' autre(s) : page Commandes, statut « reporté ».</div>';
-    return h + '</div></div>';
+    if (liste.length > RPT_LISTE_MAX) h += '<div class="trt-l trt-d">… et ' + (liste.length - RPT_LISTE_MAX) + ' autre(s) : page Commandes, statut « reporté ».</div>';
+    return trtSectionHtml(cle, rouge, titre, '', liste.length, h);
   };
-  return section(al.relance, '⏰ Relance — ' + al.relance.length + ' report(s) sans date depuis plus de 24 h', 'Ces clients attendent une nouvelle date depuis plus d\'un jour : fixez-la maintenant.', '#FFD4D4', '#8B0000', '#8B0000', '📅 Fixer la date') +
-    section(al.aFixer, '🔴 ' + al.aFixer.length + ' commande(s) reportée(s) sans date', 'Reportées par le livreur ou le bureau, aucune nouvelle date n\'est encore fixée.', 'linear-gradient(135deg,#FFE4E1 0%,#FFD4D4 100%)', '#DC143C', '#8B0000', '📅 Fixer la date') +
-    section(al.datePassee, '📅 ' + al.datePassee.length + ' date de report passée sans livraison', 'La nouvelle date est passée et la commande n\'est ni livrée ni annulée.', '#FFF4E5', '#DD6B20', '#9C4221', '📅 Replanifier');
+  return section('relance', al.relance, true, 'Reports sans date depuis plus de 24 h', 'Ces clients attendent une nouvelle date depuis plus d\'un jour : fixez-la maintenant.', 'Fixer la date') +
+    section('aFixer', al.aFixer, false, 'Commandes reportées sans date', 'Reportées par le livreur ou le bureau, aucune nouvelle date n\'est encore fixée.', 'Fixer la date') +
+    section('datePassee', al.datePassee, false, 'Reports dont la date est passée', 'La nouvelle date est passée et la commande n\'est ni livrée ni annulée.', 'Replanifier');
 }
 // Pastille d'un arrêt. t = tournée, s = arrêt, c = commande (ou null), traces de la commande.
 //  - arrêt reporté / absent (tournée d'origine) : « Reporté au 14/12 » (date retenue), date proposée « à fixer par le bureau »,
@@ -11335,10 +11357,9 @@ function rptIntrouvablesHtml(liste) {
   var l = Array.isArray(liste) ? liste : [];
   if (!l.length) return '';
   var ids = []; l.forEach(function(x) { if (ids.indexOf(x.cmd) < 0) ids.push(x.cmd); });
-  return '<div class="rpt-introuvables" style="background:#FFF4E5;border:2px solid #DD6B20;border-radius:14px;padding:12px;margin-bottom:10px">'
-    + '<div style="font-size:14px;font-weight:900;color:#9C4221">⚠️ ' + l.length + ' report(s) non enregistré(s) : commande introuvable dans la base</div>'
-    + '<div style="font-size:12px;color:#9C4221;margin:4px 0">Gardés sur cet appareil (jamais effacés). Commande supprimée ou erreur de numéro : à vérifier.</div>'
-    + '<div style="font-size:13px;font-weight:800">' + ids.map(function(id) { return rptEsc(id); }).join(', ') + '</div></div>';
+  var corps = '<div class="trt-l trt-n">' + ids.map(function(id) { return rptEsc(id); }).join(', ') + '</div>';
+  return trtSectionHtml('introuvables', true, 'Reports non enregistrés : commande introuvable dans la base', '', l.length,
+    '<div class="trt-aide">Gardés sur cet appareil (jamais effacés). Commande supprimée ou erreur de numéro : à vérifier.</div>' + corps);
 }
 // Commande encore connue de cet appareil (liste chargée ou file hors ligne)
 function rptCommandeConnue(cmdId) {
@@ -11453,10 +11474,9 @@ function rptIncertainsHtml(liste) {
   var l = Array.isArray(liste) ? liste : [];
   if (!l.length) return '';
   var ids = []; l.forEach(function(x) { if (ids.indexOf(x.cmd) < 0) ids.push(x.cmd); });
-  return '<div class="rpt-incertains" style="background:#FFF4E5;border:2px solid #DD6B20;border-radius:14px;padding:12px;margin-bottom:10px">'
-    + '<div style="font-size:14px;font-weight:900;color:#9C4221">⚠️ ' + l.length + ' report(s) non envoyé(s) : résultat incertain de l’enregistrement de la commande</div>'
-    + '<div style="font-size:12px;color:#9C4221;margin:4px 0">Gardés sur cet appareil (jamais effacés), envoyés dès que la base montre l’enregistrement. À vérifier : la commande a-t-elle bien été enregistrée ?</div>'
-    + '<div style="font-size:13px;font-weight:800">' + ids.map(function(id) { return rptEsc(id); }).join(', ') + '</div></div>';
+  var corps = '<div class="trt-l trt-n">' + ids.map(function(id) { return rptEsc(id); }).join(', ') + '</div>';
+  return trtSectionHtml('incertains', true, 'Reports non envoyés : résultat incertain de l’enregistrement de la commande', '', l.length,
+    '<div class="trt-aide">Gardés sur cet appareil (jamais effacés), envoyés dès que la base montre l’enregistrement. À vérifier : la commande a-t-elle bien été enregistrée ?</div>' + corps);
 }
 function rptRetirerTrace(x) {
   var l = rptAttente().filter(function(y) { return !(y.cmd === x.cmd && y.e.id === x.e.id); });
@@ -11737,11 +11757,12 @@ function rptListeBadgePage(c) {
 function renderDashReports() {
   var box = document.getElementById('dash-reports');
   if (!box) return;
-  if (typeof role === 'undefined' || (role !== 'admin' && role !== 'collab')) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  if (typeof role === 'undefined' || (role !== 'admin' && role !== 'collab')) { box.style.display = 'none'; box.innerHTML = ''; trtCadre(); return; }
   var h = '';
   try { h = rptIntrouvablesHtml(rptIntrouvables()) + rptIncertainsHtml(rptIncertains()) + rptAlertesHtml(rptAlertes(typeof commandes !== 'undefined' ? commandes : [], rptTraces, rptJour(), Date.now(), rptOrigineTournees), role); } catch (e) { console.warn('renderDashReports:', e && e.message); }
   box.innerHTML = h;
   box.style.display = h ? 'block' : 'none';
+  trtCadre();
 }
 // RPT-FIN
 
@@ -11934,8 +11955,8 @@ function tdbHtml(e) {
   }
   var s = e.stock || {};
   h += '<section class="tdb-liste"><div class="tdb-ligne tdb-ligne-t"><span>Stock</span><a href="#" onclick="tdbAller(\'stock\');return false">Inventaire</a></div>' +
-    '<div class="tdb-ligne rouge"><span>Ruptures</span><b>' + (s.ruptures || 0) + '</b></div>' +
-    '<div class="tdb-ligne orange"><span>Stock bas</span><b>' + (s.bas || 0) + '</b></div>';
+    '<div class="tdb-ligne' + (s.ruptures ? ' rouge' : '') + '"><span>Ruptures</span><b>' + (s.ruptures || 0) + '</b></div>' +
+    '<div class="tdb-ligne' + (s.bas ? ' orange' : '') + '"><span>Stock bas</span><b>' + (s.bas || 0) + '</b></div>';
   if (A) {
     if (s.base === 'revient' && s.partielle) h += '<div class="tdb-ligne orange"><span>Valeur au prix de revient HT, partielle (' + pl(s.connus, 'référence') + ' sur ' + s.enStock + ')<small>revient inconnu pour ' + pl(s.enStock - s.connus, 'référence') + ' en stock, non comptée' + (s.enStock - s.connus > 1 ? 's' : '') + '</small></span><b>' + tdbEur(s.valeurRevient) + '</b></div>';
     else if (s.base === 'revient') h += '<div class="tdb-ligne"><span>Valeur au prix de revient HT<small>revient connu pour ' + s.connus + ' / ' + s.enStock + ' référence' + (s.enStock > 1 ? 's' : '') + ' en stock</small></span><b>' + tdbEur(s.valeurRevient) + '</b></div>';
