@@ -1,0 +1,111 @@
+// Banc de la page Stock en cartes repliées (v7.5.248) : classement ruptures / stock bas / dropshipping, état conservé, échappement.
+// Usage : node outils/test-stock-cartes.js — valeurs FICTIVES (dépôt PUBLIC).
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
+const i = html.indexOf('// STOCK-CARTES —'), j = html.indexOf('// STOCK-CARTES-FIN');
+if (i < 0 || j < i) { console.error('bloc STOCK-CARTES introuvable'); process.exit(2); }
+let ok = 0, ko = 0;
+const test = (nom, cond, det) => { if (cond) { ok++; console.log('  OK   ' + nom); } else { ko++; console.log('  ÉCHEC ' + nom + (det !== undefined ? ' — ' + JSON.stringify(det) : '')); } };
+const ctx = vm.createContext({ Date });
+vm.runInContext(html.slice(i, j), ctx);
+const rendre = (a, d, o) => { ctx.__a = a; ctx.__d = d; ctx.__o = o; return vm.runInContext('stkAlertesHtml(__a, __d, __o)', ctx); };
+const P = (id, nom, stock, seuil) => ({ id, nom, stock, seuil });
+const A = [P('a1', 'Matelas fictif A', 0, 2), P('a2', 'Sommier fictif B', 1, 2), P('d1', 'Lit coffre fictif (dropshipping)', 0, 2), P('a3', 'Matelas fictif C', 0, 2)];
+const D = { d1: true };
+
+console.log('\n1. CLASSEMENT');
+let h = rendre(A, D, {});
+const compte = (re) => (h.match(re) || []).length;
+test('trois cartes : ruptures (2), stock bas (1), dropshipping (1)', /Ruptures à réapprovisionner<\/span><span>2 ▾/.test(h) && /Stock bas<\/span><span>1 ▾/.test(h) && /Dropshipping — acheté au jour le jour<\/span><span>1 ▾/.test(h), h.slice(0, 200));
+test('le lit en dropshipping à 0 n\'est PAS dans les ruptures', (() => { const r = h.split('<details')[1]; return !r.includes('Lit coffre fictif') && r.includes('Matelas fictif A') && r.includes('Matelas fictif C'); })());
+test('le lit en dropshipping est dans la carte grise avec la note « 0 est normal »', (() => { const g = h.split('<details')[3]; return g.includes('Lit coffre fictif') && /0 » est normal/.test(g) && /var\(--bg2\)/.test(g); })());
+test('aucune alerte rouge pour le dropshipping seul : pas de carte « Ruptures » s\'il n\'y a que du dropshipping', (() => { const x = rendre([P('d1', 'Lit fictif', 0, 2)], D, {}); return !/Ruptures à réapprovisionner/.test(x) && /Dropshipping/.test(x); })());
+test('aucune alerte : rien d\'affiché', rendre([], D, {}) === '');
+test('sans liste de dropshipping connue (lecture en échec) : tout reste classé comme avant (rupture / stock bas)', (() => { const x = rendre(A, null, {}); return /Ruptures à réapprovisionner<\/span><span>3 ▾/.test(x) && !/Dropshipping/.test(x); })());
+
+console.log('\n2. REPLIÉ PAR DÉFAUT, ÉTAT CONSERVÉ');
+test('toutes les cartes repliées par défaut', compte(/<details open/g) === 0 && compte(/<details/g) === 3);
+test('carte « rup » ouverte si l\'état le dit, les autres restent repliées', (() => { const x = rendre(A, D, { rup: true }); return (x.match(/<details open/g) || []).length === 1 && /^<details open/.test(x); })());
+test('l\'état est mémorisé AU CLIC (synchrone), sans ontoggle', /onclick="_stkOuverts\.rup = !this\.parentNode\.open"/.test(h) && !/ontoggle/.test(h));
+test('le clic met à jour l\'état partagé', (() => { ctx._stkOuverts.rup = false; vm.runInContext('(function(){ _stkOuverts.rup = !this.parentNode.open }).call({ parentNode: { open: false } })', ctx); const a = ctx._stkOuverts.rup; vm.runInContext('(function(){ _stkOuverts.rup = !this.parentNode.open }).call({ parentNode: { open: true } })', ctx); return a === true && ctx._stkOuverts.rup === false; })());
+
+console.log('\n3. SÛRETÉ');
+test('nom ou identifiant piégé : échappé, aucun HTML injecté', (() => { const x = rendre([P("x'\"<b>", '<img src=x onerror=alert(1)>', 0, 2)], {}, {}); return !/<img/.test(x) && !/<b>/.test(x) && /&lt;img/.test(x); })());
+test('bouton « Ajuster » : l\'identifiant passe par data-id, AUCUN JavaScript construit avec lui', /data-id="a1" onclick="ouvrirAjustement\(this\.dataset\.id\)"/.test(h));
+test('identifiant piégé : absent de tout attribut onclick, et le clic reçoit la valeur BRUTE (décodée) sans sortir de la chaîne', (() => {
+  const piege = "x');alert(1);('"; const x = rendre([P(piege, 'Fiche fictive', 0, 2)], {}, {});
+  const onclicks = x.match(/onclick="[^"]*"/g) || [];
+  const m = /data-id="([^"]*)" onclick="([^"]*)"/.exec(x); if (!m) return false;
+  const decode = (v) => v.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  let recu = null; const c3 = vm.createContext({ ouvrirAjustement: (v) => { recu = v; } });
+  vm.runInContext('(function(){ ' + decode(m[2]) + ' }).call({ dataset: { id: ' + JSON.stringify(decode(m[1])) + ' } })', c3);
+  return onclicks.every((o) => !o.includes('alert')) && recu === piege;
+})());
+test('plus de gros bouton « Réapprovisionner » répété à chaque ligne', !/Réapprovisionner<\/button>/.test(h));
+
+console.log('\n4. DANS L\'APPLI');
+test('stkRender utilise stkAlertesHtml avec la liste du dropshipping', /stk-alertes-wrap'\)\.innerHTML = stkAlertesHtml\(alertList, _stkDrop\.ids, _stkOuverts\)/.test(html));
+test('le KPI « Ruptures » ne compte plus le dropshipping', /const ruptures = physiques\.filter\(p => p\.stock === 0 && !_stkDrop\.ids\[p\.id\]\)\.length/.test(html));
+test('relecture du dropshipping : table drop_produits seulement (colonnes produit_id, actif)', /dropLire\('drop_produits', 'select=produit_id,actif'\)/.test(html));
+
+console.log('\n5. RELECTURE DU DROPSHIPPING (horloge simulée : calendrier RÉEL du chargement et des échéances)');
+// Les minuteries et les réponses de la base passent par la même horloge : aucune date de lecture n'est modifiée à la main.
+function banc() {
+  let t0 = 1000000, n = 0, file = [];
+  const b = { lectures: [], rendus: 0, latence: 100, rep: [{ produit_id: 'd1', actif: true }, { produit_id: 'd2', actif: false }], mode: 'ok', el: { offsetParent: {} } };
+  const poser = (f, ms) => { file.push({ id: ++n, a: t0 + ms, f }); return n; };
+  const c = vm.createContext({
+    Date: { now: () => t0 }, setTimeout: poser, clearTimeout: (id) => { file = file.filter((x) => x.id !== id); },
+    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : null) },
+    stkRender: () => { b.rendus++; vm.runInContext('stkChargerDrop()', c); },
+    dropLire: () => { b.lectures.push(t0); const rep = b.rep, mode = b.mode;
+      return new Promise((ok2, non) => { if (mode === 'muet') return; poser(() => (mode === 'rejet' ? non(new Error('x')) : ok2(mode === 'echec' ? null : rep)), b.latence); }); }
+  });
+  vm.runInContext(html.slice(i, j), c);
+  const vider = () => new Promise((r) => setImmediate(r));
+  b.t = () => t0; b.enAttente = () => file.length;
+  b.ouvrir = async () => { vm.runInContext('stkChargerDrop()', c); await vider(); };
+  b.avancer = async (ms) => { const fin = t0 + ms; for (;;) { file.sort((x, y) => x.a - y.a || x.id - y.id); if (!file.length || file[0].a > fin) break; const x = file.shift(); t0 = x.a; x.f(); await vider(); } t0 = fin; await vider(); };
+  b.ids = () => JSON.stringify(vm.runInContext('_stkDrop.ids', c));
+  return b;
+}
+(async () => {
+  let b = banc(); const d = b.t(); await b.ouvrir(); await b.avancer(100);
+  test('première lecture : seules les fiches ACTIVES sont retenues, page redessinée', b.lectures.length === 1 && b.ids() === '{"d1":true}' && b.rendus === 1);
+  b.rep = [{ produit_id: 'd1', actif: false }];
+  await b.avancer(299999);
+  test('juste avant 5 min après la FIN de la lecture : aucune nouvelle lecture', b.lectures.length === 1, b.lectures);
+  await b.avancer(1);
+  test('5 min après la fin de la lecture : relue À CE MOMENT, pas au tour suivant (10 min)', b.lectures.length === 2 && b.lectures[1] === d + 100 + 300000, b.lectures);
+  await b.avancer(100);
+  test('référence DÉSACTIVÉE : prise en compte sans action de l\'utilisateur (reclassée en rupture)', b.ids() === '{}' && b.rendus === 2);
+  await b.avancer(3600000);
+  test('page ouverte une heure de plus : une lecture toutes les 5 min, aucun tour sauté', b.lectures.slice(1).every((x, k2) => x - b.lectures[k2] === 300100) && b.lectures.length === 13, b.lectures.length);
+  test('une seule échéance en attente', b.enAttente() === 1, b.enAttente());
+
+  b = banc(); await b.ouvrir(); await b.ouvrir(); await b.avancer(100); await b.ouvrir(); await b.avancer(200000); await b.ouvrir();
+  test('redessins pendant ou après la lecture : aucune lecture en plus', b.lectures.length === 1);
+
+  for (const mode of ['echec', 'rejet']) {
+    b = banc(); await b.ouvrir(); await b.avancer(100); b.mode = mode; await b.avancer(300100);
+    test('lecture en ' + mode + ' APRÈS un succès : liste VIDÉE et page redessinée', b.ids() === '{}' && b.rendus === 2);
+    b.mode = 'ok'; await b.avancer(300100);
+    test('après ' + mode + ' : relue 5 min plus tard, liste reconstruite', b.ids() === '{"d1":true}' && b.lectures.length === 3);
+  }
+
+  b = banc(); await b.ouvrir(); await b.avancer(100); b.mode = 'muet'; await b.avancer(300000 + 60000);
+  test('base qui ne répond jamais : abandon après 1 min, liste vidée', b.lectures.length === 2 && b.ids() === '{}');
+  b.mode = 'ok'; await b.avancer(300100);
+  test('puis relecture normale 5 min plus tard (jamais bloquée)', b.lectures.length === 3 && b.ids() === '{"d1":true}');
+  b = banc(); b.latence = 90000; await b.ouvrir(); await b.avancer(90000);
+  test('réponse arrivée après l\'abandon : ignorée', b.ids() === '{}' && b.rendus === 0);
+
+  b = banc(); await b.ouvrir(); await b.avancer(100); b.el.offsetParent = null; await b.avancer(3600000);
+  test('page Stock non affichée : rien n\'est lu', b.lectures.length === 1);
+  b.el.offsetParent = {}; await b.avancer(30000);
+  test('page de nouveau affichée : relue sous 30 s', b.lectures.length === 2);
+  const el = b.el; b.el = null; await b.avancer(900000);
+  test('élément absent : rien n\'est lu, aucune erreur', b.lectures.length === 2 && !!el);
+  console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');
+  process.exit(ko ? 1 : 0);
+})();
