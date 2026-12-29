@@ -11878,14 +11878,16 @@ function tdbDonnees(lignes, P, admin, zoneDe) {
 }
 /** Stock : mêmes règles que l'inventaire (stkRender). Un ensemble (composants) n'est ni alerté ni valorisé (ses composants le sont).
  *  Valeur au PRIX DE REVIENT seulement pour l'administrateur qui lit produits_revient (migration 039) ; sinon au PRIX DE VENTE. */
-function tdbStock(liste, revients, voitRevient) {
+function tdbStock(liste, revients, voitRevient, drop) {
+  // v7.5.251 (GO de Borhen, 29/12) : mêmes ruptures que les pages Stock et Encaissements. Une fiche masquée n'alerte plus ; un produit en
+  // dropshipping (drop = { id: true }) n'est ni en rupture à 0, ni en stock bas s'il en reste. Les VALEURS du stock ne changent pas.
   // v7.5.145 (revue Codex PR 27 sur c33c8b3) : les SERVICES (catégorie « Service », sans stock physique) sont écartés AVANT le calcul
   // des alertes : un service à stock nul n'est plus compté en rupture, ni un service sous son seuil en stock bas ; ni valorisés.
   var phys = (liste || []).filter(function (p) { return !!p && !(Array.isArray(p.composants) && p.composants.length) && p.cat !== 'Service'; });
   var r = { ruptures: 0, bas: 0, valeurVente: 0, valeurRevient: 0, connus: 0, enStock: 0, base: 'vente' };
   phys.forEach(function (p) {
     var st = Number(p.stock) || 0, seuil = Number(p.seuil) || 0;
-    if (st === 0) r.ruptures++; else if (st > 0 && st <= seuil) r.bas++;
+    if (p.actif !== false && !(drop && drop[p.id])) { if (st === 0) r.ruptures++; else if (st > 0 && st <= seuil) r.bas++; }
     r.valeurVente += st * (parseFloat(p.prix) || 0);
     if (st > 0) { r.enStock++; var rv = revients && revients[p.id]; if (rv && !isNaN(parseFloat(rv.prix_revient_ht))) { r.connus++; r.valeurRevient += st * parseFloat(rv.prix_revient_ht); } }
   });
@@ -12179,7 +12181,9 @@ function tdbRendre() {
   var revients = admin && typeof ARR_ETAT !== 'undefined' ? ARR_ETAT.revients : {};
   var d = tdbDonnees(lignes, P, admin, tdbZoneDe);
   el.innerHTML = tdbHtml({ P: P, admin: admin, note: note, reessayer: reessayer, cur: d.cur, prev: d.prev, zones: d.zones, livreurs: d.livreurs,
-    stock: tdbStock(typeof produits !== 'undefined' ? produits : [], revients, admin) });
+    stock: tdbStock(typeof produits !== 'undefined' ? produits : [], revients, admin, typeof _stkDrop !== 'undefined' ? _stkDrop.ids : null) });
+  // liste du dropshipping : mêmes freins que les autres lectures du tableau ; refusée pour l'instant = nouvel essai dans 30 s
+  if (typeof stkChargerDrop === 'function') { if (tdbLecturePermise()) stkChargerDrop(); else if (!_stkDrop.at && !_stkDrop.enCours) stkProgrammer(30000, stkRelire); }
 }
 // TDB-FIN
 // Commandes récentes (collaboratrice : sans la colonne Montant)
@@ -20692,7 +20696,7 @@ function stkChargerDrop() {
     // lecture en échec : la liste est VIDÉE (retour au classement d'avant, rupture / stock bas) plutôt que de garder une liste peut-être périmée
     var ids = {}; if (Array.isArray(rows)) rows.forEach(function(r) { if (r && r.actif) ids[r.produit_id] = true; });
     var avant = JSON.stringify(_stkDrop.ids); _stkDrop.ids = ids;
-    if (JSON.stringify(ids) !== avant) { try { stkRender(); } catch(e) {} try { encStockRedessiner(); } catch(e) {} }
+    if (JSON.stringify(ids) !== avant) { try { stkRender(); } catch(e) {} try { encStockRedessiner(); } catch(e) {} try { if (tdbVisible()) tdbRendre(); } catch(e) {} }
   };
   stkProgrammer(60000, function() { finir(null); });         // lecture sans réponse après 1 min : comptée comme un échec, sinon plus aucune relecture
   dropLire('drop_produits', 'select=produit_id,actif').then(finir, function() { finir(null); });
@@ -20706,8 +20710,11 @@ function stkProgrammer(ms, action) {
   _stkEcheance = setTimeout(function() { _stkEcheance = null; action(); }, ms);
 }
 function stkRelire() {
-  var vu = ['stk-alertes-wrap', 'enc-stock-wrap'].some(function(id) { var el = document.getElementById(id); return !!el && el.offsetParent !== null; });
-  if (!vu) { stkProgrammer(30000, stkRelire); return; }
+  var vu = ['stk-alertes-wrap', 'enc-stock-wrap', 'tdb-contenu'].some(function(id) { var el = document.getElementById(id); return !!el && el.offsetParent !== null; });
+  // mêmes refus que tdbLecturePermise : page non affichée, onglet du navigateur caché, base surchargée, chargement complet en cours
+  var refus = !vu || (typeof chargeOngletCache === 'function' && chargeOngletCache()) || (typeof chargeEnPause === 'function' && chargeEnPause()) ||
+    (typeof _chargeToutVol !== 'undefined' && !!_chargeToutVol);
+  if (refus) { stkProgrammer(30000, stkRelire); return; }
   _stkDrop.at = 0; stkChargerDrop();
 }
 // STOCK-CARTES-FIN

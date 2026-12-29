@@ -1,3 +1,4 @@
+// v7.5.251 - Tableau de bord : memes ruptures que Stock et Encaissements (sans dropshipping ni fiches masquees)
 // v7.5.250 - Encaissements : dropshipping en gris, plus compte en rupture (comme la page Stock)
 // v7.5.249 - Page Stock : barres de stock comme sur Encaissements
 // v7.5.248 - Page Stock : alertes en cartes repliees, dropshipping en gris sans alerte
@@ -102,7 +103,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-250';
+const CACHE_VERSION = 'maxiconfort-v7-5-251';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)
