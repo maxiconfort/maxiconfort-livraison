@@ -20654,7 +20654,7 @@ function stkAlertesHtml(alertes, dropIds, ouverts) {
 }
 function stkChargerDrop() {
   var n = Date.now();
-  if (_stkDrop.enCours || (_stkDrop.at && n - _stkDrop.at < 60000) || typeof dropLire !== 'function') return;
+  if (_stkDrop.enCours || (_stkDrop.at && n - _stkDrop.at < 300000) || typeof dropLire !== 'function') return;
   _stkDrop.enCours = true;
   var appliquer = function(ids) {
     var avant = JSON.stringify(_stkDrop.ids); _stkDrop.ids = ids;
@@ -20668,13 +20668,13 @@ function stkChargerDrop() {
     appliquer(ids);
   }, function() { _stkDrop.enCours = false; _stkDrop.at = Date.now(); appliquer({}); });
 }
-// page Stock laissée ouverte : la liste du dropshipping est relue chaque minute (un seul minuteur, sans effet quand la page n'est pas à l'écran)
+// page Stock laissée ouverte : la liste du dropshipping est relue toutes les 5 minutes (un seul minuteur, sans effet quand la page n'est pas à l'écran)
 var _stkMinuteur = null;
 function stkMinuteur() {
   if (_stkMinuteur || typeof setInterval !== 'function') return;
   _stkMinuteur = setInterval(function() {
     try { var el = typeof document !== 'undefined' && document.getElementById('stk-alertes-wrap'); if (el && el.offsetParent !== null) stkChargerDrop(); } catch(e) {}
-  }, 60000);
+  }, 300000);
 }
 // STOCK-CARTES-FIN
 
