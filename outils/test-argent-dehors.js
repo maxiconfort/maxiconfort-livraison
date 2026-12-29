@@ -129,6 +129,15 @@ console.log('\nD. BRANCHEMENT DANS L\'APPLI');
 test('le bloc porte un identifiant pour être redessiné seul', h.includes('id="argentDehorsBloc"'));
 test('finRender relit le relevé à chaque affichage des finances (revue native Codex sur 562d03f)', html.includes('try { argentRelireReleve(); argentMinuteur(); } catch(e) {}'));
 test('v7.5.247 : détail Leboncoin dans un bloc déroulable, enroulé par défaut, état conservé au redessin', (() => { const x = page(J); const o = /<details id="argentDetailLbc"( open)?/.exec(x); return o && !o[1] && /<summary/.test(x) && /ontoggle="_argentDetailOuvert = this.open"/.test(x) && x.indexOf("</summary>") < x.indexOf("Relevé") && x.endsWith('</details></div>'); })());
+test('v7.5.247 : ouvrir le détail, redessiner → reste ouvert ; le refermer, redessiner → reste fermé', (() => {
+  const h0 = page(J); const g = /ontoggle="([^"]+)"/.exec(h0); if (!g) return false;
+  const toggle = (ouvert) => vm.runInContext('(function(){ ' + g[1] + ' }).call({ open: ' + ouvert + ' })', ctx);
+  const ouvert = () => /<details id="argentDetailLbc" open/.test(page(J));
+  const avant = ouvert();
+  toggle(true); const apresOuverture = ouvert();
+  toggle(false); const apresFermeture = ouvert();
+  return avant === false && apresOuverture === true && apresFermeture === false;
+})());
 test('v7.5.246 : une carte par marketplace (Leboncoin, TikTok Shop, Cdiscount, Amazon, ManoMano), les autres « à brancher »', (() => { const h = page(null); return /🟠 Leboncoin/.test(h) && ['TikTok Shop', 'Cdiscount', 'Amazon', 'ManoMano'].every((n) => h.includes('>' + n + '<')) && (h.match(/à brancher/g) || []).length === 4 && /grid-template-columns:repeat\(auto-fit/.test(h); })());
 test('le bloc reçoit le relevé chargé, pas les commandes', html.includes('argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj())') && !html.includes('argentDehorsHtml(commandes'));
 test('sbLoadParametres range parametres.lbc_commandes_en_cours', /if \(r\.cle === 'lbc_commandes_en_cours'\) _lbcReleveCommandes = r\.valeur;/.test(html));
