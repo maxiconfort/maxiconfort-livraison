@@ -128,16 +128,6 @@ test('affichage : « Pas encore envoyés » distinct de « Colis envoyés »', (
 console.log('\nD. BRANCHEMENT DANS L\'APPLI');
 test('le bloc porte un identifiant pour être redessiné seul', h.includes('id="argentDehorsBloc"'));
 test('finRender relit le relevé à chaque affichage des finances (revue native Codex sur 562d03f)', html.includes('try { argentRelireReleve(); argentMinuteur(); } catch(e) {}'));
-test('v7.5.247 : détail Leboncoin dans un bloc déroulable, enroulé par défaut, état conservé au redessin', (() => { const x = page(J); const o = /<details id="argentDetailLbc"( open)?/.exec(x); return o && !o[1] && /<summary/.test(x) && /ontoggle="_argentDetailOuvert = this.open"/.test(x) && x.indexOf("</summary>") < x.indexOf("Relevé") && x.endsWith('</details></div>'); })());
-test('v7.5.247 : ouvrir le détail, redessiner → reste ouvert ; le refermer, redessiner → reste fermé', (() => {
-  const h0 = page(J); const g = /ontoggle="([^"]+)"/.exec(h0); if (!g) return false;
-  const toggle = (ouvert) => vm.runInContext('(function(){ ' + g[1] + ' }).call({ open: ' + ouvert + ' })', ctx);
-  const ouvert = () => /<details id="argentDetailLbc" open/.test(page(J));
-  const avant = ouvert();
-  toggle(true); const apresOuverture = ouvert();
-  toggle(false); const apresFermeture = ouvert();
-  return avant === false && apresOuverture === true && apresFermeture === false;
-})());
 test('v7.5.246 : une carte par marketplace (Leboncoin, TikTok Shop, Cdiscount, Amazon, ManoMano), les autres « à brancher »', (() => { const h = page(null); return /🟠 Leboncoin/.test(h) && ['TikTok Shop', 'Cdiscount', 'Amazon', 'ManoMano'].every((n) => h.includes('>' + n + '<')) && (h.match(/à brancher/g) || []).length === 4 && /grid-template-columns:repeat\(auto-fit/.test(h); })());
 test('le bloc reçoit le relevé chargé, pas les commandes', html.includes('argentDehorsHtml(_lbcReleveCommandes, Date.now(), _argentAuj())') && !html.includes('argentDehorsHtml(commandes'));
 test('sbLoadParametres range parametres.lbc_commandes_en_cours', /if \(r\.cle === 'lbc_commandes_en_cours'\) _lbcReleveCommandes = r\.valeur;/.test(html));
@@ -184,8 +174,8 @@ test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includ
   // (avis chatgpt-review sur 657e05b, point 1) cycle réel : le bloc est à l'écran (stub d'élément), l'utilisateur déroule puis enroule le détail
   // (le gestionnaire ontoggle lu dans le HTML réellement affiché est exécuté avec un élément <details> simulé), et le REDESSIN AUTOMATIQUE
   // (argentRedessiner, celui du minuteur) régénère le bloc à une autre heure : l'état choisi doit survivre, dans les deux sens
-  const detailAffiche = () => { const m = /<details id="argentDetailLbc"( open)?[^>]*ontoggle="([^"]+)"/.exec(el.outerHTML); return m ? { ouvert: !!m[1], handler: m[2] } : null; };
-  const cliquer = (ouvert) => { const d = detailAffiche(); vm.runInContext('(function(){ ' + d.handler + ' }).call({ open: ' + ouvert + ' })', ctx2); };
+  const detailAffiche = () => { const m = /<details id="argentDetailLbc"( open)?>\s*<summary onclick="([^"]+)"/.exec(el.outerHTML); return m ? { ouvert: !!m[1], handler: m[2] } : null; };
+  const cliquer = (ouvert) => { const d = detailAffiche(); /* le clic part de l'état affiché : ouvrir = clic sur un détail enroulé */ vm.runInContext('(function(){ ' + d.handler + ' }).call({ parentNode: { open: ' + (!ouvert) + ' } })', ctx2); };
   aHeure('2026-12-18T06:00:00Z');
   test('détail Leboncoin : enroulé au départ', detailAffiche() && detailAffiche().ouvert === false);
   cliquer(true); aHeure('2026-12-19T09:00:00Z');

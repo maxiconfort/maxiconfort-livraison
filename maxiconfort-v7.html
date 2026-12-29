@@ -18988,8 +18988,10 @@ function argentDehorsHtml(valeur, maintenantMs, auj) {
     var d = new Date(Date.parse(ev.releveAt));
     // (avis chatgpt-review sur 681ff85, point 2) l'année est affichée : un relevé de décembre 2025 ne passe pas pour un de 2026
     var quand = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear() + ' à ' + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
-    // v7.5.247 : le détail se déroule / s'enroule d'un clic (l'état ouvert survit au redessin automatique du bloc)
-    corps = '<details id="argentDetailLbc"' + (_argentDetailOuvert ? ' open' : '') + ' ontoggle="_argentDetailOuvert = this.open"><summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:14px;font-weight:800"><span>▸ Leboncoin nous doit' + (ev.aVerifier.length ? ' (au moins)' : '') + ' — voir le détail</span><span>' + fr(ev.total) + '</span></summary>' +
+    // v7.5.247 : le détail se déroule / s'enroule d'un clic (l'état ouvert survit au redessin automatique du bloc). L'état est mémorisé AU CLIC
+    // (synchrone : à ce moment le <details> a encore l'ancien état, le nouveau est son contraire) et non par « ontoggle », événement asynchrone
+    // que le navigateur envoie aussi à l'insertion d'un <details open> : un clic rapide après un redessin pourrait sinon se faire écraser
+    corps = '<details id="argentDetailLbc"' + (_argentDetailOuvert ? ' open' : '') + '><summary onclick="_argentDetailOuvert = !this.parentNode.open" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:14px;font-weight:800"><span>▸ Leboncoin nous doit' + (ev.aVerifier.length ? ' (au moins)' : '') + ' — voir le détail</span><span>' + fr(ev.total) + '</span></summary>' +
       (ev.versements.length ? ev.versements.map(function(v) {
         return ligne((v.echu ? '⏳ prévu le ' : '📅 le ') + jj(v.date) + ' · ' + v.nb + ' commande' + (v.nb > 1 ? 's' : '') + (v.echu ? ' — date passée, à vérifier sur Leboncoin' : ''), fr(v.montant), v.echu ? 'var(--orange)' : '');
       }).join('') : '<div style="font-size:12px;color:var(--t3);padding:4px 0">Aucun versement programmé par Leboncoin.</div>') +
