@@ -181,6 +181,20 @@ test('la lecture des paramètres exclut toujours pin_* et tiktok_*', html.includ
   test('même relevé, date de versement passée : bloc redessiné avec « date passée »', /date passée/.test(el.outerHTML));
   ctx2.__n = Date.parse('2026-12-18T06:00:00Z'); const nAv = appels; await relire(470000);
   test('relecture qui rend le même relevé : bloc recalculé à l\'heure actuelle', appels === nAv + 1 && !/Relevé ancien/.test(el.outerHTML));
+  // (avis chatgpt-review sur 657e05b, point 1) cycle réel : le bloc est à l'écran (stub d'élément), l'utilisateur déroule puis enroule le détail
+  // (le gestionnaire ontoggle lu dans le HTML réellement affiché est exécuté avec un élément <details> simulé), et le REDESSIN AUTOMATIQUE
+  // (argentRedessiner, celui du minuteur) régénère le bloc à une autre heure : l'état choisi doit survivre, dans les deux sens
+  const detailAffiche = () => { const m = /<details id="argentDetailLbc"( open)?[^>]*ontoggle="([^"]+)"/.exec(el.outerHTML); return m ? { ouvert: !!m[1], handler: m[2] } : null; };
+  const cliquer = (ouvert) => { const d = detailAffiche(); vm.runInContext('(function(){ ' + d.handler + ' }).call({ open: ' + ouvert + ' })', ctx2); };
+  aHeure('2026-12-18T06:00:00Z');
+  test('détail Leboncoin : enroulé au départ', detailAffiche() && detailAffiche().ouvert === false);
+  cliquer(true); aHeure('2026-12-19T09:00:00Z');
+  test('déroulé, puis redessin automatique (36 h plus tard) : le bloc a bien changé ET le détail reste ouvert', /Relevé ancien/.test(el.outerHTML) && detailAffiche().ouvert === true);
+  cliquer(false); aHeure('2026-12-29T09:00:00Z');
+  test('enroulé, puis nouveau redessin automatique (date passée) : le bloc a bien changé ET le détail reste enroulé', /date passée/.test(el.outerHTML) && detailAffiche().ouvert === false);
+  cliquer(true); aHeure('2026-12-18T06:00:00Z');
+  test('déroulé, redessin à l\'heure du relevé : toujours ouvert', detailAffiche().ouvert === true);
+  cliquer(false);
   const mins = []; ctx2.setInterval = (f, ms) => { mins.push([f, ms]); return mins.length; };
   vm.runInContext('argentMinuteur(); argentMinuteur();', ctx2);
   test('minuteur : un seul, toutes les minutes', mins.length === 1 && mins[0][1] === 60000);
