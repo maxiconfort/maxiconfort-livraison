@@ -10926,7 +10926,7 @@ function renderDashGLSRetard() {
         '<div class="trt-d">Prévu le ' + new Date(c.date).toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}) + ' · ' + j + ' jours de retard · ' + rptEsc(tk) + '</div>' +
       '</div>' +
       '<a class="trt-b" href="https://gls-group.eu/FR/fr/suivi-colis.html?match=' + encodeURIComponent(tk) + '" target="_blank" rel="noopener">Suivi GLS</a>' +
-      '<button class="trt-b" onclick="marquerLivreGLS(\'' + rptJs(c.id) + '\')">Livré</button>' +
+      '<button class="trt-b" data-id="' + rptEsc(c.id) + '" onclick="marquerLivreGLS(this.dataset.id)">Livré</button>' +
     '</div>';
   });
   box.innerHTML = trtSectionHtml('gls', true, 'Colis GLS à valider', tdbEur(total) + ' à débloquer', liste.length, corps);
