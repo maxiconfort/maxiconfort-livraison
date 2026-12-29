@@ -147,7 +147,8 @@ function banc() {
   const poser = (f, ms) => { file.push({ id: ++n, a: t0 + ms, f }); return n; };
   const c = vm.createContext({
     Date: { now: () => t0 }, setTimeout: poser, clearTimeout: (id) => { file = file.filter((x) => x.id !== id); },
-    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : id === 'enc-stock-wrap' ? b.enc : null) }, encStockRedessiner: () => { b.encRendus = (b.encRendus || 0) + 1; },
+    document: { getElementById: (id) => (id === 'stk-alertes-wrap' ? b.el : id === 'enc-stock-wrap' ? b.enc : id === 'tdb-contenu' ? b.tdb : null) }, chargeEnPause: () => !!b.pause, tdbVisible: () => !!(b.tdb && b.tdb.offsetParent),
+    tdbRendre: () => { b.tdbRendus = (b.tdbRendus || 0) + 1; vm.runInContext('stkChargerDrop()', c); }, encStockRedessiner: () => { b.encRendus = (b.encRendus || 0) + 1; },
     stkRender: () => { b.rendus++; vm.runInContext('stkChargerDrop()', c); },
     dropLire: () => { b.lectures.push(t0); const rep = b.rep, mode = b.mode;
       return new Promise((ok2, non) => { if (mode === 'muet') return; poser(() => (mode === 'rejet' ? non(new Error('x')) : ok2(mode === 'echec' ? null : rep)), b.latence); }); }
@@ -201,7 +202,17 @@ function banc() {
   test('Encaissements seule à l\'écran : relue 5 min après aussi, carte redessinée', b.lectures.length === 2 && b.encRendus === 2);
   b.enc.offsetParent = null; await b.avancer(900000);
   test('aucune des deux pages à l\'écran : rien n\'est lu', b.lectures.length === 2);
-  b.enc = null; b.el.offsetParent = {};
+  b = banc(); b.el.offsetParent = null; b.tdb = { offsetParent: {} }; await b.ouvrir(); await b.avancer(100);
+  test('Tableau de bord affiché : redessiné une fois à l\'arrivée de la liste, sans boucle de lectures', b.tdbRendus === 1 && b.lectures.length === 1);
+  await b.avancer(300100);
+  test('liste identique 5 min après : relue, tableau NON redessiné pour rien', b.lectures.length === 2 && b.tdbRendus === 1);
+  b.pause = true; await b.avancer(900000);
+  test('base en pause (surcharge) : aucune lecture', b.lectures.length === 2);
+  b.pause = false; await b.avancer(30000);
+  test('fin de la pause : relue sous 30 s', b.lectures.length === 3);
+  b.tdb.offsetParent = null; const nT = b.lectures.length; b.rep = []; await b.avancer(900000);
+  test('Tableau de bord quitté : plus de lecture', b.lectures.length === nT);
+  b = banc(); await b.ouvrir(); await b.avancer(100); b.el.offsetParent = null; await b.avancer(300000); b.el.offsetParent = {}; await b.avancer(30000);
   const el = b.el; b.el = null; await b.avancer(900000);
   test('élément absent : rien n\'est lu, aucune erreur', b.lectures.length === 2 && !!el);
   console.log('\n' + ok + ' OK, ' + ko + ' échec(s)');

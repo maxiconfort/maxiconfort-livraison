@@ -129,6 +129,26 @@ test('services : jamais valorisés au revient ni comptés en stock', srS.valeurR
 test('seuls les services : aucune alerte, valeur nulle', (() => { const x = bac.tdbStock(prodsS.filter((q) => q.cat === 'Service'), {}, true); return x.ruptures === 0 && x.bas === 0 && x.valeurVente === 0 && x.enStock === 0; })());
 test('services écartés AVANT le comptage des alertes (dans le filtre initial)', /var phys = \(liste \|\| \[\]\)\.filter\(function \(p\) \{ return !!p && !\(Array\.isArray\(p\.composants\) && p\.composants\.length\) && p\.cat !== 'Service'; \}\);/.test(html));
 
+{ // v7.5.251 : même compte que la page Stock (vraies lignes de stkRender rejouées sur la même liste)
+  const LS = [{ id: 'a', cat: 'Matelas', prix: 10, stock: 0, seuil: 2 }, { id: 'b', cat: 'Matelas', prix: 10, stock: 1, seuil: 2 }, { id: 'c', cat: 'Matelas', prix: 10, stock: 9, seuil: 2 }, { id: 'd0', cat: 'Lit', prix: 10, stock: 0, seuil: 2 }, { id: 'd1', cat: 'Lit', prix: 10, stock: 1, seuil: 2 },
+    { id: 'x', cat: 'Matelas', prix: 10, stock: 0, seuil: 2, actif: false }, { id: 'y', cat: 'Matelas', prix: 10, stock: 1, seuil: 2, actif: false }];
+  const ids = { d0: true, d1: true }, r = bac.tdbStock(LS, {}, true, ids);
+  test('dropshipping et fiches masquées : ni rupture ni stock bas', r.ruptures === 1 && r.bas === 1, r);
+  test('valeur du stock INCHANGÉE par cette règle', r.valeurVente === 120 && r.enStock === 4 && bac.tdbStock(LS, {}, true).valeurVente === 120, r);
+  test('liste du dropshipping pas encore lue : ces produits restent comptés', (() => { const q = bac.tdbStock(LS, {}, true, {}); return q.ruptures === 2 && q.bas === 2; })());
+  const k1 = html.indexOf('  const dispo    = physiques'), k2 = html.indexOf('\n', html.indexOf('  const ruptures = physiques'));
+  const page = new Function('physiques', '_stkDrop', 'stkChargerDrop', html.slice(k1, k2) + '\nreturn { ruptures, bas: alertes };')(LS.filter((q) => q.actif !== false), { ids }, () => {});
+  test('Tableau de bord = page Stock : mêmes ruptures, même stock bas', page.ruptures === r.ruptures && page.bas === r.bas, page);
+  const enc = html.slice(html.indexOf("var encStockCat = '';"), html.indexOf('function encStockCarte() {'));
+  const he = new Function('dropEchap', enc + '\nreturn encStockBarresHtml;')(String)(LS.map((q) => Object.assign({ nom: 'F ' + q.id }, q)), '', { drop: ids });
+  test('Tableau de bord = Encaissements : mêmes ruptures, même stock bas', new RegExp('>' + r.ruptures + ' en rupture<').test(he) && new RegExp('>' + r.bas + ' sous le seuil<').test(he));
+  // branchement : vrai tdbRendre
+  const tr = html.slice(html.indexOf('  // liste du dropshipping : mêmes freins'), html.indexOf('// TDB-FIN'));
+  const essai = (permise, drop) => { const j = []; new Function('tdbLecturePermise', 'stkChargerDrop', '_stkDrop', 'stkProgrammer', 'stkRelire', tr.replace(/\}\s*$/, ''))(() => permise, () => j.push('lit'), drop, (ms) => j.push(ms), null); return j.join(); };
+  test('lecture permise : liste demandée ; refusée (pause, onglet caché) : nouvel essai dans 30 s, seulement si jamais lue', essai(true, { at: 0 }) === 'lit' && essai(false, { at: 0 }) === '30000' && essai(false, { at: 5 }) === '' && essai(false, { at: 0, enCours: true }) === '');
+  test('tdbRendre transmet la liste du dropshipping', /revients, admin, typeof _stkDrop !== 'undefined' \? _stkDrop\.ids : null\)/.test(html));
+}
+
 console.log('\n5. AFFICHAGE — ADMIN AVEC MONTANTS, COLLABORATRICE SANS AUCUN MONTANT');
 const P0 = bac.tdbPeriodes('jour', mer);
 const entree = (admin, stock) => ({ P: P0, admin, cur: j, prev: p, zones: top, livreurs: bac.tdbLivreurs(L, P0.du, P0.au), stock });
