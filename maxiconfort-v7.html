@@ -25068,8 +25068,9 @@ function dossierPreuveHtml(c, extra) {
       // gls_dernier_scan n'est PAS affiché : gls-sync ne le met plus à jour une fois livré, c'est un scan d'avant la remise
       ligne('Suivi relu par l\'appli le', quand(c.gls_livraison_verif_at)) + '</table>' +
       (tracks.length ? tracks.map(function(t, i) {
+        var lien = e('https://gls-group.eu/FR/fr/suivi-colis.html?match=' + encodeURIComponent(t));
         return '<table style="margin-top:8px">' + ligne('Colis ' + (i + 1) + ' sur ' + tracks.length, t) +
-          ligne('Suivi public', 'https://gls-group.eu/FR/fr/suivi-colis.html?match=' + encodeURIComponent(t)) + '</table>';
+          '<tr><th>Suivi public</th><td><a href="' + lien + '" target="_blank" rel="noopener">' + lien + '</a></td></tr></table>';
       }).join('') : '<table>' + ligne('N° de suivi', '') + '</table>') +
       '<div class="interne">Pour nous (non imprimé) : la preuve de remise (signature, photo, lieu du dépôt) est détenue par GLS. La demander à GLS et la joindre à ce dossier.</div>';
   } else {
@@ -25081,7 +25082,7 @@ function dossierPreuveHtml(c, extra) {
     else if (extra.arretEtat === 'non_livre') h += alerte('Un arrêt de tournée existe, mais aucun n\'est marqué livré.');
     if (a) h += '<table>' + ligne('Date de la tournée', jour(a.date)) + ligne('N° de tournée', a.tournee) + ligne('Livreur', a.livreur) +
       ligne('Nom du signataire', a.signataire) + ligne('Heure de la signature', a.heure) + '</table>';
-    h += '<div class="interne">Pour nous (non imprimé) : l\'appli ne garde pas l\'image de la signature, ni photo, ni position GPS.</div>';
+    h += '<div class="vide" style="margin-top:6px">Non enregistrés dans l\'appli : image de la signature, photo de livraison, position GPS.</div>';
   }
   h += '<h2>Messages au client</h2>' +
     (extra.smsErreur ? alerte('LECTURE IMPOSSIBLE des messages : ce n\'est PAS une absence de message. Rouvrir le dossier.') : '') +

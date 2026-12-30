@@ -33,7 +33,7 @@ const cg = { id: '#2001', client: 'Client <b>Test</b>', produit: 'Matelas 140x19
 const G = (c, b, x) => F(Object.assign({}, c, b), x);
 const bg = { statut: 'livré', transporteur: 'GLS', tracking_transporteur: '00AAA111,00AAA222', gls_livraison_etat: 'livre', gls_livraison_verif_at: '2026-12-17T02:00:11Z', gls_dernier_scan: '2026-12-16T07:20:42Z', sms_envoyes: [{ type: 'expedition', at: '2026-12-16T09:00:17Z' }, 'x', null] };
 const hg = G(cg, bg, { arretEtat: 'absent' });
-test('GLS : les DEUX colis avec leur lien', /Colis 1 sur 2/.test(hg) && /match=00AAA111</.test(hg) && /match=00AAA222</.test(hg));
+test('GLS : les DEUX colis avec leur lien', /Colis 1 sur 2/.test(hg) && ['00AAA111', '00AAA222'].every((n) => new RegExp('<a href="https://gls-group\\.eu/[^"]*match=' + n + '" target="_blank" rel="noopener">').test(hg)));
 test('GLS : état attribué au suivi, heure de Paris', /livré \(selon le suivi GLS\)/.test(hg) && /17\/12\/2026 03:00:11/.test(hg));
 test('GLS : le scan d\'avant la remise (gls_dernier_scan) n\'est ni affiché ni lu', !/08:20:42|passage/.test(hg) && !/select=[^']*gls_dernier_scan/.test(src));
 test('GLS : consigne interne (preuve chez GLS) à l\'écran, cachée à l\'impression', /<div class="interne">[^<]*détenue par GLS/.test(hg) && /@media print\{\.imp,\.interne\{display:none\}/.test(hg) && !/Aucune tournée/.test(hg));
@@ -49,7 +49,8 @@ const ci = { id: '#2002', client: 'B', produit: 'Lit', qte: 1, prix: 0 };
 const bi = { statut: 'livré', transporteur: 'RANOU', sms_envoyes: [] };
 let hi = G(ci, bi, { arretEtat: 'livre', arret: { tournee: 'T1', date: '2026-12-10', livreur: 'R', signataire: 'M. D', heure: '14:32' } });
 test('Île-de-France : signataire, heure, date', cell(hi, 'Nom du signataire') === 'M. D' && cell(hi, 'Heure de la signature') === '14:32' && cell(hi, 'Date de la tournée') === '10/12/2026' && !/Transport GLS/.test(hi));
-test('image, photo et GPS non gardés : dit à l\'écran, caché à l\'impression', /<div class="interne">[^<]*ni photo, ni position GPS/.test(hi));
+test('image, photo et GPS non enregistrés : écrit dans le document, imprimé aussi', /<div class="vide"[^>]*>Non enregistrés dans l\'appli : image de la signature, photo de livraison, position GPS/.test(hi) && !/class="interne"/.test(hi));
+test('numéro de colis malveillant : lien inoffensif', !/<script|href="[^"]*"[^ >]/.test(G(cg, Object.assign({}, bg, { tracking_transporteur: '"><script>x' }))));
 test('sans signature : « non enregistré » pour nom ET heure', ['Nom du signataire', 'Heure de la signature'].every((k) => /non enregistré/.test(cell(G(ci, bi, { arretEtat: 'livre', arret: { signataire: '', heure: '', date: '2026-12-10' } }), k))));
 hi = G(ci, bi, { arretEtat: 'erreur', smsErreur: true });
 test('lectures impossibles : dites comme telles, jamais « aucun »', /LECTURE IMPOSSIBLE des tournées/.test(hi) && /LECTURE IMPOSSIBLE des messages/.test(hi) && !/Aucun/.test(hi));
