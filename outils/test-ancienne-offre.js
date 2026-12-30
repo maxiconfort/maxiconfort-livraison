@@ -181,7 +181,7 @@ let ok = 0, ko = 0; const test = (nom, cond, det) => { if (cond) { ok++; console
 
   console.log('\n6. LE RESTE DE L\'APPLICATION N\'EST PAS TOUCHÉ');
   const garde = s => html.includes(s);
-  test('service après-vente : la liste des produits à livrer passe par la même liste de choix', garde("(typeof buildProduitOptions === 'function' ? buildProduitOptions() : '')"));
+  test('service après-vente : la liste des produits à livrer passe par la même liste de choix', /function savAfficherLivrer\(\) \{[^]{0,300}\+ buildProduitOptions\(\);/.test(html));
   test('fiche d\'une commande : mention ajoutée sans modifier la commande', garde("if (aoCommande(c, produits)) produitsHtml +="));
   test('stock : mention ajoutée sous le nom du produit', garde('${aoEst(p)?`<div>${aoBadge()}</div>`:\'\'}'));
   test('le chargement du catalogue lit le marqueur à deux endroits (chargement et temps réel)', html.split('ancienneOffre: aoDepuisBase(r)').length - 1 === 2);
