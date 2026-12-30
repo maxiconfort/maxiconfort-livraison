@@ -25079,7 +25079,7 @@ function dossierPreuveHtml(c, extra) {
     if (extra.arretCoupe) h += alerte('LISTE INCOMPLÈTE : toutes les tournées de cette commande n\'ont pas pu être lues.');
     if (extra.arretEtat === 'erreur') h += alerte('LECTURE IMPOSSIBLE des tournées : ce n\'est PAS une absence de signature. Rouvrir le dossier.');
     else if (extra.arretEtat === 'absent' && !extra.arretCoupe) h += alerte('Aucune tournée ne contient cette commande.');
-    else if (extra.arretEtat === 'non_livre') h += alerte('Un arrêt de tournée existe, mais aucun n\'est marqué livré.');
+    else if (extra.arretEtat === 'non_livre') h += alerte(extra.arretCoupe ? 'Aucun arrêt marqué livré parmi les tournées lues ; les autres n\'ont pas été vérifiées.' : 'Un arrêt de tournée existe, mais aucun n\'est marqué livré.');
     if (a) h += '<table>' + ligne('Date de la tournée', jour(a.date)) + ligne('N° de tournée', a.tournee) + ligne('Livreur', a.livreur) +
       ligne('Nom du signataire', a.signataire) + ligne('Heure de la signature', a.heure) + '</table>';
     h += '<div class="vide" style="margin-top:6px">Non enregistrés dans l\'appli : image de la signature, photo de livraison, position GPS.</div>';

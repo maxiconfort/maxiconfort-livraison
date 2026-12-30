@@ -83,7 +83,7 @@ async function ouvrir(o) {
   o = await ouvrir(Object.assign({}, bon, { commandes: 'panne' }));
   test('panne : « lecture impossible », aucun dossier', /Lecture impossible/.test(o.sortie) && !/introuvable/.test(o.sortie) && /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { tournees: Array.from({ length: 21 }, (_, i) => T('T' + i, '2026-12-10', { statut: 'reporté' })) }));
-  test('21 tournées lues : liste annoncée incomplète', /toutes les tournées/.test(o.sortie));
+  test('21 tournées lues, aucune livrée : constat limité aux tournées lues', /toutes les tournées/.test(o.sortie) && /parmi les tournées lues/.test(o.sortie) && !/mais aucun n'est marqué livré/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { sms_historique: { message: 'x' } }));
   test('réponse mal formée : lecture impossible', /LECTURE IMPOSSIBLE des messages/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { sms_historique: Array.from({ length: 51 }, () => ({ type_sms: 'zz', statut: 'envoyé', heure: '1' })) }));
