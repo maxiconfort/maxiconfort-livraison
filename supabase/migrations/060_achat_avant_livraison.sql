@@ -7,9 +7,10 @@
 -- Une unité achetée en avance reste reprise tant qu'elle est dans le camion (la limite « au plus la veille » de la 059 ne s'applique pas à
 -- un achat en avance : livraison reportée) ; l'alerte « dans le camion depuis plus de N jours » (drop_controler) la signale au bureau.
 -- Refus : point de caisse de la tournée validé, produit composé (acheter les composants), fournisseur ou montant invalide.
--- Annulation (unité non utilisée seulement) : administrateur, ou le livreur le jour même de la saisie. Correction du montant : administrateur.
--- Les achats existants ne changent pas. Fonctions redéfinies À L'IDENTIQUE sauf « or interne.l060_avance(…) » : interne.l041_piece_json,
--- interne.l044_camion_libres. Retour arrière : rejouer la 059, puis retirer les cinq fonctions liv_achat_avance*.
+-- Annulation (unité non utilisée seulement) : administrateur. Le livreur, le jour même, ne fait qu'une DEMANDE : la dépense compte et rien
+-- n'est retiré tant que l'administrateur n'a pas validé ; en attendant, l'article n'est plus repris au « Livré ». Correction du montant : administrateur.
+-- Les achats existants ne changent pas. Fonctions redéfinies À L'IDENTIQUE sauf « l060_avance » et « l060_annulation » : interne.l041_piece_json,
+-- interne.l044_camion_libres. Retour arrière : rejouer la 059, puis retirer les six fonctions liv_achat_avance*.
 -- À appliquer APRÈS la 059, en une transaction.
 
 alter table public.achats_fournisseur alter column piece_id drop not null;
@@ -18,6 +19,9 @@ alter table public.achats_fournisseur add column if not exists avance_cle text;
 alter table public.achats_fournisseur add column if not exists avance_rang integer;
 alter table public.achats_fournisseur add column if not exists produit_id text;
 alter table public.achats_fournisseur add column if not exists libelle text;
+alter table public.achats_fournisseur add column if not exists annulation_demandee_at timestamptz;
+alter table public.achats_fournisseur add column if not exists annulation_demandee_par text;
+alter table public.achats_fournisseur add column if not exists annulation_motif text;
 alter table public.achats_fournisseur drop constraint if exists achats_piece_ou_avance_060;
 alter table public.achats_fournisseur add constraint achats_piece_ou_avance_060 check (
   (avance_cle is null and piece_id is not null and cmd_id is not null)
@@ -28,6 +32,12 @@ create or replace function interne.l060_avance(p_achat bigint) returns boolean
 language sql stable security definer set search_path = public, pg_catalog as $$
   select exists (select 1 from public.achats_fournisseur a where a.id = p_achat and a.avance_cle is not null and a.statut = 'paye') $$;
 revoke all on function interne.l060_avance(bigint) from public, anon, authenticated;
+
+-- annulation demandée par le livreur, pas encore tranchée par l'administrateur
+create or replace function interne.l060_annulation(p_achat bigint) returns boolean
+language sql stable security definer set search_path = public, pg_catalog as $$
+  select exists (select 1 from public.achats_fournisseur a where a.id = p_achat and a.annulation_demandee_at is not null and a.statut = 'paye') $$;
+revoke all on function interne.l060_annulation(bigint) from public, anon, authenticated;
 
 create or replace function interne.l041_piece_json(p_piece bigint) returns jsonb
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
@@ -70,7 +80,8 @@ begin
                     and (sc.produit_id = p.produit_id or (sc.produit_id is null and sc.produit_libelle = p.libelle))
                     and (sc.utilise_par_piece is null or sc.utilise_par_piece = p.id)
                     and (sc.achat_id is not null or sc.charge_at::timestamptz < date_trunc('day', now()))
-                    and (interne.l059_camion_valide(sc.charge_at, sc.source_cmd_id) or interne.l060_avance(sc.achat_id))), '[]'::jsonb));
+                    and (interne.l059_camion_valide(sc.charge_at, sc.source_cmd_id) or interne.l060_avance(sc.achat_id))
+                    and not interne.l060_annulation(sc.achat_id)), '[]'::jsonb));
   end if;
   return j;
 end $$;
@@ -87,7 +98,7 @@ returns setof public.stock_camion language sql stable security definer set searc
           and (select count(*) from public.produits x where btrim(coalesce(x.nom, '')) = btrim(coalesce(s.produit_libelle, ''))) = 1
           and exists (select 1 from public.produits x where x.id = p_produit and btrim(coalesce(x.nom, '')) = btrim(coalesce(s.produit_libelle, '')))))
      and (s.achat_id is not null or s.charge_at::timestamptz < date_trunc('day', now()))
-     and (interne.l059_camion_valide(s.charge_at, s.source_cmd_id) or interne.l060_avance(s.achat_id))
+     and (interne.l059_camion_valide(s.charge_at, s.source_cmd_id) or interne.l060_avance(s.achat_id)) and not interne.l060_annulation(s.achat_id)
    order by (s.achat_id is null), s.charge_at, s.id $$;
 revoke all on function interne.l044_camion_libres(text, text, text) from public, anon, authenticated;
 
@@ -192,7 +203,7 @@ grant execute on function public.liv_achat_avance(text, text, bigint, numeric, i
 
 create or replace function public.liv_achat_avance_annuler(p_achat bigint, p_motif text) returns json
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare a record; sc record; v_role text := public.session_role(); v_motif text := btrim(coalesce(p_motif, '')); v_err text;
+declare a record; sc record; v_role text := public.session_role(); v_motif text := btrim(coalesce(p_motif, '')); v_err text; v_dep jsonb;
 begin
   if v_role is null or v_role not in ('admin', 'livreur') then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
   if length(v_motif) < 5 or length(v_motif) > 500 then return json_build_object('ok', false, 'erreur', 'motif_requis'); end if;
@@ -205,6 +216,13 @@ begin
   if v_role = 'livreur' and (a.cree_at at time zone 'Europe/Paris')::date <> interne.l060_jour() then return json_build_object('ok', false, 'erreur', 'delai_depasse'); end if;
   if sc.id is null or sc.status <> 'en_camion' or sc.utilise_par_piece is not null then return json_build_object('ok', false, 'erreur', 'article_deja_utilise'); end if;
   if interne.l044_caisse_validee(a.id) then return json_build_object('ok', false, 'erreur', 'point_caisse_valide'); end if;
+  if v_role = 'livreur' then   -- une dépense n'est jamais retirée sans l'accord de l'administrateur
+    if a.annulation_demandee_at is not null then return json_build_object('ok', true, 'demande', true, 'deja', true); end if;
+    update public.achats_fournisseur set annulation_demandee_at = now(), annulation_demandee_par = interne.l041_acteur(), annulation_motif = v_motif where id = a.id;
+    perform interne.l041_journal('achat_avance_annulation_demandee', null, null, a.id, a.montant_paye_ht, jsonb_build_object('motif', v_motif, 'depense_id', a.depense_id));
+    return json_build_object('ok', true, 'demande', true, 'deja', false);
+  end if;
+  select to_jsonb(d) into v_dep from public.depenses d where d.id = a.depense_id;   -- trace complète de la dépense retirée
   begin
     perform interne.l044_marque(true);
     if a.depense_id is not null then delete from public.depenses where id = a.depense_id; end if;
@@ -221,11 +239,30 @@ begin
     return json_build_object('ok', false, 'erreur', case when v_err like '%POINT_CAISSE_VALIDE%' then 'point_caisse_valide' else 'refus_base' end, 'detail', left(v_err, 200));
   end;
   perform interne.l041_journal('achat_avance_annule', null, null, a.id, a.montant_paye_ht,
-    jsonb_build_object('motif', v_motif, 'depense_id', a.depense_id, 'stock_camion_id', sc.id, 'produit_id', a.produit_id));
+    jsonb_build_object('motif', v_motif, 'depense_id', a.depense_id, 'depense', v_dep, 'demande_par', a.annulation_demandee_par, 'demande_motif', a.annulation_motif,
+      'stock_camion_id', sc.id, 'produit_id', a.produit_id));
   return json_build_object('ok', true, 'deja', false);
 end $$;
 revoke all on function public.liv_achat_avance_annuler(bigint, text) from public, anon, authenticated;
 grant execute on function public.liv_achat_avance_annuler(bigint, text) to anon;
+
+-- l'administrateur refuse la demande du livreur : l'achat reste, l'article redevient utilisable
+create or replace function public.liv_achat_avance_annulation_refuser(p_achat bigint) returns json
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare a record;
+begin
+  if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
+  select * into a from public.achats_fournisseur where id = p_achat for update;
+  if not found or a.avance_cle is null then return json_build_object('ok', false, 'erreur', 'achat_introuvable'); end if;
+  if a.statut <> 'paye' then return json_build_object('ok', false, 'erreur', 'achat_annule'); end if;
+  if a.annulation_demandee_at is null then return json_build_object('ok', true, 'deja', true); end if;
+  update public.achats_fournisseur set annulation_demandee_at = null, annulation_demandee_par = null, annulation_motif = null where id = a.id;
+  perform interne.l041_journal('achat_avance_annulation_refusee', null, null, a.id, a.montant_paye_ht,
+    jsonb_build_object('demande_par', a.annulation_demandee_par, 'demande_motif', a.annulation_motif, 'depense_id', a.depense_id));
+  return json_build_object('ok', true, 'deja', false);
+end $$;
+revoke all on function public.liv_achat_avance_annulation_refuser(bigint) from public, anon, authenticated;
+grant execute on function public.liv_achat_avance_annulation_refuser(bigint) to anon;
 
 create or replace function public.liv_achat_avance_corriger(p_achat bigint, p_montant numeric, p_motif text) returns json
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
@@ -234,6 +271,8 @@ begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if length(v_motif) < 5 or length(v_motif) > 500 then return json_build_object('ok', false, 'erreur', 'motif_requis'); end if;
   if v_paye is null or not (v_paye > 0 and v_paye <= 5000) then return json_build_object('ok', false, 'erreur', 'montant_invalide'); end if;
+  -- même ordre de verrous que l'annulation : un retour au dépôt simultané attend, ou est déjà visible ci-dessous
+  perform 1 from public.stock_camion where achat_id = p_achat for update;
   select * into a from public.achats_fournisseur where id = p_achat for update;
   if not found or a.avance_cle is null then return json_build_object('ok', false, 'erreur', 'achat_introuvable'); end if;
   if a.statut <> 'paye' then return json_build_object('ok', false, 'erreur', 'achat_annule'); end if;
@@ -300,8 +339,9 @@ begin
                        where fp.actif and f.actif and (v_role = 'admin' or exists (select 1 from public.drop_produits d where d.produit_id = fp.produit_id and d.actif))), '[]'::json),
     'camion', coalesce((select json_agg(json_build_object('achat', a.id, 'libelle', a.libelle, 'fournisseur', f.nom, 'livreur', a.livreur, 'montant', a.montant_paye_ht,
                           'date', to_char(a.paye_at at time zone 'Europe/Paris', 'YYYY-MM-DD'), 'reserve', sc.utilise_par_piece is not null,
+                          'demande', a.annulation_demandee_at is not null, 'demande_motif', a.annulation_motif,
                           'annulable', sc.utilise_par_piece is null and not coalesce(interne.l044_caisse_validee(a.id), false)
-                                       and (v_role = 'admin' or (a.cree_at at time zone 'Europe/Paris')::date = interne.l060_jour())) order by a.paye_at, a.id)
+                                       and (v_role = 'admin' or (a.cree_at at time zone 'Europe/Paris')::date = interne.l060_jour() and a.annulation_demandee_at is null)) order by (a.annulation_demandee_at is null), a.paye_at, a.id)
                         from public.achats_fournisseur a join public.stock_camion sc on sc.achat_id = a.id and sc.status = 'en_camion' left join public.fournisseurs f on f.id = a.fournisseur_id
                        where a.avance_cle is not null and a.statut = 'paye' and (v_role = 'admin' or upper(coalesce(a.livreur, '')) = v_liv)), '[]'::json));
 end $$;
