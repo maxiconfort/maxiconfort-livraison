@@ -1802,6 +1802,7 @@ html .nav-plus .ni{font-size:14.5px}
   <div class="mbd" id="m-depense">
     <div class="modal" style="max-width:440px">
       <div class="mh"><div class="mt">🧾 Ajouter une dépense</div><button class="mx" onclick="closeModal('m-depense')">✕</button></div>
+      <button type="button" class="btn" id="dep-achat" onclick="avOuvrir('bureau')" style="width:100%;margin-bottom:10px">🛏️ Achat produit (avant la livraison)</button>
       <div class="fg2">
         <div class="fg"><label>Date</label><input type="date" id="dep-date" style="padding:9px 11px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)"></div>
         <div class="fg"><label>Catégorie</label>
@@ -3210,6 +3211,7 @@ Maxiconfort — {TEL_CONTACT}</textarea>
       <div id="dep-lv-titre" style="font-size:17px;font-weight:800;margin-bottom:4px">💸 Ajouter une dépense</div>
       <div id="dep-lv-sous-titre" style="font-size:12px;color:var(--t2);margin-bottom:14px">Payée avec les espèces encaissées : elle est déduite des espèces à remettre.</div>
 
+      <button id="dep-lv-achat" onclick="avOuvrir('livreur')" style="width:100%;margin-bottom:12px;padding:13px;border-radius:12px;border:2px solid var(--blue);background:var(--bl);color:var(--text);font-size:14px;font-weight:800;cursor:pointer;font-family:var(--font)">🛏️ Achat produit (avant la livraison)</button>
       <div style="margin-bottom:12px">
         <div style="font-size:12px;color:var(--t2);margin-bottom:6px;font-weight:700">Catégorie</div>
         <div style="display:flex;flex-wrap:wrap;gap:6px" id="dep-lv-cats">
@@ -6929,6 +6931,165 @@ async function dropAchatAutoAnnuler(id) {
   var r = await dropRpc('liv_achat_auto_annuler', { p_achat: id, p_motif: motif });
   if (r.httpOk && r.corps && r.corps.ok) { toast('✅ Achat automatique annulé', 'ok'); dropBeneficeRelire(); }
   else toast('⛔ ' + dropMessageErreur(r.corps), 'err');
+}
+// v7.5.255 — ACHAT PRODUIT AVANT LA LIVRAISON (migration 060). Le livreur achète un article aujourd'hui, la commande est créée ou livrée plus
+// tard : la base crée en une fois l'achat payé, la dépense de la tournée du jour d'achat et l'article dans le camion ; au « Livré », cet
+// article est pris en premier (ni second achat ni seconde dépense). Rien n'est calculé ni enregistré par l'appareil.
+// ENVOI SANS RÉPONSE (réseau, 5xx) : la demande exacte est gardée sur l'appareil avec sa clé ; tant qu'elle n'est pas réglée, aucun autre
+// achat n'est envoyé. « Renvoyer » rejoue la MÊME clé : la base ne crée jamais un second achat.
+var avEtat = { mode: '', ecran: null, tournee: '', envoi: false };
+var AV_ERREURS = { livreur_requis: 'Choisissez le livreur', livreur_inconnu: 'Livreur inconnu', montant_invalide: 'Montant invalide', quantite_invalide: 'Quantité : de 1 à 10',
+  date_invalide: 'Date refusée (livreur : aujourd\'hui ou hier ; bureau : 31 jours au plus)', produit_introuvable: 'Produit introuvable', produit_compose: 'Ensemble : enregistrez chaque article séparément',
+  fournisseur_introuvable: 'Fournisseur introuvable', tournee_invalide: 'Cette tournée ne correspond pas au livreur et à la date', article_deja_utilise: 'Article déjà pris pour une commande : annulation impossible',
+  delai_depasse: 'Achat d\'un autre jour : seul le bureau peut l\'annuler', motif_requis: 'Motif obligatoire (5 caractères au moins)', achat_introuvable: 'Achat introuvable', achat_annule: 'Achat déjà annulé',
+  cle_deja_utilisee: 'Demande déjà utilisée pour un autre achat', admin_requis: 'Réservé au bureau' };
+function avMessage(corps) { return AV_ERREURS[corps && corps.erreur] || dropMessageErreur(corps); }
+// jour local (jamais toISOString : décalé d'un jour entre minuit et 2 h). Pure.
+function avJour(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+// articles qu'on peut acheter : ni ensemble (on achète ses composants), ni service, ni ancienne offre ; filtre sur tous les mots. Pure.
+function avProduits(liste, filtre) {
+  var mots = String(filtre || '').toLowerCase().split(/\s+/).filter(Boolean);
+  return (liste || []).filter(function(p) {
+    if (!p || !p.id || aoEst(p) || p.cat === 'Service' || (Array.isArray(p.composants) && p.composants.length)) return false;
+    var n = String(p.nom || '').toLowerCase();
+    return mots.every(function(m) { return n.indexOf(m) > -1; });
+  }).sort(function(a, b) { return String(a.nom || '').localeCompare(String(b.nom || ''), 'fr') || String(a.id).localeCompare(String(b.id)); });
+}
+// prix proposé : celui du couple produit / fournisseur ; sans fournisseur choisi, celui par défaut (1er de la liste de la base). Pure.
+function avPrixPropose(prix, produitId, fournisseurId) {
+  return (prix || []).find(function(x) { return String(x.produit_id) === String(produitId) && (!fournisseurId || String(x.fournisseur_id) === String(fournisseurId)); }) || null;
+}
+// réponse de la base → 'ok' | 'refus' (rien n'est écrit) | 'absente' (060 pas appliquée) | 'inconnu' (à renvoyer avec la même clé). Pure.
+function avIssue(r) {
+  if (!r || r.reseau) return 'inconnu';
+  if (r.absente) return 'absente';
+  if (r.httpOk && r.corps && r.corps.ok === true) return 'ok';
+  if (r.httpOk && r.corps && r.corps.ok === false) return 'refus';
+  return (r.statut >= 400 && r.statut < 500 && r.statut !== 408 && r.statut !== 429) ? 'refus' : 'inconnu';
+}
+function avAttente() { try { var a = JSON.parse(localStorage.getItem('mx_av_attente') || 'null'); return a && a.params && a.params.p_cle ? a : null; } catch(e) { return null; } }
+function avAttenteGarder(a) { try { if (a) localStorage.setItem('mx_av_attente', JSON.stringify(a)); else localStorage.removeItem('mx_av_attente'); return true; } catch(e) { return false; } }
+function avCle() { return 'av-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6); }
+async function avOuvrir(mode) {
+  if (mode === 'bureau' && role !== 'admin') { toast('Réservé au bureau', 'err'); return; }
+  if (typeof LV_APERCU_ACTIF !== 'undefined' && LV_APERCU_ACTIF) { toast('Aperçu de l\'écran livreur : aucun enregistrement', 'err'); return; }
+  var r = await dropRpc('liv_achat_avance_ecran', {}), issue = avIssue(r);
+  if (issue === 'absente') { toast('Achat produit : pas encore activé sur la base (migration 060)', 'err'); return; }
+  if (issue !== 'ok') { toast('⛔ ' + (issue === 'inconnu' ? 'Pas de réponse de la base : réessayez' : avMessage(r.corps)), 'err'); return; }
+  // bureau depuis le Retour de tournée : livreur et date de CETTE tournée
+  var cible = (typeof depLvCible !== 'undefined' && depLvCible && depLvCible.tid && role === 'admin') ? tournees.find(function(t) { return t.id === depLvCible.tid; }) : null;
+  avEtat = { mode: role === 'admin' ? 'bureau' : 'livreur', ecran: r.corps, tournee: cible ? cible.id : '', livreur: cible ? cible.livreur : '', date: cible ? String(cible.date || '').slice(0, 10) : '', envoi: false };
+  ['m-dep-livreur', 'm-achat-avance'].forEach(function(id) { var e = document.getElementById(id); if (e) { if (id === 'm-achat-avance') e.remove(); else e.style.display = 'none'; } });
+  if (document.getElementById('m-depense')) closeModal('m-depense');
+  var d = document.createElement('div');
+  d.id = 'm-achat-avance';
+  d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:210;overflow:auto;padding:16px';
+  d.innerHTML = avHtml(avEtat, avAttente(), new Date());
+  document.body.appendChild(d);
+  avFiltrer();
+}
+function avFermer() { var e = document.getElementById('m-achat-avance'); if (e) e.remove(); }
+function avHtml(etat, attente, maintenant) {
+  var ch = 'width:100%;padding:11px;border:1px solid var(--brd);border-radius:10px;font-size:15px;background:var(--bg);color:var(--text);font-family:var(--font);box-sizing:border-box;margin:4px 0 12px';
+  var lib = function(t) { return '<label style="font-size:12px;color:var(--t2);font-weight:700">' + t + '</label>'; };
+  var hier = new Date(maintenant.getFullYear(), maintenant.getMonth(), maintenant.getDate() - 1), bureau = etat.mode === 'bureau', e = etat.ecran || {};
+  var h = '<div style="background:var(--card);border-radius:20px;padding:20px;max-width:440px;margin:0 auto">' +
+    '<div style="font-size:17px;font-weight:800">🛏️ Achat produit</div><div style="font-size:12px;color:var(--t2);margin:4px 0 14px">Article acheté avant la livraison. Il sera pris dans le camion au « Livré », sans second achat.</div>';
+  if (attente) {
+    h += '<div style="border:2px solid var(--orange);border-radius:12px;padding:12px;font-size:13px"><strong>Achat sans réponse de la base</strong><br>' + dropEchap(attente.libelle) +
+      '<div style="font-size:12px;color:var(--t2);margin:6px 0 10px">Renvoyez-le : il ne sera jamais compté deux fois.</div>' +
+      '<button class="btn btn-p" id="av-renvoyer" onclick="avRenvoyer()">↻ Renvoyer</button> <button class="btn" onclick="avOublier()">Abandonner</button></div>';
+  } else {
+    if (bureau) {
+      var noms = [];
+      (typeof tournees !== 'undefined' ? tournees : []).forEach(function(t) { var n = String((t && t.livreur) || '').trim(); if (n && n.toUpperCase() !== 'GLS' && !noms.some(function(x) { return x.toUpperCase() === n.toUpperCase(); })) noms.push(n); });
+      h += lib('Livreur') + '<select id="av-livreur" style="' + ch + '"' + (etat.tournee ? ' disabled' : '') + '><option value="">— Choisir —</option>' + noms.sort().map(function(n) { return '<option' + (n.toUpperCase() === String(etat.livreur || '').toUpperCase() ? ' selected' : '') + ' value="' + dropEchap(n) + '">' + dropEchap(n) + '</option>'; }).join('') + '</select>' +
+        lib('Date de l\'achat') + '<input type="date" id="av-date" value="' + dropEchap(etat.date || avJour(maintenant)) + '" max="' + avJour(maintenant) + '" style="' + ch + '"' + (etat.tournee ? ' disabled' : '') + '>';
+    } else {
+      h += lib('Acheté') + '<select id="av-date" style="' + ch + '"><option value="' + avJour(maintenant) + '">Aujourd\'hui</option><option value="' + avJour(hier) + '">Hier</option></select>';
+    }
+    h += lib('Produit') + '<input type="search" id="av-filtre" placeholder="Rechercher…" autocomplete="off" oninput="avFiltrer()" style="' + ch + ';margin-bottom:0"><select id="av-produit" onchange="avPrix(true)" style="' + ch + '"></select>' +
+      lib('Fournisseur') + '<select id="av-fournisseur" onchange="avPrix(false)" style="' + ch + '"><option value="">— Choisir —</option>' + (e.fournisseurs || []).map(function(f) { return '<option value="' + dropEchap(f.id) + '">' + dropEchap(f.nom) + '</option>'; }).join('') + '</select>' +
+      '<div style="display:flex;gap:10px"><div style="flex:1">' + lib('Quantité') + '<input type="number" id="av-qte" value="1" min="1" max="10" step="1" style="' + ch + '"></div><div style="flex:2">' + lib('Prix payé par article (€)') + '<input type="number" id="av-montant" min="0" step="0.01" placeholder="0.00" style="' + ch + '"></div></div>' +
+      lib('Payé avec') + '<select id="av-mode" style="' + ch + '"><option value="especes">💵 Espèces caisse</option><option value="cb">💳 CB société</option></select>' +
+      '<button class="btn btn-p" id="av-valider" onclick="avValider()" style="width:100%;padding:13px">Enregistrer l\'achat</button>';
+  }
+  var l = e.camion || [];
+  if (l.length) h += '<div style="font-size:13px;font-weight:800;margin:16px 0 4px">Déjà acheté, pas encore livré (' + l.length + ')</div>' + l.map(function(a) {
+    return '<div style="border-top:1px solid var(--brd);padding:8px 0;font-size:13px">' + dropEchap(a.libelle || '?') + ' — ' + dropEur(a.montant) + '<div style="font-size:12px;color:var(--t2)">' + dropEchap(a.fournisseur || '?') + ' · ' + dropEchap(String(a.date || '').split('-').reverse().join('/')) +
+      (bureau ? ' · ' + dropEchap(a.livreur || '') : '') + (a.reserve ? ' · prévu pour une commande' : '') + '</div>' +
+      (/^\d+$/.test(String(a.achat)) ? (bureau ? '<button class="btn btn-sm" onclick="avCorriger(' + a.achat + ')">✏️ Montant</button> ' : '') + (a.annulable ? '<button class="btn btn-sm" onclick="avAnnuler(' + a.achat + ')">✖ Annuler</button>' : '') : '') + '</div>';
+  }).join('');
+  return h + '<button class="btn" onclick="avFermer()" style="width:100%;margin-top:14px">Fermer</button></div>';
+}
+function avFiltrer() {
+  var s = document.getElementById('av-produit'), f = document.getElementById('av-filtre'); if (!s) return;
+  var avant = s.value, l = avProduits(produits, f ? f.value : '');
+  s.innerHTML = '<option value="">— Choisir (' + l.length + ') —</option>' + l.map(function(p) { return '<option value="' + dropEchap(p.id) + '">' + dropEchap(p.nom) + '</option>'; }).join('');
+  s.value = l.some(function(p) { return String(p.id) === avant; }) ? avant : (l.length === 1 ? String(l[0].id) : '');
+  if (s.value !== avant) avPrix(true);
+}
+// produit changé : fournisseur et prix proposés ; fournisseur changé : prix de ce fournisseur. Sans prix connu : à saisir (jamais l'ancien prix).
+function avPrix(produitChange) {
+  var v = function(id) { return document.getElementById(id); }, p = v('av-produit').value, f = v('av-fournisseur');
+  var x = p ? avPrixPropose(avEtat.ecran.prix, p, produitChange ? '' : f.value) : null;
+  if (produitChange && x) f.value = String(x.fournisseur_id);
+  v('av-montant').value = x ? String(x.prix) : '';
+}
+async function avValider() {
+  if (avEtat.envoi || avAttente()) return;
+  var val = function(id) { var e = document.getElementById(id); return e ? String(e.value || '') : ''; };
+  var p = (produits || []).find(function(x) { return String(x.id) === val('av-produit'); }), m = dropMontant(val('av-montant'), 'le prix payé'), q = Number(val('av-qte'));
+  var f = ((avEtat.ecran && avEtat.ecran.fournisseurs) || []).find(function(x) { return String(x.id) === val('av-fournisseur'); }), bureau = avEtat.mode === 'bureau';
+  var err = (bureau && !val('av-livreur')) ? 'Choisissez le livreur' : !val('av-date') ? 'Indiquez la date' : !p ? 'Choisissez le produit' : !f ? 'Choisissez le fournisseur' : (!Number.isInteger(q) || q < 1 || q > 10) ? 'Quantité : de 1 à 10' : !m.ok ? m.erreur : '';
+  if (err) { toast(err, 'err'); return; }
+  var total = Math.round(m.montant * q * 100) / 100, texte = q + ' × ' + p.nom + ' chez ' + f.nom + ' : ' + dropEur(total) + ' (' + (val('av-mode') === 'cb' ? 'CB' : 'espèces') + ')';
+  if (!confirm('Enregistrer cet achat ?\n' + texte)) return;
+  var a = { libelle: texte, params: { p_cle: avCle(), p_produit: String(p.id), p_fournisseur: f.id, p_montant: m.montant, p_quantite: q, p_mode: val('av-mode') === 'cb' ? 'cb' : 'especes',
+    p_date: val('av-date'), p_livreur: bureau ? val('av-livreur') : null, p_tournee: avEtat.tournee || null } };
+  if (!avAttenteGarder(a)) { toast('⛔ Mémoire de l\'appareil pleine : achat non envoyé', 'err'); return; }   // sans clé gardée, un renvoi compterait deux fois
+  await avEnvoyer(a);
+}
+async function avEnvoyer(a) {
+  if (avEtat.envoi) return;
+  avEtat.envoi = true;
+  ['av-valider', 'av-renvoyer'].forEach(function(id) { var b = document.getElementById(id); if (b) { b.disabled = true; b.textContent = 'Envoi…'; } });
+  var r; try { r = await dropRpc('liv_achat_avance', a.params); } catch(e) { r = { reseau: true }; }
+  avEtat.envoi = false;
+  var issue = avIssue(r);
+  if (issue !== 'inconnu') avAttenteGarder(null);
+  if (issue === 'ok') {
+    toast(r.corps.annule ? 'Cet achat avait été enregistré puis annulé' : '✅ Achat enregistré : ' + a.libelle, r.corps.annule ? 'err' : 'ok');
+    avFermer(); dropRelireDepensesApres(); return;
+  }
+  toast('⛔ ' + (issue === 'inconnu' ? 'Pas de réponse de la base : appuyez sur « Renvoyer »' : issue === 'absente' ? 'Achat produit : pas encore activé sur la base (migration 060)' : avMessage(r.corps)), 'err');
+  var b = document.getElementById('av-valider');
+  if (issue === 'inconnu') { var d = document.getElementById('m-achat-avance'); if (d) d.innerHTML = avHtml(avEtat, avAttente(), new Date()); }
+  else if (b) { b.disabled = false; b.textContent = 'Enregistrer l\'achat'; }   // refus : la saisie reste à l'écran
+  else avOuvrir(avEtat.mode);
+}
+function avRenvoyer() { var a = avAttente(); return a ? avEnvoyer(a) : avOuvrir(avEtat.mode); }
+function avOublier() {
+  if (!confirm('Abandonner cet envoi ?\nVérifiez d\'abord dans les dépenses qu\'il n\'est pas déjà enregistré.')) return;
+  avAttenteGarder(null); dropRelireDepensesApres(); return avOuvrir(avEtat.mode);
+}
+async function avAnnuler(achat) {
+  if (!confirm('Annuler cet achat ?\nLa dépense est retirée et l\'article sort du camion.')) return;
+  var motif = String(prompt('Motif (obligatoire, 5 caractères au moins) :') || '').trim();
+  if (motif.length < 5) { toast(AV_ERREURS.motif_requis, 'err'); return; }
+  return avFin(await dropRpc('liv_achat_avance_annuler', { p_achat: achat, p_motif: motif }), '✅ Achat annulé');
+}
+async function avCorriger(achat) {
+  var m = dropMontant(prompt('Montant réellement payé pour cet article (€) :'), 'le montant payé');
+  if (!m.ok) { toast(m.erreur, 'err'); return; }
+  var motif = String(prompt('Motif (obligatoire, 5 caractères au moins) :') || '').trim();
+  if (motif.length < 5) { toast(AV_ERREURS.motif_requis, 'err'); return; }
+  return avFin(await dropRpc('liv_achat_avance_corriger', { p_achat: achat, p_montant: m.montant, p_motif: motif }), '✅ Montant corrigé');
+}
+function avFin(r, msg) {
+  var issue = avIssue(r);
+  if (issue !== 'ok') { toast('⛔ ' + (issue === 'inconnu' ? 'Pas de réponse de la base : réessayez' : avMessage(r.corps)), 'err'); return; }
+  toast(msg, 'ok'); dropRelireDepensesApres(); return avOuvrir(avEtat.mode);
 }
 async function dropGlsRegulariser() {
   var r = await dropRpc('liv_gls_regulariser', { p_date: dropBenef.date });
@@ -19620,6 +19781,8 @@ function rtEchapper(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;'
 // v7.5.212 (livreur simplifié, migration 044) : dépense créée par la base au « Livré » (identifiant « auto-<achat> ») ; achat
 // saisi à la main = dépense d'achat qui n'est pas automatique. Les deux sur la même tournée : avertissement (double compte ?). Pures.
 function rtDepenseAuto(d) { return !!(d && String(d.id || '').indexOf('auto-') === 0); }
+// v7.5.255 (migration 060) : dépense d'un article acheté AVANT la livraison (même famille « auto- », son propre écran). Pure.
+function avDepense(d) { return rtDepenseAuto(d) && String(d.comment || '').indexOf('[AUTO] Achat en avance') === 0; }
 function rtDepenseAchat(d) { var c = String((d && d.cat) || '').toLowerCase(); return c.indexOf('achat') > -1 || c.indexOf('fournisseur') > -1; }
 // (relecture sur 1f67490, point 2) une dépense AUTOMATIQUE n'est jamais corrigée ni supprimée comme une dépense ordinaire (achat,
 // coût et bénéfice resteraient à l'ancien montant) : administrateur → correction / annulation de son ACHAT (liv_achat_auto_corriger /
@@ -19627,6 +19790,7 @@ function rtDepenseAchat(d) { var c = String((d && d.cat) || '').toLowerCase(); r
 function rtDepenseAutoRedirigee(d, action) {
   if (!rtDepenseAuto(d)) return false;
   var achat = parseInt(String(d.id).slice(5), 10);
+  if (avDepense(d) && typeof role !== 'undefined' && (role === 'admin' || role === 'livreur')) { avOuvrir(role === 'admin' ? 'bureau' : 'livreur'); return true; } // v7.5.255 : achat en avance → son écran
   if (typeof role !== 'undefined' && role === 'admin' && achat > 0) {
     if (action === 'annuler') { if (typeof dropAchatAutoAnnuler === 'function') dropAchatAutoAnnuler(achat); }
     else if (typeof dropAchatAutoCorriger === 'function') dropAchatAutoCorriger(achat);
@@ -20157,6 +20321,7 @@ function ouvrirAjoutDepense() {
   document.getElementById('dep-date').value    = new Date().toISOString().split('T')[0];
   document.getElementById('dep-montant').value = '';
   document.getElementById('dep-comment').value = '';
+  var _achatBt = document.getElementById('dep-achat'); if (_achatBt) _achatBt.style.display = role === 'admin' ? '' : 'none'; // v7.5.255
   // Peupler le select livreur depuis la liste réelle (normalisée MAJUSCULES)
   var depLivEl = document.getElementById('dep-livreur');
   if (depLivEl) {
@@ -27435,6 +27600,7 @@ function ouvrirDepenseLivreur(cible) {
   var tCible = depLvCible ? tournees.find(function(x){ return x.id === depLvCible.tid; }) : null;
   var ti = document.getElementById('dep-lv-titre'); if (ti) ti.textContent = existante ? '✏️ Corriger la dépense' : '💸 Ajouter une dépense';
   var st = document.getElementById('dep-lv-sous-titre'); if (st) st.textContent = tCible ? ('Tournée ' + tCible.id + ' · ' + (tCible.livreur || '') + ' · ' + fmtDate(tCible.date) + ' — déduite des espèces à remettre si payée en espèces.') : 'Payée avec les espèces encaissées : elle est déduite des espèces à remettre.';
+  var _achatLv = document.getElementById('dep-lv-achat'); if (_achatLv) _achatLv.style.display = (existante || role === 'collab') ? 'none' : ''; // v7.5.255
   document.getElementById('m-dep-livreur').style.display='flex';
   setTimeout(function(){ document.getElementById('dep-lv-montant').focus(); }, 100);
 }
