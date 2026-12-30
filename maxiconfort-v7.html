@@ -7020,9 +7020,7 @@ function avHtml(etat, attente, maintenant) {
   if (l.length) h += '<div style="font-size:13px;font-weight:800;margin:16px 0 4px">Déjà acheté, pas encore livré (' + l.length + ')</div>' + l.map(function(a) {
     return '<div style="border-top:1px solid var(--brd);padding:8px 0;font-size:13px">' + dropEchap(a.libelle || '?') + ' — ' + dropEur(a.montant) + '<div style="font-size:12px;color:var(--t2)">' + dropEchap(a.fournisseur || '?') + ' · ' + dropEchap(String(a.date || '').split('-').reverse().join('/')) +
       (bureau ? ' · ' + dropEchap(a.livreur || '') : '') + (a.reserve ? ' · prévu pour une commande' : '') + '</div>' +
-      (a.demande ? '<div style="font-size:12px;font-weight:700;color:var(--od);margin:4px 0">⏳ Annulation demandée, ' + (bureau ? 'à valider' : 'en attente du bureau (la dépense compte encore)') + ' : ' + dropEchap(a.demande_motif || '') + '</div>' : '') +
-      (/^\d+$/.test(String(a.achat)) ? (bureau ? '<button class="btn btn-sm" onclick="avCorriger(' + a.achat + ')">✏️ Montant</button> ' : '') + (a.demande && bureau ? (a.annulable ? '<button class="btn btn-sm" onclick="avDemande(' + a.achat + ',true)">✅ Valider l\'annulation</button> ' : '') + '<button class="btn btn-sm" onclick="avDemande(' + a.achat + ',false)">Refuser</button>'
-        : a.annulable ? '<button class="btn btn-sm" onclick="avAnnuler(' + a.achat + ')">✖ ' + (bureau ? 'Annuler' : 'Demander l\'annulation') + '</button>' : '') : '') + '</div>';
+      (/^\d+$/.test(String(a.achat)) ? (bureau ? '<button class="btn btn-sm" onclick="avCorriger(' + a.achat + ')">✏️ Montant</button> ' : '') + (a.annulable ? '<button class="btn btn-sm" onclick="avAnnuler(' + a.achat + ')">✖ Annuler</button>' : '') : '') + '</div>';
   }).join('');
   return h + '<button class="btn" onclick="avFermer()" style="width:100%;margin-top:14px">Fermer</button></div>';
 }
@@ -7085,16 +7083,10 @@ async function avOublier() {
   dropRelireDepensesApres(); return avOuvrir(avEtat.mode);
 }
 async function avAnnuler(achat) {
-  var livreur = role === 'livreur';
-  if (!confirm(livreur ? 'Demander l\'annulation de cet achat ?\nLa dépense compte tant que le bureau n\'a pas validé.' : 'Annuler cet achat ?\nLa dépense est retirée et l\'article sort du camion.')) return;
+  if (!confirm('Annuler cet achat ?\nLa dépense est retirée et l\'article sort du camion.')) return;
   var motif = String(prompt('Motif (obligatoire, 5 caractères au moins) :') || '').trim();
   if (motif.length < 5) { toast(AV_ERREURS.motif_requis, 'err'); return; }
-  return avFin(await dropRpc('liv_achat_avance_annuler', { p_achat: achat, p_motif: motif }), livreur ? '⏳ Demande envoyée au bureau' : '✅ Achat annulé');
-}
-// bureau : demande d'annulation d'un livreur
-async function avDemande(achat, valider) {
-  if (!confirm(valider ? 'Valider l\'annulation ?\nLa dépense est retirée et l\'article sort du camion.' : 'Refuser l\'annulation ?\nL\'achat et sa dépense restent.')) return;
-  return avFin(valider ? await dropRpc('liv_achat_avance_annuler', { p_achat: achat, p_motif: 'Demande du livreur validée' }) : await dropRpc('liv_achat_avance_annulation_refuser', { p_achat: achat }), valider ? '✅ Achat annulé' : '✅ Demande refusée, achat conservé');
+  return avFin(await dropRpc('liv_achat_avance_annuler', { p_achat: achat, p_motif: motif }), '✅ Achat annulé');
 }
 async function avCorriger(achat) {
   var m = dropMontant(prompt('Montant réellement payé pour cet article (€) :'), 'le montant payé');
