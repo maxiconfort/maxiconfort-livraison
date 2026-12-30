@@ -287,7 +287,7 @@ function nouveauBac(opts) {
     test('sans lignes : quantité ou prix du produit principal modifiés refusés', bac.venLignesRefusees(null, bac.produits, anc, { produit: NV, qte: 2, prix: 0 }).length === 1
       && bac.venLignesRefusees(null, bac.produits, anc, { produit: NV, qte: 1, prix: 50 }).length === 1);
     test('sans lignes : ancienne commande sans lignes, lignes vendables saisies → acceptée', bac.venLignesRefusees([{ produitId: 'pr-a', produit: 'Matelas Fictif A 140×190', qte: 1 }], bac.produits, anc).length === 0);
-    const sav = extraireFonction('async function savCreer()');
+    const sav = extraireFonction('async function savCreerUne()');
     test('SAV (appli) : produit à livrer ou produit principal contrôlé AVANT l\'enregistrement', sav.includes('venLignesRefusees(lignes, produits, null, { produit: produitFinalLabel, qte: 1, prix: prixCmd })')
       && sav.indexOf('venLignesRefusees') < sav.indexOf('sbSaveCommande(newCmd)'));
     const eff = sql.slice(sql.indexOf('create or replace function interne.l039_lignes_effectives'), sql.indexOf('revoke all on function interne.l039_lignes_effectives'));
