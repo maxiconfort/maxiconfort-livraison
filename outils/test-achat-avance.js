@@ -9,7 +9,8 @@ function bac(o) {
   o = o || {};
   const stock = o.stock || {}, els = {}, envois = [], toasts = [];
   const elem = (id) => { const e = { id, value: '', style: {}, innerHTML: '', textContent: '', disabled: false, remove() { delete els[e.id]; } }; return e; };
-  const b = { console, Date, Math, JSON, Promise, Number, String, parseFloat, parseInt, isNaN, isFinite, Array, envois, toasts, els, stock, role: o.role || 'livreur', LV_APERCU_ACTIF: false, depLvCible: o.cible || null,
+  o.reponses = o.reponses || [];
+  const b = { reponses: o.reponses, livNom: o.liv || 'Livreur-A', console, Date, Math, JSON, Promise, Number, String, parseFloat, parseInt, isNaN, isFinite, Array, envois, toasts, els, stock, role: o.role || 'livreur', LV_APERCU_ACTIF: false, depLvCible: o.cible || null,
     DROP_MONTANT_MAX: 5000, tournees: [{ id: 'T1', livreur: 'Livreur-A', date: '2026-12-29' }, { id: 'T2', livreur: 'GLS', date: '2026-12-29' }], relues: 0,
     produits: [{ id: 'p1', nom: 'Lit fictif 140x190', cat: 'Lit' }, { id: 'p2', nom: 'Sommier fictif 140x190', cat: 'Sommier' }, { id: 'pk', nom: 'Pack fictif', composants: [{ id: 'p1' }] }, { id: 'sv', nom: 'Service fictif', cat: 'Service' }, { id: 'ao', nom: 'Ancien fictif', ancienneOffre: true }],
     localStorage: { getItem: (k) => (k in stock ? stock[k] : null), setItem: (k, v) => { if (o.plein) throw new Error('quota'); stock[k] = String(v); }, removeItem: (k) => { delete stock[k]; } },
@@ -50,26 +51,31 @@ const remplir = (b, v) => { const d = { 'av-date': '2026-12-29', 'av-qte': '1', 
   console.log('\n3. ENVOI');
   b = bac({ reponses: [OK] }); await b.avOuvrir('livreur'); remplir(b, { 'av-montant': '58,5', 'av-qte': '2' }); await b.avValider(); let p = b.envois[1][1];
   test('envoi : prix modifié, quantité, date, clé ; livreur laissé à la base', b.envois[1][0] === 'liv_achat_avance' && p.p_montant === 58.5 && p.p_quantite === 2 && p.p_date === '2026-12-29' && /^[A-Za-z0-9_-]{8,80}$/.test(p.p_cle) && p.p_livreur === null, p);
-  test('réussi : écran fermé, dépenses relues, rien en attente', !b.els['m-achat-avance'] && b.relues === 1 && !b.stock.mx_av_attente);
+  test('réussi : écran fermé, dépenses relues, rien en attente', !b.els['m-achat-avance'] && b.relues === 1 && !b.stock["mx_av_attente:livreur:LIVREUR-A"]);
   for (const [nom, v] of [['sans produit', { 'av-produit': '' }], ['sans fournisseur', { 'av-fournisseur': '' }], ['montant nul', { 'av-montant': '0' }], ['quantité 1,5', { 'av-qte': '1.5' }], ['quantité 11', { 'av-qte': '11' }], ['sans date', { 'av-date': '' }]]) {
     b = bac(); await b.avOuvrir('livreur'); remplir(b, v); await b.avValider(); test(nom + ' : rien n’est envoyé', b.envois.length === 1 && b.toasts.length === 1);
   }
-  b = bac({ confirmer: false }); await b.avOuvrir('livreur'); remplir(b); await b.avValider(); test('confirmation refusée : rien n’est envoyé ni gardé', b.envois.length === 1 && !b.stock.mx_av_attente);
+  b = bac({ confirmer: false }); await b.avOuvrir('livreur'); remplir(b); await b.avValider(); test('confirmation refusée : rien n’est envoyé ni gardé', b.envois.length === 1 && !b.stock["mx_av_attente:livreur:LIVREUR-A"]);
   b = bac({ plein: true }); await b.avOuvrir('livreur'); remplir(b); await b.avValider(); test('mémoire pleine : non envoyé, message', b.envois.length === 1 && /non envoyé/.test(b.toasts[0]));
   b = bac({ reponses: [{ statut: 200, httpOk: true, corps: { ok: false, erreur: 'point_caisse_valide' } }] }); await b.avOuvrir('livreur'); remplir(b); await b.avValider();
-  test('refus de la base : saisie gardée à l’écran, bouton réactivé, rien en attente', !!b.els['m-achat-avance'] && b.els['av-valider'].disabled === false && !b.stock.mx_av_attente);
+  test('refus de la base : saisie gardée à l’écran, bouton réactivé, rien en attente', !!b.els['m-achat-avance'] && b.els['av-valider'].disabled === false && !b.stock["mx_av_attente:livreur:LIVREUR-A"]);
   b = bac({ reponses: [OK, OK] }); await b.avOuvrir('livreur'); remplir(b); await Promise.all([b.avValider(), b.avValider()]); test('double appui : un seul envoi', b.envois.filter((x) => x[0] === 'liv_achat_avance').length === 1);
   console.log('\n4. RÉPONSE PERDUE');
   b = bac({ reponses: [{ reseau: true }] }); await b.avOuvrir('livreur'); remplir(b); await b.avValider(); const cle = b.envois[1][1];
-  test('demande gardée, « Renvoyer » affiché, nouvelle saisie retirée', !!b.stock.mx_av_attente && /avRenvoyer/.test(b.els['m-achat-avance'].innerHTML) && !/id="av-valider"/.test(b.els['m-achat-avance'].innerHTML));
+  test('demande gardée, « Renvoyer » affiché, nouvelle saisie retirée', !!b.stock["mx_av_attente:livreur:LIVREUR-A"] && /avRenvoyer/.test(b.els['m-achat-avance'].innerHTML) && !/id="av-valider"/.test(b.els['m-achat-avance'].innerHTML));
   await b.avValider(); test('aucun autre achat tant qu’elle n’est pas réglée', b.envois.length === 2);
   const b2 = bac({ stock: b.stock, reponses: [{ statut: 200, httpOk: true, corps: { ok: true, deja: true } }] }); await b2.avOuvrir('livreur'); await b2.avRenvoyer();
-  test('appli rouverte puis renvoi : exactement la même demande (même clé, même date)', JSON.stringify(b2.envois[1][1]) === JSON.stringify(cle) && !b2.stock.mx_av_attente);
+  test('appli rouverte puis renvoi : exactement la même demande (même clé, même date)', JSON.stringify(b2.envois[1][1]) === JSON.stringify(cle) && !b2.stock["mx_av_attente:livreur:LIVREUR-A"]);
+  const b3 = bac({ stock: b.stock, liv: 'Livreur-B' }); b.stock['mx_av_attente:livreur:LIVREUR-A'] = JSON.stringify({ libelle: 'x', params: cle }); await b3.avOuvrir('livreur');
+  test('téléphone partagé : un autre livreur ne voit ni ne renvoie la demande', !/avRenvoyer/.test(b3.els['m-achat-avance'].innerHTML) && b3.avAttente() === null && b.avAttente() !== null);
+  b.reponses.push({ reseau: true }); await b.avOublier(); test('abandon sans réponse : demande gardée', b.avAttente() !== null);
+  b.reponses.push({ statut: 200, httpOk: true, corps: { ok: true, enregistre: true } }); await b.avOublier(); test('abandon d’un achat déjà enregistré : dit clairement', b.avAttente() === null && b.toasts.some((x) => /déjà enregistré/.test(x)));
   console.log('\n5. ANNULER, CORRIGER, REDIRIGER');
   b = bac({ saisies: ['x'] }); await b.avAnnuler(9); test('motif trop court : rien n’est envoyé', b.envois.length === 0);
   b = bac({ saisies: ['erreur de saisie'], reponses: [OK] }); await b.avOuvrir('livreur'); await b.avAnnuler(9); test('annulation envoyée puis écran relu', b.envois[1][0] === 'liv_achat_avance_annuler' && b.envois[1][1].p_achat === 9 && b.envois[2][0] === 'liv_achat_avance_ecran');
   b = bac({ role: 'admin', saisies: ['55', 'ticket mal lu'], reponses: [OK] }); await b.avOuvrir('bureau'); await b.avCorriger(9); test('correction du montant envoyée', b.envois[1][0] === 'liv_achat_avance_corriger' && b.envois[1][1].p_montant === 55);
-  b = bac({ role: 'admin' }); const red = b.rtDepenseAutoRedirigee({ id: 'auto-9', comment: '[AUTO] Achat en avance — X' }, 'annuler'); await new Promise((z) => setTimeout(z, 0)); test('dépense d’achat en avance : ouvre son écran, jamais la correction ordinaire', red === true && b.envois[0][0] === 'liv_achat_avance_ecran');
+  b = bac({ role: 'admin', saisies: ['55', 'ticket mal lu'], reponses: [OK] }); const red = b.rtDepenseAutoRedirigee({ id: 'auto-9', comment: '[AUTO] Achat en avance — X' }, 'corriger'); await new Promise((z) => setTimeout(z, 0)); test('bureau, dépense d’un achat même livré : correction de CET achat', red === true && b.envois[0][0] === 'liv_achat_avance_corriger' && b.envois[0][1].p_achat === 9, b.envois);
+  b = bac(); b.rtDepenseAutoRedirigee({ id: 'auto-9', comment: '[AUTO] Achat en avance — X' }, 'corriger'); test('livreur : son écran', b.envois[0][0] === 'liv_achat_avance_ecran');
   test('boutons présents dans les deux écrans « Ajouter une dépense »', /id="dep-lv-achat" onclick="avOuvrir\('livreur'\)"/.test(html) && /id="dep-achat" onclick="avOuvrir\('bureau'\)"/.test(html));
   console.log('\nRÉSULTAT : ' + ok + ' tests réussis, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ERREUR : ' + (e && e.stack || e)); process.exit(1); });

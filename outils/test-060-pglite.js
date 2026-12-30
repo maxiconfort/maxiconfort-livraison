@@ -120,6 +120,10 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('UNE SEULE dépense et un seul achat pour cet article', (await deps()).length === 2 && (await nAchats()) === 2);
   test('unité sortie du camion', (await camion()) === 0);
 
+  test('abandon d’un achat enregistré : la base le dit, rien ne change', (await rpc('livreur', "public.liv_achat_avance_abandonner('cle-achat-0001')")).enregistre === true);
+  test('abandon d’une demande jamais arrivée, puis arrivée tardive : refusée', (await rpc('livreur', "public.liv_achat_avance_abandonner('cle-tardive-01')")).enregistre === false && (await acheter('livreur', 'cle-tardive-01', 'pn', 85)).erreur === 'demande_abandonnee');
+  test('abandon par la collaboratrice : refusé', (await rpc('collab', "public.liv_achat_avance_abandonner('cle-tardive-02')")).ok === false);
+
   console.log('\n5. PRODUIT AUSSI EN STOCK');
   r = await acheter('livreur', 'cle-achat-0002', 'ps', 50); await cmd('#A2', 'ps'); e = await livrer('#A2'); p = (await pieces('#A2'))[0];
   test('l’article acheté part avant le stock : coût 50, stock du dépôt inchangé (5)', e === null && p.provenance === 'camion' && Number(p.cout_ht) === 50 && (await stock('ps')) === 5, { e, p });

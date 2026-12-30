@@ -6942,7 +6942,7 @@ var AV_ERREURS = { livreur_requis: 'Choisissez le livreur', livreur_inconnu: 'Li
   date_invalide: 'Date refusée (livreur : aujourd\'hui ou hier ; bureau : 31 jours au plus)', produit_introuvable: 'Produit introuvable', produit_compose: 'Ensemble : enregistrez chaque article séparément',
   fournisseur_introuvable: 'Fournisseur introuvable', tournee_invalide: 'Cette tournée ne correspond pas au livreur et à la date', article_deja_utilise: 'Article déjà pris pour une commande : annulation impossible',
   delai_depasse: 'Achat d\'un autre jour : seul le bureau peut l\'annuler', motif_requis: 'Motif obligatoire (5 caractères au moins)', achat_introuvable: 'Achat introuvable', achat_annule: 'Achat déjà annulé',
-  cle_deja_utilisee: 'Demande déjà utilisée pour un autre achat', admin_requis: 'Réservé au bureau' };
+  demande_abandonnee: 'Cette demande avait été abandonnée', cle_deja_utilisee: 'Demande déjà utilisée pour un autre achat', admin_requis: 'Réservé au bureau' };
 function avMessage(corps) { return AV_ERREURS[corps && corps.erreur] || dropMessageErreur(corps); }
 // jour local (jamais toISOString : décalé d'un jour entre minuit et 2 h). Pure.
 function avJour(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
@@ -6967,8 +6967,10 @@ function avIssue(r) {
   if (r.httpOk && r.corps && r.corps.ok === false) return 'refus';
   return (r.statut >= 400 && r.statut < 500 && r.statut !== 408 && r.statut !== 429) ? 'refus' : 'inconnu';
 }
-function avAttente() { try { var a = JSON.parse(localStorage.getItem('mx_av_attente') || 'null'); return a && a.params && a.params.p_cle ? a : null; } catch(e) { return null; } }
-function avAttenteGarder(a) { try { if (a) localStorage.setItem('mx_av_attente', JSON.stringify(a)); else localStorage.removeItem('mx_av_attente'); return true; } catch(e) { return false; } }
+// une demande appartient à la session qui l'a faite : sur un téléphone partagé, un autre livreur ne la voit ni ne la renvoie
+function avCleAttente() { return 'mx_av_attente:' + role + ':' + (role === 'livreur' ? String(livNom || '').trim().toUpperCase() : ''); }
+function avAttente() { try { var a = JSON.parse(localStorage.getItem(avCleAttente()) || 'null'); return a && a.params && a.params.p_cle ? a : null; } catch(e) { return null; } }
+function avAttenteGarder(a, cle) { try { var k = cle || avCleAttente(); if (a) localStorage.setItem(k, JSON.stringify(a)); else localStorage.removeItem(k); return true; } catch(e) { return false; } }
 function avCle() { return 'av-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6); }
 async function avOuvrir(mode) {
   if (mode === 'bureau' && role !== 'admin') { toast('Réservé au bureau', 'err'); return; }
@@ -7052,12 +7054,12 @@ async function avValider() {
 }
 async function avEnvoyer(a) {
   if (avEtat.envoi) return;
-  avEtat.envoi = true;
+  avEtat.envoi = true; var cleAttente = avCleAttente();   // session changée pendant l'envoi : la bonne demande est effacée
   ['av-valider', 'av-renvoyer'].forEach(function(id) { var b = document.getElementById(id); if (b) { b.disabled = true; b.textContent = 'Envoi…'; } });
   var r; try { r = await dropRpc('liv_achat_avance', a.params); } catch(e) { r = { reseau: true }; }
   avEtat.envoi = false;
   var issue = avIssue(r);
-  if (issue !== 'inconnu') avAttenteGarder(null);
+  if (issue !== 'inconnu') avAttenteGarder(null, cleAttente);
   if (issue === 'ok') {
     toast(r.corps.annule ? 'Cet achat avait été enregistré puis annulé' : '✅ Achat enregistré : ' + a.libelle, r.corps.annule ? 'err' : 'ok');
     avFermer(); dropRelireDepensesApres(); return;
@@ -7069,9 +7071,16 @@ async function avEnvoyer(a) {
   else avOuvrir(avEtat.mode);
 }
 function avRenvoyer() { var a = avAttente(); return a ? avEnvoyer(a) : avOuvrir(avEtat.mode); }
-function avOublier() {
-  if (!confirm('Abandonner cet envoi ?\nVérifiez d\'abord dans les dépenses qu\'il n\'est pas déjà enregistré.')) return;
-  avAttenteGarder(null); dropRelireDepensesApres(); return avOuvrir(avEtat.mode);
+// « Abandonner » : la BASE dit si l'achat est déjà enregistré et ferme sa clé sinon ; sans réponse, la demande reste gardée
+async function avOublier() {
+  var a = avAttente(), cle = avCleAttente(); if (!a || avEtat.envoi || !confirm('Abandonner cet envoi ?')) return;
+  avEtat.envoi = true;
+  var r; try { r = await dropRpc('liv_achat_avance_abandonner', { p_cle: a.params.p_cle }); } catch(e) { r = { reseau: true }; }
+  avEtat.envoi = false;
+  if (avIssue(r) !== 'ok') { toast('⛔ Pas de confirmation de la base : l\'envoi reste gardé, réessayez', 'err'); return; }
+  avAttenteGarder(null, cle);
+  toast(r.corps.enregistre ? 'Cet achat était déjà enregistré : annulez-le dans la liste si besoin' : '✅ Envoi abandonné, rien n\'est enregistré', r.corps.enregistre ? 'err' : 'ok');
+  dropRelireDepensesApres(); return avOuvrir(avEtat.mode);
 }
 async function avAnnuler(achat) {
   if (!confirm('Annuler cet achat ?\nLa dépense est retirée et l\'article sort du camion.')) return;
@@ -7089,7 +7098,8 @@ async function avCorriger(achat) {
 function avFin(r, msg) {
   var issue = avIssue(r);
   if (issue !== 'ok') { toast('⛔ ' + (issue === 'inconnu' ? 'Pas de réponse de la base : réessayez' : avMessage(r.corps)), 'err'); return; }
-  toast(msg, 'ok'); dropRelireDepensesApres(); return avOuvrir(avEtat.mode);
+  toast(msg, 'ok'); dropRelireDepensesApres();
+  if (document.getElementById('m-achat-avance')) return avOuvrir(avEtat.mode);
 }
 async function dropGlsRegulariser() {
   var r = await dropRpc('liv_gls_regulariser', { p_date: dropBenef.date });
@@ -19790,7 +19800,9 @@ function rtDepenseAchat(d) { var c = String((d && d.cat) || '').toLowerCase(); r
 function rtDepenseAutoRedirigee(d, action) {
   if (!rtDepenseAuto(d)) return false;
   var achat = parseInt(String(d.id).slice(5), 10);
-  if (avDepense(d) && typeof role !== 'undefined' && (role === 'admin' || role === 'livreur')) { avOuvrir(role === 'admin' ? 'bureau' : 'livreur'); return true; } // v7.5.255 : achat en avance → son écran
+  // v7.5.255 : achat en avance → bureau : CET achat, même déjà livré ; livreur : son écran
+  if (avDepense(d) && achat > 0 && typeof role !== 'undefined' && role === 'admin') { if (action === 'annuler') avAnnuler(achat); else avCorriger(achat); return true; }
+  if (avDepense(d) && typeof role !== 'undefined' && role === 'livreur') { avOuvrir('livreur'); return true; }
   if (typeof role !== 'undefined' && role === 'admin' && achat > 0) {
     if (action === 'annuler') { if (typeof dropAchatAutoAnnuler === 'function') dropAchatAutoAnnuler(achat); }
     else if (typeof dropAchatAutoCorriger === 'function') dropAchatAutoCorriger(achat);

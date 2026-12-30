@@ -9,7 +9,7 @@
 -- Refus : point de caisse de la tournée validé, produit composé (acheter les composants), fournisseur ou montant invalide.
 -- Annulation (unité non utilisée seulement) : administrateur, ou le livreur le jour même de la saisie. Correction du montant : administrateur.
 -- Les achats existants ne changent pas. Fonctions redéfinies À L'IDENTIQUE sauf « or interne.l060_avance(…) » : interne.l041_piece_json,
--- interne.l044_camion_libres. Retour arrière : rejouer la 059, puis retirer les quatre fonctions liv_achat_avance*.
+-- interne.l044_camion_libres. Retour arrière : rejouer la 059, puis retirer les cinq fonctions liv_achat_avance*.
 -- À appliquer APRÈS la 059, en une transaction.
 
 alter table public.achats_fournisseur alter column piece_id drop not null;
@@ -126,6 +126,9 @@ begin
       return json_build_object('ok', false, 'erreur', 'cle_deja_utilisee'); end if;
     return json_build_object('ok', true, 'deja', true, 'annule', not x.actif, 'achats', x.achats, 'tournee_id', x.tournee, 'total', x.total);
   end if;
+
+  if exists (select 1 from public.drop_journal j where j.action = 'achat_avance_abandonne' and j.details->>'cle' = p_cle) then
+    return json_build_object('ok', false, 'erreur', 'demande_abandonnee'); end if;   -- envoi abandonné arrivé en retard : jamais enregistré
 
   if p_date is not null and p_date !~ '^\d{4}-\d{2}-\d{2}$' then return json_build_object('ok', false, 'erreur', 'date_invalide'); end if;
   begin v_date := coalesce(p_date::date, v_jour); exception when others then return json_build_object('ok', false, 'erreur', 'date_invalide'); end;
@@ -256,6 +259,23 @@ begin
 end $$;
 revoke all on function public.liv_achat_avance_corriger(bigint, numeric, text) from public, anon, authenticated;
 grant execute on function public.liv_achat_avance_corriger(bigint, numeric, text) to anon;
+
+-- demande restée sans réponse et abandonnée à l'écran : dit si elle est DÉJÀ enregistrée ; sinon sa clé est fermée (arrivée tardive refusée)
+create or replace function public.liv_achat_avance_abandonner(p_cle text) returns json
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare v_role text := public.session_role();
+begin
+  if v_role is null or v_role not in ('admin', 'livreur') then return json_build_object('ok', false, 'erreur', 'session_requise'); end if;
+  if coalesce(p_cle, '') !~ '^[A-Za-z0-9_-]{8,80}$' then return json_build_object('ok', false, 'erreur', 'cle_invalide'); end if;
+  perform pg_advisory_xact_lock(hashtextextended('liv_achat_avance:' || p_cle, 0));
+  if exists (select 1 from public.achats_fournisseur where avance_cle = p_cle) then return json_build_object('ok', true, 'enregistre', true); end if;
+  if not exists (select 1 from public.drop_journal j where j.action = 'achat_avance_abandonne' and j.details->>'cle' = p_cle) then
+    perform interne.l041_journal('achat_avance_abandonne', null, null, null, null, jsonb_build_object('cle', p_cle));
+  end if;
+  return json_build_object('ok', true, 'enregistre', false);
+end $$;
+revoke all on function public.liv_achat_avance_abandonner(text) from public, anon, authenticated;
+grant execute on function public.liv_achat_avance_abandonner(text) to anon;
 
 -- écran : fournisseurs, prix proposés (livreur : références activées seulement, comme sa lecture de fournisseur_prix) et articles achetés
 -- en avance encore dans le camion (livreur : les siens)

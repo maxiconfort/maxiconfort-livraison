@@ -470,8 +470,8 @@ Le journal détaillé du projet (historique des versions, cas clients, SAV) est 
 
 - **Problème** : article acheté la veille, commande créée ou livrée le lendemain : dépense saisie à la main, puis second achat au « Livré ».
 - **Base** : `liv_achat_avance` crée en une transaction, par article, l'achat payé (`avance_cle`, sans `piece_id` ni `cmd_id`), la dépense `auto-<achat>` de la tournée du jour d'achat et l'unité dans le camion. Au « Livré », la 044 prend cette unité en premier.
-- `liv_achat_avance_annuler` (article non utilisé ; livreur : le jour même), `liv_achat_avance_corriger` (administrateur, même après livraison), `liv_achat_avance_ecran`. Point de caisse validé : tout est refusé. Produit composé : refusé.
-- **Appli** : « Ajouter une dépense » → « Achat produit ». Envoi sans réponse : gardé sur l'appareil, « Renvoyer » rejoue la même clé (jamais deux achats). Sans la 060 : message, rien n'est enregistré.
+- `liv_achat_avance_annuler` (article non utilisé ; livreur : le jour même), `liv_achat_avance_corriger` (administrateur, même après livraison), `liv_achat_avance_ecran`, `liv_achat_avance_abandonner` (ferme une demande restée sans réponse). Point de caisse validé : tout est refusé. Produit composé : refusé.
+- **Appli** : « Ajouter une dépense » → « Achat produit ». Envoi sans réponse : gardé sur l'appareil pour la session qui l'a fait, « Renvoyer » rejoue la même clé (jamais deux achats). Sans la 060 : message, rien n'est enregistré.
 - Bancs : `outils/test-060-pglite.js`, `outils/test-achat-avance.js`.
 
 ## Pièges connus
