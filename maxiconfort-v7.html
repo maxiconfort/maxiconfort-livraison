@@ -4893,7 +4893,39 @@ function venLigneOrigine(div) {
   var sel = div.querySelector('.ligne-produit'), opt = sel && sel.selectedOptions && sel.selectedOptions[0];
   if (!opt || !opt.dataset || opt.dataset.ancienne !== '1') return null;
   if (venSaisieLigne(div) !== div._saisieOrigine) return null;
-  return JSON.parse(JSON.stringify(div._ligneOrigine));
+  var copie = JSON.parse(JSON.stringify(div._ligneOrigine));
+  if (opt.dataset.lien === '1') copie.produitId = opt.value; // v7.5.254 : ligne sans lien reconnue par son nom -> lien ajouté, le reste inchangé
+  return copie;
+}
+// v7.5.254 : option affichée pour une ligne d'une commande ROUVERTE. Avant, le produit était cherché par son NOM : une ligne reliée
+// au catalogue dont le nom différait un peu devenait « _custom_ » (lien perdu, stock et coût plus suivis) et une ligne reconnue
+// reprenait le nom et le prix ACTUELS du catalogue. Désormais :
+//   * le LIEN enregistré (produitId présent au catalogue) passe avant tout, quel que soit le nom ;
+//   * sans lien, le nom exact, puis le nom normalisé — seulement s'il désigne UN SEUL produit du catalogue ;
+//   * un identifiant inconnu du catalogue (produit retiré, catalogue pas encore chargé) est gardé tel quel ;
+//   * l'option est FIGÉE (dataset.ancienne) : nom et prix unitaire de la commande gardés, même si quantité ou remise changent. Choisir
+//     un produit dans la liste (y compris le même) reprend le catalogue, comme avant. Pure.
+function ligneOptionOrigine(l, liste) {
+  var e = l || {}, tous = (liste || []).filter(Boolean), id = e.produitId == null ? '' : String(e.produitId), nom = String(e.produit || '');
+  var norme = function(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').replace(/[×x]/g, 'x').trim(); };
+  var propose = function(p) { return !aoEst(p) && venEst(p, tous); };
+  var prod = id ? (tous.find(function(p) { return String(p.id) === id; }) || null) : null, relie = !!prod;
+  // identifiant inconnu : jamais remplacé d'après le nom (seule une ligne SANS lien, ou libre « _custom_ », est reconnue par son nom)
+  if (!prod && norme(nom) && (!id || id.indexOf('_custom_') === 0)) {
+    [function(p) { return p.nom === nom; }, function(p) { return norme(p.nom) === norme(nom); }].some(function(egal) {
+      var memes = tous.filter(egal);
+      if (!memes.length) return false;
+      prod = memes.length === 1 ? memes[0] : null; // plusieurs produits du même nom, proposés ou non : rien n'est deviné
+      return true; // nom porté par plusieurs produits : on n'élargit pas la recherche
+    });
+  }
+  if (!nom && prod) nom = String(prod.nom || '');
+  var prix = parseFloat(e.prixUnit) || 0, etat = '';
+  if (prod) etat = aoEst(prod) ? ' · ANCIENNE OFFRE, NE PLUS UTILISER' : (!venEst(prod, tous) ? ' · NON VENDABLE (prix à définir)'
+    : ((parseFloat(prod.prix) || 0) !== prix ? ' · prix de la commande' : ''));
+  var d = { ancienne: '1', prixUnit: String(prix), customNom: nom };
+  if (prod && !relie && propose(prod)) d.lien = '1';
+  return { value: prod ? prod.id : (id || '_custom_' + nom), texte: nom + ' — ' + prix + ' €' + etat, dataset: d };
 }
 // v7.5.155 (revue Codex PR 26 sur cf58971) : commande SANS LIGNES (lignes absentes, vides ou d'un autre format : commande ancienne, SAV)
 // = son PRODUIT PRINCIPAL (produit, qte, prix) devient une ligne de comparaison, comme la base (interne.l039_lignes_effectives) : une
@@ -5828,7 +5860,7 @@ async function sbSaveCommande(cmd, oqCtx) {
       try { oqSucces('commande', cmd, tsVersion, null); } catch(e) {} // v7.5.196
       showSync('✅ Commande sauvegardée', 'ok');
     }
-    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(ex) {}
+    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(ex) {}
     return _res;
   } catch(e) {
     if (_depuisFile) throw e; // v7.5.135 : rejeu de la file -> l'élément reste dans la file (pas de doublon)
@@ -8869,7 +8901,9 @@ async function sbLoadAll() {
   try {
     var _cc = localStorage.getItem('mx_commandes_cache');
     var _ct = localStorage.getItem('mx_tournees_cache');
-    if (_cc) { var _pc = JSON.parse(_cc); if (_pc.length) { commandes = _pc; renderCmds(); renderDash(); } }
+    // v7.5.254 : même règle pour les commandes (copie de l'appareil limitée à CMD_CACHE_MAX) — jamais par-dessus une liste en mémoire,
+    // sinon chaque chargement ramenait la liste à la copie, et y restait si la lecture échouait.
+    if (_cc && !commandes.length) { var _pc = JSON.parse(_cc); if (_pc.length) { commandes = _pc; renderCmds(); renderDash(); } }
     // v7.5.211 (16e retour, revue native P2 sur 5f2b370) : le cache des tournées n'est restauré qu'au PREMIER chargement (liste
     // vide). Avant, chaque chargement complet (toutes les minutes) remettait le cache, qui ne suit pas tous les changements locaux
     // (setLvSt…) : une tournée vivante non enregistrée était remplacée par son ancienne version avant la fusion avec la base.
@@ -8914,34 +8948,54 @@ async function sbLoadAll() {
     cmdChargementComplet = false;
     var _cmdDebutLecture = Date.now(); // v7.5.154 : la preuve exige un temps réel connecté AVANT ce début, sans perte depuis
     _cmdFile = cmdRtOuvrir(); // v7.5.157 : événements temps réel reçus à partir d'ici, rejoués sur l'instantané (cmdRejouerFile)
-    var rCmds = await _dTout.borne(fetch(SUPABASE_URL + '/rest/v1/commandes?select=' + CMD_SELECT_COLS + '&order=created_at.desc', {
-      headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY, 'Prefer': 'count=exact' },
-      signal: controller.signal
-    }));
-    // v7.5.211 (avis chatgpt-review et revue native P2 PR 31 sur adf71bb) : surcharge (5xx, 408, 429) notée TOUT DE SUITE et suite
-    // ARRÊTÉE (la requête des tournées ne part pas : on n'insiste pas auprès d'une base saturée) ; un succès n'est noté qu'à la fin,
-    // une fois les deux réponses ET leurs corps lus
-    if (typeof chargeNoterEchecHttp === 'function' && chargeNoterEchecHttp(rCmds.status)) {
-      var _eCmds = new Error('commandes HTTP ' + rCmds.status + ' (base surchargée)'); _eCmds.chargeNote = true; throw _eCmds;
+    // v7.5.254 : lecture PAR PAGES (la base plafonne chaque réponse à 1 000 lignes : les commandes les plus anciennes manquaient).
+    // Même méthode que tdbLire : ordre par identifiant, chaque page commence APRÈS le dernier identifiant reçu — une commande créée ou
+    // supprimée pendant la lecture ne décale rien (ni doublon ni trou ; les nouvelles arrivent par la file temps réel). Le total de
+    // chaque réponse est celui des lignes RESTANTES : page qui les contient toutes = dernière page (aucune requête de plus).
+    var rCmds, cmdsTotal = null, _lignes = [], _vus = {}, _dernier = null, _lueEntiere = false, _errCmds = null;
+    for (var _page = 0; _page < CMD_PAGES_MAX; _page++) {
+      if (_page) { clearTimeout(timeout); timeout = setTimeout(function(){ controller.abort(); }, 10000); } // 10 s par réponse, 30 s au total
+      rCmds = await _dTout.borne(fetch(SUPABASE_URL + '/rest/v1/commandes?select=' + CMD_SELECT_COLS
+        + (_dernier == null ? '' : '&id=gt.' + encodeURIComponent(_dernier)) + '&order=id.asc&limit=' + CMD_PAGE_LECTURE, {
+        headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY, 'Prefer': 'count=exact' },
+        signal: controller.signal
+      }));
+      // v7.5.211 (avis chatgpt-review et revue native P2 PR 31 sur adf71bb) : surcharge (5xx, 408, 429) notée TOUT DE SUITE et suite
+      // ARRÊTÉE (ni page suivante ni tournées : on n'insiste pas auprès d'une base saturée) ; un succès n'est noté qu'à la fin, une fois
+      // toutes les réponses ET leurs corps lus. La liste en mémoire n'est touchée qu'après la dernière page.
+      if (typeof chargeNoterEchecHttp === 'function' && chargeNoterEchecHttp(rCmds.status)) {
+        var _eCmds = new Error('commandes HTTP ' + rCmds.status + ' (base surchargée)'); _eCmds.chargeNote = true; throw _eCmds;
+      }
+      if (!rCmds.ok) { _errCmds = 'HTTP ' + rCmds.status; break; }
+      var _restant = cmdTotalDepuisEntete(rCmds.headers && rCmds.headers.get ? rCmds.headers.get('Content-Range') : null);
+      var _lot = await _dTout.borne(rCmds.json());
+      if (!Array.isArray(_lot)) { _errCmds = 'réponse inattendue'; break; }
+      if (!_page) cmdsTotal = _restant;
+      var _neuves = _lot.filter(function(r) { if (!r || r.id == null || _vus[r.id]) return false; _vus[r.id] = true; return true; });
+      _lignes = _lignes.concat(_neuves);
+      if (_restant != null && _lot.length >= _restant) { _lueEntiere = true; break; }
+      if (_neuves.length < _lot.length || !_lot.length) break; // page déjà lue (filtre ignoré) ou total inconnu : lecture non prouvée complète
+      _dernier = _lot[_lot.length - 1].id;
     }
+    if (_lueEntiere) cmdsTotal = _lignes.length;
+    clearTimeout(timeout); timeout = setTimeout(function(){ controller.abort(); }, 10000);
     var rTour = await _dTout.borne(fetch(SUPABASE_URL + '/rest/v1/tournees?select=*&order=created_at.desc', {
       headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY },
       signal: controller.signal
     }));
     clearTimeout(timeout);
     var _tourSurcharge = (typeof chargeNoterEchecHttp === 'function') && chargeNoterEchecHttp(rTour.status); // v7.5.211 : 5xx des tournées compté aussi
-    var cmdsRes = { data: rCmds.ok ? await _dTout.borne(rCmds.json()) : [], error: rCmds.ok ? null : 'HTTP '+rCmds.status };
-    var cmdsTotal = cmdTotalDepuisEntete(rCmds.headers && rCmds.headers.get ? rCmds.headers.get('Content-Range') : null);
+    var cmdsRes = { data: _errCmds ? [] : _lignes.sort(cmdOrdreRecent), error: _errCmds };
     var tourRes = { data: (rTour.ok && !_tourSurcharge) ? await _dTout.borne(rTour.json()) : [], error: rTour.ok ? null : 'HTTP '+rTour.status };
     _dTout.fin();
     // v7.5.211 (revue native P2 PR 31 sur adf71bb) : attente croissante remise à zéro SEULEMENT ici, les deux réponses lues avec succès
-    if (rCmds.ok && rTour.ok && typeof chargeSucces === 'function') chargeSucces(_cmdDebutLecture);
+    if (rCmds.ok && rTour.ok && !_errCmds && typeof chargeSucces === 'function') chargeSucces(_cmdDebutLecture);
     if (!cmdsRes.error && Array.isArray(cmdsRes.data)) _chargeToutLuA = Date.now(); // v7.5.211 : commandes lues avec succès (même 0 ligne) → pas de reprise « liste vide »
     if (cmdsRes.error) { console.warn('Supabase commandes error:', cmdsRes.error); }
     if (tourRes.error) { console.warn('Supabase tournees error:', tourRes.error); }
 
     // v7.5.149 : preuve de chargement COMPLET — lecture réussie et TOUTES les lignes reçues (total de la même réponse)
-    var cmdsComplet = !cmdsRes.error && Array.isArray(cmdsRes.data) && cmdsRes.data.length > 0 && cmdsTotal != null && cmdsRes.data.length >= cmdsTotal;
+    var cmdsComplet = !cmdsRes.error && _lueEntiere && cmdsRes.data.length > 0;
     if (cmdsRes.data && cmdsRes.data.length > 0) {
       var _cmdsAvant = commandes; // v7.5.193 : « livré » local protégé (cmdFusionnerChargees)
       commandes = cmdsRes.data.map(function(r) {
@@ -8968,6 +9022,8 @@ async function sbLoadAll() {
         };
       });
       try { commandes = cmdFusionnerChargees(commandes, _cmdsAvant); } catch(e) {}
+      // v7.5.254 : lecture non prouvée complète -> les commandes déjà connues et absentes de la réponse sont gardées
+      if (!cmdsComplet) commandes = commandes.concat(_cmdsAvant.filter(function(c) { return c && c.id && !_vus[c.id]; }));
       // 14/12/2026 : traces des reports (requête légère à part, au plus toutes les 5 min ; colonne absente = rien ne casse)
       if (typeof rptCharger === 'function') { try { rptCharger(false); } catch(e) {} }
     }
@@ -8994,7 +9050,7 @@ async function sbLoadAll() {
     // Nombre total de commandes pour la pagination. v7.5.211 (incident du 27/11, base saturée) : plus de 2e requête « select=id »
     // de comptage à chaque chargement — le total est déjà donné par la MÊME réponse (Prefer: count=exact, Content-Range).
     if (cmdsTotal != null) cmdTotalCount = cmdsTotal;
-    cmdAllLoaded = true; // Tout chargé au démarrage
+    if (!cmdsRes.error) cmdAllLoaded = cmdsComplet || cmdsTotal === 0; // v7.5.254 : seulement si toutes les pages ont été lues
 
     // Mettre à jour nextCmdId
     if (commandes.length > 0) {
@@ -9004,7 +9060,7 @@ async function sbLoadAll() {
       }, 0);
       if (maxId >= nextCmdId) nextCmdId = maxId + 1;
       // Sauvegarder en cache localStorage
-      try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
+      try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(e) {}
     }
     if (tournees.length > 0) {
       try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch(e) {}
@@ -9064,70 +9120,43 @@ async function sbLoadAll() {
 }
 
 // ── CHARGER PLUS DE COMMANDES (pagination) ──
+// v7.5.254 : bouton affiché seulement si la lecture n'a pas pu tout rendre -> relance le chargement complet (toutes les pages)
 async function sbChargerPlusCommandes() {
   if (cmdAllLoaded) { toast('Toutes les commandes sont chargées', 'info'); return; }
   var btn = document.getElementById('btn-load-more-cmds');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Chargement...'; }
-  try {
-    var offset = commandes.length;
-    var r = await fetch(SUPABASE_URL + '/rest/v1/commandes?select=' + CMD_SELECT_COLS + '&order=created_at.desc&limit=' + CMD_PAGE_SIZE + '&offset=' + offset, {
-      headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY }
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    var data = await r.json();
-    if (data.length === 0) {
-      cmdAllLoaded = true;
-      toast('Toutes les commandes sont chargées', 'info');
-    } else {
-      var nouvelles = data.map(function(r2) {
-        return {
-          id:r2.id, client:r2.client||'', tel:r2.tel||'', email:r2.email||'',
-          adresse:r2.adresse||'', etage:r2.etage||'', asc:r2.ascenseur||'Non', code:r2.code||'',
-          produit:r2.produit||'', lignes:r2.lignes||null, qte:r2.qte||1,
-          prix:parseFloat(r2.prix)||0, prixBrut:parseFloat(r2.prix_brut)||0,
-          remiseGlobale:parseFloat(r2.remise_globale)||0,
-          remiseGlobaleVal:parseFloat(r2.remise_globale_val)||0,
-          remiseGlobaleType:r2.remise_globale_type||'pct',
-          remiseMotif:r2.remise_motif||'',
-          paie:r2.paie||'Espèces', stpaie:r2.stpaie||'Non payé',
-          montantEnc:parseFloat(r2.montant_enc)||0, montantEncBrut:r2.montant_enc, /* v7.5.230 : valeur brute (null = inconnu) pour « Argent dehors » ; la caisse garde montantEnc */
-          livreur:r2.livreur||'', statut:r2.statut||'en-attente',
-          date:r2.date_livraison||'', dateCmd:r2.date_commande||'', createdAt:r2.created_at||'', instr:r2.instr||'', tracking_token:r2.tracking_token||'', transporteur:r2.transporteur||'RANOU', trackingTransporteur:r2.tracking_transporteur||'', glsDateEtiquette:r2.gls_date_etiquette||'', glsEtiquetteImprimeeAt:r2.gls_etiquette_imprimee_at||'', glsCreationStatut:r2.gls_creation_statut||'', glsCreationAt:r2.gls_creation_at||'', glsCreationErreur:r2.gls_creation_erreur||'',
-          litigeType:r2.litige_type||'', litigeNumReclamation:r2.litige_num_reclamation||'', litigeDateOuverture:r2.litige_date_ouverture||'', litigeStatut:r2.litige_statut||'', litigeDescription:r2.litige_description||'', annMotif:r2.annulation_motif||'', annCom:r2.annulation_commentaire||'', annPar:r2.annulation_par||'', annAt:r2.annulation_at||'',
-          glsBloque:!!r2.gls_bloque, glsDernierScan:r2.gls_dernier_scan||'',
-          origine:r2.origine||'', refMarketplace:r2.ref_marketplace||'', paySource:r2.payment_source||'', payTransactions:r2.payment_transactions||'', ticketCb:r2.ticket_cb||'', encaissePar:r2.encaisse_par||'', encaisseAt:r2.encaisse_at||'', encaisseTournee:r2.encaisse_tournee||'',
-          modePaie:r2.mode_paie||'Espèces',
-          confirmationPresence:r2.confirmation_presence||'', confirmationAt:r2.confirmation_at||'',
-        };
-      });
-      commandes = commandes.concat(nouvelles);
-      cmdAllLoaded = true; // Tout chargé au démarrage
-      try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
-      renderCmds();
-      toast('✅ +' + nouvelles.length + ' commandes chargées (' + commandes.length + '/' + cmdTotalCount + ')', 'ok');
-    }
-  } catch(e) {
-    toast('Erreur chargement : ' + e.message, 'err');
-  }
-  if (btn) {
-    btn.disabled = false;
-    btn.textContent = cmdAllLoaded
-      ? '✅ Tout chargé'
-      : '📂 Charger plus (' + (cmdTotalCount - commandes.length) + ' restantes)';
-  }
+  var lu = await sbChargerTout({ sansEspacement: true });
+  if (!lu) toast('Chargement impossible pour le moment, réessayez dans une minute', 'err');
+  if (btn) btn.disabled = false;
+  renderCmds();
 }
 
 // Realtime — écouter les changements en temps réel
 // ── POLLING AUTO toutes les 30 secondes (backup du Realtime) ──
 // ── PAGINATION ──
-var CMD_PAGE_SIZE = 200;      // commandes chargées par lot
-var cmdPageOffset = 0;        // offset actuel
 var cmdTotalCount = 0;        // total en base
 var cmdAllLoaded = false;     // true quand tout est chargé
 // v7.5.149 (revue Codex PR 27, P2) : PREUVE que « commandes » contient TOUTES les commandes de la base, posée seulement par sbLoadAll
 // (liste lue en entier, total de la même réponse) ; jamais déduite de commandes.length ≥ cmdTotalCount (total non actualisé lors des
 // insertions par temps réel ou relève). Utilisée par le tableau de bord (tdbLocalComplet).
 var cmdChargementComplet = false;
+var CMD_PAGE_LECTURE = 1000;  // lignes demandées par page (la base peut en rendre moins)
+var CMD_PAGES_MAX = 100;      // garde-fou : au-delà, lecture déclarée incomplète
+// v7.5.254 : ordre d'affichage (création la plus récente d'abord, départage par identifiant). Pure.
+function cmdOrdreRecent(a, b) {
+  var x = String(a.created_at || ''), y = String(b.created_at || '');
+  if (x !== y) return x < y ? 1 : -1;
+  return String(a.id) < String(b.id) ? 1 : -1;
+}
+// v7.5.254 : copie gardée sur l'appareil (démarrage, hors ligne) limitée à CMD_CACHE_MAX commandes : la mémoire du navigateur est
+// limitée et sert aussi à la file des écritures en attente. Les non terminées d'abord, puis les plus récentes ; jamais plus que la limite.
+var CMD_CACHE_MAX = 1000;
+function cmdPourCache(liste) {
+  if (!Array.isArray(liste) || liste.length <= CMD_CACHE_MAX) return liste;
+  var finie = function(c) { return !!c && (c.statut === 'livré' || c.statut === 'annulé'); };
+  var ouvertes = Math.min(CMD_CACHE_MAX, liste.filter(function(c) { return !finie(c); }).length), place = CMD_CACHE_MAX - ouvertes;
+  return liste.filter(function(c) { return finie(c) ? place-- > 0 : ouvertes-- > 0; }); // liste déjà triée : la plus récente d'abord
+}
 // Total d'une réponse PostgREST « Content-Range: 0-999/1001 » → 1001 ; « */0 » → 0 ; absent ou « /* » → null (inconnu).
 function cmdTotalDepuisEntete(h) { var m = /\/(\d+)\s*$/.exec(String(h || '')); return m ? parseInt(m[1], 10) : null; }
 // v7.5.154 (revue Codex PR 27 sur aa07e1e) : la preuve ne vaut que si la SYNCHRONISATION est garantie depuis le DÉBUT de la lecture
@@ -10513,7 +10542,7 @@ function buildUI(r) {
   var cmdCache = localStorage.getItem('mx_commandes_cache');
   if (cmdCache) {
     try {
-      commandes = JSON.parse(cmdCache);
+      if (!commandes.length) commandes = JSON.parse(cmdCache); // v7.5.254 : jamais par-dessus une liste déjà en mémoire (copie limitée)
     } catch(e) {}
   }
   var tourCache = localStorage.getItem('mx_tournees_cache');
@@ -13417,7 +13446,7 @@ async function suiviValiderAjoutTournee() {
       try { _rptRes = await sbSaveCommande(cmds[k]); } catch (_e) { _rptRes = { leve: true }; } // v7.5.219 : erreur levée transmise (avis Codex sur 2867452, point 1)
       if (typeof rptApresChangementDate === 'function') { try { rptApresChangementDate(_rptDates[k][0], _rptDates[k][1], date, _rptRes, _rptDates[k][2]); } catch (_e) {} }
     }
-    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(_e) {}
+    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(_e) {}
     // Reset selection + UI
     suiviSelection.clear();
     suiviFermerModalTournee();
@@ -14282,31 +14311,15 @@ function ouvrirEditionCommande(id) {
   if (c.lignes && c.lignes.length) {
     c.lignes.forEach(function(l) {
       ajouterLigne();
-      // Trouver le produit par nom dans la liste
       var sel = document.querySelector('#lignes-produits > div:last-child .ligne-produit');
       if (sel) {
-        // v7.4.0 : matching plus tolerant (case-insensitive + normalisation × ↔ x)
-        var normNom = function(s){ return (s||'').toLowerCase().replace(/\s+/g,' ').replace(/[×x]/g,'x').trim(); };
-        var ln = normNom(l.produit);
-        var prod = produits.find(function(p){ return p.nom === l.produit; })
-                || produits.find(function(p){ return normNom(p.nom) === ln; });
-        // v7.5.118 : ancienne offre -> ligne figée (même produit, même prix que sur la commande), jamais proposée ailleurs
-        if (!prod && l.produitId) prod = produits.find(function(p){ return p.id === l.produitId && (aoEst(p) || !venEst(p, produits)); });
-        // v7.5.136 : produit devenu non vendable -> ligne figée aussi (sinon la ligne disparaîtrait de la liste de choix)
-        var ligneAo = !!(prod && (aoEst(prod) || !venEst(prod, produits)));
-        if (prod && !ligneAo) sel.value = prod.id;
-        else {
-          // Produit non trouvé dans catalogue — afficher quand même le nom
-          var opt = document.createElement('option');
-          opt.value = ligneAo ? prod.id : '_custom_' + l.produit;
-          opt.textContent = l.produit + ' — ' + l.prixUnit + ' €' + (ligneAo ? (aoEst(prod) ? ' · ANCIENNE OFFRE, NE PLUS UTILISER' : ' · NON VENDABLE (prix à définir)') : '');
-          opt.selected = true;
-          if (ligneAo) opt.dataset.ancienne = '1';
-          // v7.4.0 : stocker le prixUnit dans le dataset pour recalcTotal et getLignesData
-          opt.dataset.prixUnit = l.prixUnit || 0;
-          opt.dataset.customNom = l.produit;
-          sel.appendChild(opt);
-        }
+        // v7.5.254 : lien produit, nom et prix de la commande gardés (ligneOptionOrigine)
+        var origine = ligneOptionOrigine(l, produits), opt = document.createElement('option');
+        opt.value = origine.value;
+        opt.textContent = origine.texte;
+        Object.keys(origine.dataset).forEach(function(k) { opt.dataset[k] = origine.dataset[k]; });
+        sel.appendChild(opt);
+        opt.selected = true;
       }
       var qteEl = document.querySelector('#lignes-produits > div:last-child .ligne-qte');
       if (qteEl) qteEl.value = l.qte || 1;
@@ -14314,8 +14327,8 @@ function ouvrirEditionCommande(id) {
       if (remEl) remEl.value = l.remiseVal || 0;
       var remTEl = document.querySelector('#lignes-produits > div:last-child .ligne-remise-type');
       if (remTEl) remTEl.value = l.remiseType || 'pct';
-      // v7.5.152 : ligne figée -> valeurs d'origine gardées tant que produit, quantité et remise ne changent pas (venLigneOrigine)
-      if (ligneAo) venMemoriserLigne(document.querySelector('#lignes-produits > div:last-child'), l);
+      // v7.5.152 (toutes les lignes depuis v7.5.254) : valeurs d'origine gardées tant que produit, quantité et remise ne changent pas (venLigneOrigine)
+      venMemoriserLigne(document.querySelector('#lignes-produits > div:last-child'), l);
     });
   } else {
     // Commande ancienne sans lignes — v7.5.158 : sa ligne d'origine est reconstruite TELLE QUELLE (venOptionPrincipale : option figée,
@@ -14970,7 +14983,7 @@ function cmdRemettreStatut(c, ancien, refuse, res, arr) {
     try { offlineQueue = offlineQueue.filter(function(q) { return !(q && q.type === 'deduction' && q.data && q.data.id === c.id); }); oqEcrire(); } catch(e) {}
     try { delete _dedSession[c.id]; } catch(e) {}
   }
-  try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
+  try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(e) {}
   // revue native P2 sur df07c0d : l'arrêt de tournée (marqué « livré » ou retiré, et enregistré, avant la réponse de la base) est
   // remis tel qu'il était et RÉENREGISTRÉ ; la synchronisation normale ne le ferait pas (elle garde tout arrêt déjà « livré »)
   try { if (typeof arretsRemettre === 'function') arretsRemettre(c.id, refuse, arr); } catch(e) { console.warn('[statut] arrêt non remis :', e && e.message); }
@@ -15017,7 +15030,7 @@ async function panelEnregistrerTracking(cmdId) {
 
   try {
     await sbSaveCommande(c);
-    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
+    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(e) {}
     renderCmds();
     // v7.5.39 : re-render Suivi logistique aussi
     if (typeof suiviAppliquerFiltres === 'function') suiviAppliquerFiltres();
@@ -15111,7 +15124,7 @@ async function panelCreerEtiquetteGLS(cmdId) {
     c.transporteur = 'GLS';
     c.trackingTransporteur = trackingComplet;
     c.tracking_transporteur = trackingComplet;
-    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(_e) {}
+    try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(_e) {}
     // v7.5.35 : envoyer SMS expedition au client (= meme comportement que saisie manuelle)
     if (typeof sendCmdSmsAsync === 'function') {
       sendCmdSmsAsync(cmdId, 'expedition');
@@ -15430,7 +15443,7 @@ async function savCreer() {
   };
 
   commandes.unshift(newCmd);
-  try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
+  try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(e) {}
   var _rSav = await sbSaveCommande(newCmd);
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
   // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
@@ -20415,7 +20428,7 @@ function supprimerCommande(id) {
   commandes = commandes.filter(function(c){ return c.id !== id; });
   sbDeleteCommande(id);
   // Mettre à jour le cache
-  try { localStorage.setItem('mx_commandes_cache', JSON.stringify(commandes)); } catch(e) {}
+  try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(e) {}
   try { localStorage.setItem('mx_tournees_cache', JSON.stringify(tournees)); } catch(e) {}
   closePanel();
   renderCmds(); renderDash(); renderTournees(); renderLivreur();

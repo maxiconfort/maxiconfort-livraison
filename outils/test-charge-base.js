@@ -177,7 +177,7 @@ function nouveauBac(opts) {
     const sl = fonction('async function sbLoadAll() {');
     test('sbLoadAll : plus de 2e requête « select=id » de comptage (total de la même réponse)', !/commandes\?select=id'/.test(sl) && /if \(cmdsTotal != null\) cmdTotalCount = cmdsTotal;/.test(sl));
     test('sbLoadAll : 5xx noté tout de suite (commandes ET tournées), succès noté seulement les 2 réponses lues, délai dépassé / réseau → pause (jamais comptée deux fois)',
-      /chargeNoterEchecHttp\(rCmds\.status\)/.test(sl) && /chargeNoterEchecHttp\(rTour\.status\)/.test(sl) && /if \(rCmds\.ok && rTour\.ok && typeof chargeSucces === 'function'\) chargeSucces\(_cmdDebutLecture\);/.test(sl)
+      /chargeNoterEchecHttp\(rCmds\.status\)/.test(sl) && /chargeNoterEchecHttp\(rTour\.status\)/.test(sl) && /if \(rCmds\.ok && rTour\.ok && !_errCmds && typeof chargeSucces === 'function'\) chargeSucces\(_cmdDebutLecture\);/.test(sl)
       && !/chargeNoterReponse\(/.test(sl) && /catch\(e\) \{\n\s*console\.warn\('sbLoadAll erreur:', e\.message\);[\s\S]{0,200}?if \(typeof chargeEchec === 'function' && !\(e && e\.chargeNote\)\) chargeEchec\(\);/.test(sl));
     test('plus aucun appel direct de sbLoadAll() hors de la garde (démarrage, reprise, rafraîchissement 60 s)', (html.match(/sbLoadAll\(\)/g) || []).length === 2 && /async function sbLoadAll\(\) \{/.test(html) &&/return sbLoadAll\(\);/.test(html));
     test('rafraîchissement automatique 60 s : passe par sbChargerTout', /if \(typeof sbChargerTout === 'function'\) \{\n\s*sbChargerTout\(\)\.then\(function\(\)\{/.test(html));
