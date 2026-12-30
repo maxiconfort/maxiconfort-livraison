@@ -6942,7 +6942,7 @@ async function dropAchatAutoAnnuler(id) {
 var avEtat = { mode: '', ecran: null, tournee: '', envoi: false };
 var AV_ERREURS = { livreur_requis: 'Choisissez le livreur', livreur_inconnu: 'Livreur inconnu', montant_invalide: 'Montant invalide', quantite_invalide: 'Quantité : de 1 à 10',
   date_invalide: 'Date refusée (livreur : aujourd\'hui ou hier ; bureau : 31 jours au plus)', produit_introuvable: 'Produit introuvable', produit_compose: 'Ensemble : enregistrez chaque article séparément',
-  fournisseur_introuvable: 'Fournisseur introuvable', tournee_invalide: 'Cette tournée ne correspond pas au livreur et à la date', article_deja_utilise: 'Article déjà pris pour une commande : annulation impossible',
+  fournisseur_introuvable: 'Fournisseur introuvable', tournee_invalide: 'Cette tournée ne correspond pas au livreur et à la date', article_deja_utilise: 'Article déjà pris pour une commande : annulation impossible', article_sorti_du_depot: 'Article ramené au dépôt puis déjà ressorti : montant non modifiable',
   delai_depasse: 'Achat d\'un autre jour : seul le bureau peut l\'annuler', motif_requis: 'Motif obligatoire (5 caractères au moins)', achat_introuvable: 'Achat introuvable', achat_annule: 'Achat déjà annulé',
   demande_abandonnee: 'Cette demande avait été abandonnée', cle_deja_utilisee: 'Demande déjà utilisée pour un autre achat', admin_requis: 'Réservé au bureau' };
 function avMessage(corps) { return AV_ERREURS[corps && corps.erreur] || dropMessageErreur(corps); }

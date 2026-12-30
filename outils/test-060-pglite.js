@@ -212,6 +212,13 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const rt = await un(P, 'select id from public.stock_camion where status = $1 and utilise_par_piece is null order by charge_at limit 1', ['en_camion']);
   const s0 = await stock('px'); e = await echec('admin', "update public.stock_camion set status = 'retourne_depot' where id = $1", [rt.id]);
   test('retour au dépôt d’un article acheté en avance : stock + 1 au prix payé', e === null && (await nb('public.stock_tampon_lots')) === 1, { e, s0 });
+  // la caisse de ces jours est validée plus haut : point de caisse retiré pour éprouver la correction d'un article revenu au dépôt
+  await q(P, 'delete from public.caisse_remises'); const RD = (await un(P, 'select achat_id from public.stock_camion where id = $1', [rt.id])).achat_id;
+  const lot = () => un(P, "select l.prix_achat_ht::float8 as prix, e.total_ht::float8 as ht, e.total_ttc::float8 as ttc from public.stock_tampon_lots l join public.stock_tampon_entrees e on e.id = l.entree_id");
+  r = await corriger('admin', RD, 77); let lt = await lot(); const at = await un(P, 'select montant_paye_ttc::float8 as ttc from public.achats_fournisseur where id = $1', [RD]);
+  test('montant corrigé après retour au dépôt : le coût du lot suit', r.ok && lt.prix === 77 && lt.ht === 77 && lt.ttc === at.ttc, { r, lt, at });
+  await q(P, 'update public.stock_tampon_lots set quantite_restante = 0'); r = await corriger('admin', RD, 88); lt = await lot();
+  test('… déjà ressorti du dépôt : correction refusée, rien ne change', r.erreur === 'article_sorti_du_depot' && lt.prix === 77 && Number((await deps("where id = 'auto-" + RD + "'"))[0].montant) === 77, { r, lt });
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ERREUR DU BANC 060 : ' + (e && e.stack || e)); process.exit(1); });
