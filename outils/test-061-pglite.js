@@ -76,7 +76,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q('admin', "insert into public.fournisseurs (nom, adresse) values ('Fournisseur fictif', '1 rue Fictive')");
   await q('admin', "insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) select 'som', id, 50 from public.fournisseurs");
   const J0 = (await un(P, "select to_char((now() at time zone 'Europe/Paris')::date, 'YYYY-MM-DD') as d")).d;
-  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T1', 'Livreur-A', $1, 'en cours', $2::jsonb)", [J0, JSON.stringify(['#O1', '#SAV1', '#SAV2', '#SAV3', '#SAV4', '#SAV5', '#SAV6'].map((c) => ({ cmdId: c })))]);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T1', 'Livreur-A', $1, 'en cours', $2::jsonb)", [J0, JSON.stringify(['#O1', '#SAV1', '#SAV2', '#SAV3', '#SAV4', '#SAV5', '#SAV6', '#O4'].map((c) => ({ cmdId: c })))]);
   const cmd = (id, lignes, origine, ref, st, prod) => q(P, "insert into public.commandes (id, client, lignes, produit, prix, livreur, transporteur, statut, date_livraison, paie, stpaie, origine, ref_marketplace) values ($1, 'Client fictif', $2::jsonb, $6, 0, 'Livreur-A', 'RANOU', $5, $3, 'CB', 'Payé', $4, $7)", [id, JSON.stringify(lignes || []), J0, origine || 'Site', st || 'en-route', prod || 'x', ref || null]);
   const statut = (id, st) => echec('admin', 'update public.commandes set statut = $2 where id = $1', [id, st]);
   const reprenables = async (o) => Object.fromEntries((await rpc('admin', 'public.liv_sav_reprenables($1)', [o])).articles.map((a) => [a.produit_id || a.libelle, [a.livre, a.reste]]));
@@ -123,6 +123,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q(P, "update public.produits set stock = 0 where id = 'som'"); test('stock déjà reparti : annulation refusée, rien ne change', (await annuler(bon.id)).erreur === 'stock_insuffisant' && (await stock('som')) === 0);
   await q(P, "update public.produits set stock = 4 where id = 'som'"); r = await annuler(bon.id); test('annulation : stock repris', r.ok && (await stock('som')) === 3, r);
   test('annulée deux fois : sans effet', (await annuler(bon.id)).deja === true && (await stock('som')) === 3);
+  test('clé d’une décision annulée, rejouée après coup : refusée, stock inchangé', (await decider(R1.id, 'bon', 1, 'cle-bon-0001')).erreur === 'decision_annulee' && (await stock('som')) === 3);
   r = await annuler(ab.id); test('« Abîmé » annulé : stock inchangé, 2 à décider', r.ok && (await stock('som')) === 3 && (await lire('#SAV1'))[0].reste === 2, r);
   r = await decider(R1.id, 'non_repris', 2, 'cle-non-0001'); test('« Pas repris » : aucun stock', r.ok && (await stock('som')) === 3);
 
@@ -154,6 +155,13 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('liste acceptée, puis plus rien à reprendre', r.ok && (await reprenables('#O2'))['Vieux meuble libre'][1] === 0, r);
   test('commande inconnue', (await rpc('admin', "public.liv_sav_reprenables('#O404')")).erreur === 'origine_introuvable');
   await cmd('#SAV5', [], 'SAV - Reprise', '#O2'); test('ancien SAV sans liste : lecture vide, sans erreur', (await lire('#SAV5')).length === 0);
+
+  console.log('\n8 bis. COMMANDE D’ORIGINE PAS LIVRÉE, OU EN PARTIE');
+  await cmd('#O3', [{ produitId: 'duo', produit: 'Ensemble fictif', qte: 1 }]); await cmd('#SAV6', [], 'SAV - Reprise', '#O3');
+  test('pas livrée : rien à reprendre, liste refusée', Object.keys(await reprenables('#O3')).length === 0 && (await enreg('#SAV6', '#O3', [A('mat', 1)])).erreur === 'quantite_superieure_livree');
+  await cmd('#O4', [{ produitId: 'duo', produit: 'Ensemble fictif', qte: 1 }]); await cmd('#SAV7', [], 'SAV - Reprise', '#O4');
+  e = await statut('#O4', 'livré'); await q(P, "update public.commande_pieces set livraison = 'non_livree' where cmd_id = '#O4' and produit_id = 'som'");
+  a = await reprenables('#O4'); test('livrée en partie : seulement l’article reçu', e === null && JSON.stringify(a) === JSON.stringify({ mat: [1, 1] }), { e, a });
 
   console.log('\n9. RETOUR ARRIÈRE ÉCRIT EN TÊTE');
   const m061 = lireMigration('061_sav_reprises.sql').replace(/\r/g, ''), arr = m061.slice(m061.indexOf('--   begin;'), m061.indexOf('--   commit;')).split('\n').slice(1).map((l) => l.replace(/^--/, '')).join('\n');

@@ -479,7 +479,7 @@ Le journal détaillé du projet (historique des versions, cas clients, SAV) est 
 - **Une fiche, un arrêt** : plusieurs produits à livrer (lignes de la commande SAV à 0 €, circuit habituel : pièces, stock, achat fournisseur) et plusieurs articles à reprendre (jamais dans les lignes : instructions du livreur et table `sav_reprises`).
 - **À reprendre** : articles réels de la commande d'origine, quantité plafonnée à ce que le client a encore (`liv_sav_reprenables`, autres SAV compris) ; saisie libre possible, jamais en stock.
 - **Retour en stock** : fiche du SAV « livré », bureau seulement : « Bon état » (`mouvement_stock_produit`, une clé par décision), « Abîmé », « Pas repris », en plusieurs fois si besoin ; « Annuler » reprend le stock. Rien d'automatique.
-- Sans la 061 : le SAV se crée et le livreur a ses deux listes ; la liste reste sur l'appareil (`mx_sav_reprises`) et part dès que la base l'accepte.
+- Sans la 061 : le SAV se crée et le livreur a ses deux listes ; la liste reste sur l'appareil (`mx_sav_reprises`) et part dès que la base l'accepte. Refusée : corrigeable sur la fiche du SAV.
 - Instructions d'un SAV : toujours les afficher avec `savInstrHtml`. Anciens SAV : affichés et modifiés comme avant.
 - Bancs : `outils/test-061-pglite.js`, `outils/test-sav-multi.js`.
 

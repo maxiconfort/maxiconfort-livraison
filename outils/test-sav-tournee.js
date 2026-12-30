@@ -184,7 +184,7 @@ function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
   Object.assign(b, { _savOrigineCmdId: '#1500', _savTypeSelected: type, produits: [{ id: 'p1', nom: 'Matelas neuf' }], _toasts: [],
     document: { getElementById: (id) => ({ value: champs[id] !== undefined ? champs[id] : '' }) }, localStorage: { setItem() {} },
     toast(m) { b._toasts.push(m); }, venLignesRefusees: () => [], sbSaveCommande: async () => { if (pendant) pendant(b, champs); return reponseBase; }, closeModal() {}, renderCmds() {}, renderDash() {}, ouvrirCmd() {}, setTimeout: () => 0, Date, parseFloat });
-  vm.runInContext("var savEtat = { livrer: [{ id: 'p1', qte: 1 }], reprendre: [{ libre: true, libelle: 'Matelas 140', qte: 1 }] }, _savCreation = false, SAV_QTE_MAX = 50; function savAttenteEcrire() { return true; } async function savReprisesEnvoyer() { return 'ok'; }", b);
+  vm.runInContext("var savEtat = { livrer: [{ id: 'p1', qte: 1 }], reprendre: [{ libre: true, libelle: 'Matelas 140', qte: 1 }] }, _savCreation = false, SAV_QTE_MAX = 50; function savAttenteEcrire() { return true; } async function savReprisesEnvoyer() { return 'ok'; } async function savPlafondVerifier() { return ''; }", b);
   ['function savQte', 'function savControler', 'function savArticleTexte', 'function savBlocTexte', 'async function savCreer()', 'async function savCreerUne()'].forEach((s) => vm.runInContext(extraireFonction(s), b));
   return { b, t, t2, promesse: vm.runInContext('savCreer', b)() };
 }

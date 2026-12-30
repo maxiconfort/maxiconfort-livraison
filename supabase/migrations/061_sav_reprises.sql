@@ -3,7 +3,7 @@
 -- Dépend de la 040 (mouvement_stock_produit) et de la 041 (commande_pieces, l041_decomposer).
 --
 -- Problème : l'article repris au client n'était qu'un texte libre, jamais remis en stock ; deux articles = deux fiches SAV.
--- 1. liv_sav_reprenables(origine) : articles réels livrés au client (pièces confirmées, sinon lignes décomposées), y compris par un SAV
+-- 1. liv_sav_reprenables(origine) : articles réels livrés au client (pièces confirmées ; sinon lignes décomposées d'une commande « livré »), y compris par un SAV
 --    précédent, et quantité encore reprenable. Un SAV annulé ou supprimé libère sa quantité, sauf ce qui a réellement été repris.
 -- 2. liv_sav_reprises_enregistrer(sav, origine, lignes) : la liste d'UN SAV, une seule fois (rejouable à l'identique), plafonnée ci-dessus.
 --    Article sans lien catalogue : accepté (texte libre), jamais compté en stock.
@@ -58,9 +58,10 @@ create or replace function interne.l061_reprenables(p_origine text, p_exclure te
 returns table (produit_id text, libelle text, livre integer, deja integer)
 language sql stable security definer set search_path = public, interne, pg_catalog as $$
   with cmds as (
-    select c.id, c.lignes, c.produit, c.qte, exists (select 1 from public.commande_pieces q where q.cmd_id = c.id and q.livraison = 'livree') as confirmee
+    select c.id, c.lignes, c.produit, c.qte, exists (select 1 from public.commande_pieces q where q.cmd_id = c.id and q.livraison in ('livree', 'non_livree')) as confirmee
       from public.commandes c
-     where c.id = p_origine
+     where (c.id = p_origine and (coalesce(c.statut, '') in ('livré', 'livre')   -- jamais un article que le client n'a pas reçu
+              or exists (select 1 from public.commande_pieces q where q.cmd_id = c.id and q.livraison = 'livree')))
         or (c.ref_marketplace = p_origine and c.id like '#SAV%' and c.id is distinct from p_exclure and coalesce(c.statut, '') in ('livré', 'livre')
             and jsonb_typeof(c.lignes) = 'array' and jsonb_array_length(c.lignes) > 0)
   ), unites as (
@@ -139,8 +140,9 @@ begin
   if not found then return json_build_object('ok', false, 'erreur', 'reprise_introuvable'); end if;
   select * into d from public.sav_reprises_decisions where cle = p_cle;
   if found then
+    if d.annulee_at is not null then return json_build_object('ok', false, 'erreur', 'decision_annulee'); end if;
     if d.reprise_id <> p_reprise or d.etat <> p_etat or d.qte <> p_qte then return json_build_object('ok', false, 'erreur', 'cle_deja_utilisee'); end if;
-    return json_build_object('ok', true, 'deja', true, 'en_stock', d.operation_id is not null and d.annulee_at is null);
+    return json_build_object('ok', true, 'deja', true, 'en_stock', d.operation_id is not null);
   end if;
   select statut into v_statut from public.commandes where id = r.cmd_sav for share;
   if not found or coalesce(v_statut, '') not in ('livré', 'livre') then return json_build_object('ok', false, 'erreur', 'sav_pas_livre'); end if;
