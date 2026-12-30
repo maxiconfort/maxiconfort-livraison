@@ -229,7 +229,7 @@ grant execute on function public.liv_achat_avance_annuler(bigint, text) to anon;
 
 create or replace function public.liv_achat_avance_corriger(p_achat bigint, p_montant numeric, p_motif text) returns json
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare a record; v_motif text := btrim(coalesce(p_motif, '')); v_paye numeric := round(p_montant, 2); v_ttc numeric; v_err text; v_n integer;
+declare a record; lo record; v_motif text := btrim(coalesce(p_motif, '')); v_paye numeric := round(p_montant, 2); v_ttc numeric; v_err text; v_n integer;
 begin
   if public.session_role() is distinct from 'admin' then return json_build_object('ok', false, 'erreur', 'admin_requis'); end if;
   if length(v_motif) < 5 or length(v_motif) > 500 then return json_build_object('ok', false, 'erreur', 'motif_requis'); end if;
@@ -239,7 +239,15 @@ begin
   if a.statut <> 'paye' then return json_build_object('ok', false, 'erreur', 'achat_annule'); end if;
   if interne.l044_caisse_validee(a.id) then return json_build_object('ok', false, 'erreur', 'point_caisse_valide'); end if;
   v_ttc := interne.l041_ttc(v_paye, coalesce(a.tva_pct, interne.l041_tva()));
+  -- article ramené au dépôt : son lot (041, clé « retour_achat:<achat> ») porte le prix payé et suit la correction ; déjà ressorti : refus
+  select l.id, l.entree_id, l.quantite_initiale, l.quantite_restante into lo from public.stock_tampon_entrees e join public.stock_tampon_lots l on l.entree_id = e.id
+   where e.cle = 'retour_achat:' || a.id for update of l;
+  if lo.id is not null and lo.quantite_restante <> lo.quantite_initiale then return json_build_object('ok', false, 'erreur', 'article_sorti_du_depot'); end if;
   begin
+    if lo.id is not null then
+      update public.stock_tampon_lots set prix_achat_ht = v_paye where id = lo.id;
+      update public.stock_tampon_entrees set total_ht = v_paye, total_ttc = v_ttc where id = lo.entree_id;
+    end if;
     -- le coût déjà figé d'une pièce livrée suit (déclencheur achats_aligner_cout_057)
     update public.achats_fournisseur set montant_paye_ht = v_paye, montant_paye_ttc = v_ttc where id = a.id;
     perform interne.l044_marque(true);
