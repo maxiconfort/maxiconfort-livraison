@@ -15534,7 +15534,7 @@ async function savPlafondVerifier(cmdId, reprises) {
 // refusée par la base : gardée avec son motif, à corriger sur la fiche du SAV
 function savAttente() { try { var a = JSON.parse(localStorage.getItem('mx_sav_reprises') || '{}'); return a && typeof a === 'object' ? a : {}; } catch(e) { return {}; } }
 function savAttenteEcrire(id, v) { try { var a = savAttente(); if (v) a[id] = v; else delete a[id]; localStorage.setItem('mx_sav_reprises', JSON.stringify(a)); return true; } catch(e) { return false; } }
-var _savEnvois = {}, _savAbsente = 0;   // 061 absente : heure du constat, nouvel essai 5 minutes après
+var _savEnvois = {}, _savSignales = {}, _savAbsente = 0;   // 061 absente : heure du constat, nouvel essai 5 minutes après
 // 'ok' | 'absente' | 'attente' | 'refus:<code>'
 function savReprisesEnvoyer(id) {
   if (_savEnvois[id]) return _savEnvois[id];
@@ -15552,9 +15552,12 @@ function savReprisesRelancer() {
   if (Date.now() - _savAbsente < 300000 || (role !== 'admin' && role !== 'collab')) return;
   var att = savAttente();
   Object.keys(att).forEach(function(id) {
-    // SAV supprimé avant l'envoi : abandonné après 30 jours
-    if (Date.now() - (att[id].t || 0) > 30 * 86400000 && !commandes.some(function(c) { return c.id === id; })) { savAttenteEcrire(id, null); return; }
     if (att[id].refus) return;
+    // jamais effacée sans décision : SAV introuvable depuis 30 jours = signalé une fois par session, plus renvoyé
+    if (Date.now() - (att[id].t || 0) > 30 * 86400000 && !commandes.some(function(c) { return c.id === id; })) {
+      if (!_savSignales[id]) { _savSignales[id] = true; toast('⚠️ ' + id + ' : SAV introuvable, sa liste à reprendre n\'a jamais été enregistrée dans la base', 'err'); }
+      return;
+    }
     savReprisesEnvoyer(id).then(function(x) { if (x.indexOf('refus:') === 0) toast('⛔ ' + id + ' : liste à reprendre refusée — ' + savMessage(x.slice(6)), 'err'); });
   });
 }
@@ -15614,12 +15617,16 @@ async function savDecider(cmdId, reprise, etat) {
   var e = document.getElementById('savr-' + reprise), q = savQte(e && e.value, Number(e && e.max) || 100);
   if (!q) { toast('Quantité invalide', 'err'); return; }
   if (!confirm(etat === 'bon' ? q + ' article(s) en bon état : confirmer ?' : etat === 'abime' ? q + ' article(s) abîmé(s) : aucun retour en stock. Confirmer ?' : q + ' article(s) pas repris : confirmer ?')) return;
+  // un choix précédent resté sans réponse est peut-être déjà enregistré : il est d'abord résolu (même clé), jamais un second par-dessus
+  var enCours = Object.keys(savCles()).find(function(x) { return x.indexOf(reprise + '|') === 0; });
+  var remplace = enCours && enCours !== reprise + '|' + etat + '|' + q;
+  if (remplace) { etat = enCours.split('|')[1]; q = Number(enCours.split('|')[2]); }
   var k = reprise + '|' + etat + '|' + q, cle = savCles()[k] || ('sav-' + reprise + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
   if (!savCleEcrire(k, cle)) { toast('⛔ Mémoire de l\'appareil pleine : décision non envoyée', 'err'); return; }
   _savVol = true;
   var r; try { r = await dropRpc('liv_sav_reprise_decider', { p_reprise: reprise, p_etat: etat, p_qte: q, p_cle: cle }); } catch(x) { r = { reseau: true }; }
   _savVol = false;
-  return savRetourFin(cmdId, r, k, function(c) { return c.deja ? 'ℹ️ Ce choix était déjà enregistré' : c.en_stock ? '✅ ' + q + ' remis en stock' : '✅ Enregistré, stock inchangé'; });
+  return savRetourFin(cmdId, r, k, function(c) { return remplace ? 'ℹ️ Votre choix précédent, resté sans réponse, est enregistré. Vérifiez la fiche avant d\'en faire un autre' : c.deja ? 'ℹ️ Ce choix était déjà enregistré' : c.en_stock ? '✅ ' + q + ' remis en stock' : '✅ Enregistré, stock inchangé'; });
 }
 async function savDecisionAnnuler(cmdId, decision) {
   if (_savVol) return;
@@ -15785,7 +15792,8 @@ async function savCreerUne() {
 
   // Generer un id SAV unique
   var _savNum = Date.now(), savId;
-  do { savId = '#SAV' + String(_savNum++).slice(-7); } while (commandes.some(function(x) { return x.id === savId; })); // v7.5.256 : jamais l'identifiant d'un SAV existant
+  // 10 chiffres de l'heure (à la milliseconde) + 2 au hasard : deux appareils ne tombent pas sur le même identifiant
+  do { savId = '#SAV' + String(_savNum++).slice(-10) + String(Math.floor(Math.random() * 100)).padStart(2, '0'); } while (commandes.some(function(x) { return x.id === savId; })); // v7.5.256 : jamais l'identifiant d'un SAV existant
 
   // v7.5.3 : valeurs commande selon type
   var prixCmd, paieCmd, stpaieCmd, montantEncCmd, produitFinalLabel;
@@ -15843,9 +15851,12 @@ async function savCreerUne() {
     trackingTransporteur: ''
   };
 
+  // liste d'abord à l'abri sur l'appareil : sinon rien n'est créé (jamais un SAV dont la liste à reprendre est perdue)
+  if (reprises.length && !savAttenteEcrire(savId, { origine: cmdOrigine.id, lignes: reprises, t: Date.now() })) {
+    toast('⛔ SAV non créé : mémoire de l\'appareil pleine, la liste à reprendre serait perdue. Essayez depuis un autre appareil', 'err'); return;
+  }
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(e) {}
-  var _repGarde = !reprises.length || savAttenteEcrire(savId, { origine: cmdOrigine.id, lignes: reprises, t: Date.now() });
   var _rSav = await sbSaveCommande(newCmd);
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
   // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
@@ -15853,7 +15864,7 @@ async function savCreerUne() {
   // v7.5.256 : liste à reprendre dans la base, une fois la commande SAV enregistrée ; sinon renvoyée plus tard (jamais bloquant)
   var _repEtat = 'ok';
   if (reprises.length && _rSav && _rSav.definitif) savAttenteEcrire(savId, null);
-  else if (reprises.length) _repEtat = !_repGarde ? 'refus:memoire' : (_rSav && _rSav.ok === false) ? 'attente' : await savReprisesEnvoyer(savId);
+  else if (reprises.length) _repEtat = (_rSav && _rSav.ok === false) ? 'attente' : await savReprisesEnvoyer(savId);
   // point 1 : on affiche la date de la tournée réellement utilisée, pas celle lue avant l'attente
   var _savTourneeDate = _savTourneeId ? ((tournees.find(function(x){ return x && x.id === _savTourneeId; }) || {}).date || dateSav) : dateSav;
   closeModal('m-sav');
@@ -15862,7 +15873,7 @@ async function savCreerUne() {
     ? '💸 SAV Remboursement créé (' + savId + ') — −' + montantRemb + ' € en ' + modeRemb
     : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — ' + (_savTourneeId ? 'rangé dans la tournée du ' + _savTourneeDate.split('-').reverse().join('/') + ' (' + _savTourneeId + ')' : 'à ajouter à une tournée');
   if (_repEtat !== 'ok') toastMsg += _repEtat === 'absente' ? '. Retour en stock pas encore activé (migration 061) : le livreur a bien la liste à reprendre'
-    : _repEtat === 'attente' ? '. Liste à reprendre envoyée à la base dès que possible' : '. ⛔ Liste à reprendre ' + (_repEtat === 'refus:memoire' ? 'non suivie : mémoire de l\'appareil pleine' : 'refusée, à corriger sur la fiche du SAV : ' + savMessage(_repEtat.slice(6)));
+    : _repEtat === 'attente' ? '. Liste à reprendre envoyée à la base dès que possible' : '. ⛔ Liste à reprendre refusée, à corriger sur la fiche du SAV : ' + savMessage(_repEtat.slice(6));
   toast(toastMsg, _repEtat.indexOf('refus:') === 0 ? 'err' : 'ok');
   setTimeout(function(){ ouvrirCmd(savId); }, 300);
 }

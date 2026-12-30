@@ -149,11 +149,12 @@ begin
   v_reste := r.qte - coalesce((select sum(x.qte) from public.sav_reprises_decisions x where x.reprise_id = r.id and x.annulee_at is null), 0);
   if p_qte > v_reste then return json_build_object('ok', false, 'erreur', 'quantite_superieure_reste', 'reste', v_reste); end if;
   if p_etat <> 'non_repris' and r.produit_id is not null then
-    -- SAV annulé (quantité libérée pour un autre SAV) puis rouvert et livré : jamais plus d'articles repris que d'articles livrés au client
+    -- SAV annulé (quantité libérée pour un autre SAV) puis rouvert et livré : jamais plus d'articles repris que d'articles
+    -- livrés au client (commande d'origine et tous ses SAV livrés, celui-ci compris : l'ordre des décisions ne change rien)
     perform pg_advisory_xact_lock(hashtextextended('l061|' || r.cmd_origine, 0));
     if p_qte + coalesce((select sum(x.qte) from public.sav_reprises_decisions x join public.sav_reprises q on q.id = x.reprise_id
                           where q.cmd_origine = r.cmd_origine and q.produit_id = r.produit_id and x.etat <> 'non_repris' and x.annulee_at is null), 0)
-       > coalesce((select l.livre from interne.l061_reprenables(r.cmd_origine, r.cmd_sav) l where l.produit_id = r.produit_id), 0) then
+       > coalesce((select l.livre from interne.l061_reprenables(r.cmd_origine, null) l where l.produit_id = r.produit_id), 0) then
       return json_build_object('ok', false, 'erreur', 'quantite_superieure_livree'); end if;
   end if;
   if p_etat = 'bon' and r.produit_id is not null then
