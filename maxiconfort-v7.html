@@ -25019,20 +25019,22 @@ function genererRecuPaiement(cmdId) {
 // Ce qui n'est PAS gardé est écrit « non enregistré ». L'heure d'un arrêt n'est l'heure réelle QUE s'il est signé
 // (validerSig pose heure et signataire ensemble) ; sans signataire, c'est l'heure PRÉVUE : elle n'est jamais présentée comme réelle.
 // ════════════════════════════════════════
-function dossierPreuveArret(lignes, cmdId) {
-  var trouve = null, vu = false;
+// TOUS les passages de la commande, du plus récent au plus ancien : une signature ne vaut que pour SON passage
+// (une commande peut être livrée deux fois, après un échange par exemple).
+function dossierPreuveArrets(lignes, cmdId) {
+  var arrets = [];
   (Array.isArray(lignes) ? lignes : []).forEach(function(t) {
     (t && Array.isArray(t.stops) ? t.stops : []).forEach(function(s) {
       if (!s || s.cmdId !== cmdId) return;
-      vu = true;
-      if (s.statut !== 'livré') return;
-      var a = { tournee: t.id || '', date: String(t.date_tournee || ''), livreur: t.livreur || '', signataire: String(s.signataire || '').trim(), heure: '' };
-      if (a.signataire) a.heure = s.heure || '';
-      // un arrêt signé l'emporte sur un arrêt non signé ; à égalité, le plus récent
-      if (!trouve || (!!a.signataire !== !!trouve.signataire ? !!a.signataire : a.date > trouve.date)) trouve = a;
+      var a = { tournee: String(t.id || ''), date: String(t.date_tournee || ''), livreur: t.livreur || '', statut: String(s.statut || ''), signataire: '', heure: '' };
+      if (a.statut === 'livré') a.signataire = String(s.signataire || '').trim();
+      if (a.signataire) a.heure = s.heure || '';   // sans signataire, « heure » n'est que l'heure prévue
+      arrets.push(a);
     });
   });
-  return { arret: trouve, etat: trouve ? 'livre' : (vu ? 'non_livre' : 'absent') };
+  var num = function(a) { return Number((/(\d+)$/.exec(a.tournee) || [])[1]) || 0; };
+  arrets.sort(function(x, y) { return x.date === y.date ? num(y) - num(x) : (x.date < y.date ? 1 : -1); });
+  return { arrets: arrets, etat: arrets.some(function(a){ return a.statut === 'livré'; }) ? 'livre' : (arrets.length ? 'non_livre' : 'absent') };
 }
 
 // c = la commande telle que RELUE EN BASE à l'instant (noms de colonnes), jamais la copie en mémoire de l'appli, qui peut dater.
@@ -25074,14 +25076,18 @@ function dossierPreuveHtml(c, extra) {
       }).join('') : '<table>' + ligne('N° de suivi', '') + '</table>') +
       '<div class="interne">Pour nous (non imprimé) : la preuve de remise (signature, photo, lieu du dépôt) est détenue par GLS. La demander à GLS et la joindre à ce dossier.</div>';
   } else {
-    var a = extra.arret || null;
+    var arrets = Array.isArray(extra.arrets) ? extra.arrets : [];
     h += '<h2>Livraison par Maxiconfort</h2>';
     if (extra.arretCoupe) h += alerte('LISTE INCOMPLÈTE : toutes les tournées de cette commande n\'ont pas pu être lues.');
     if (extra.arretEtat === 'erreur') h += alerte('LECTURE IMPOSSIBLE des tournées : ce n\'est PAS une absence de signature. Rouvrir le dossier.');
     else if (extra.arretEtat === 'absent' && !extra.arretCoupe) h += alerte('Aucune tournée ne contient cette commande.');
     else if (extra.arretEtat === 'non_livre') h += alerte(extra.arretCoupe ? 'Aucun arrêt marqué livré parmi les tournées lues ; les autres n\'ont pas été vérifiées.' : 'Un arrêt de tournée existe, mais aucun n\'est marqué livré.');
-    if (a) h += '<table>' + ligne('Date de la tournée', jour(a.date)) + ligne('N° de tournée', a.tournee) + ligne('Livreur', a.livreur) +
-      ligne('Nom du signataire', a.signataire) + ligne('Heure de la signature', a.heure) + '</table>';
+    if (arrets.length > 1) h += '<div style="margin:6px 0">Plusieurs passages sont enregistrés pour cette commande, du plus récent au plus ancien. Chaque signature ne vaut que pour son passage.</div>';
+    h += arrets.map(function(a, i) {
+      return '<table style="margin-top:8px">' + (arrets.length > 1 ? ligne('Passage', (i + 1) + (extra.arretCoupe ? '' : ' sur ' + arrets.length) + (i === 0 && a.date ? ' (le plus récent)' : '')) : '') +
+        ligne('Date de la tournée', jour(a.date)) + ligne('N° de tournée', a.tournee) + ligne('Livreur', a.livreur) + ligne('Statut du passage', a.statut) +
+        (a.statut === 'livré' ? ligne('Nom du signataire', a.signataire) + ligne('Heure de la signature', a.heure) : '') + '</table>';
+    }).join('');
     h += '<div class="vide" style="margin-top:6px">Non enregistrés dans l\'appli : image de la signature, photo de livraison, position GPS.</div>';
   }
   h += '<h2>Messages au client</h2>' +
@@ -25121,8 +25127,8 @@ async function dossierPreuveOuvrir(cmdId) {
     win.document.write('<p style="font-family:Arial;padding:20px"><b>' + (res[0] ? 'Commande introuvable dans la base : supprimée, ou connexion expirée.' : 'Lecture impossible de la commande : problème de réseau ou d\'accès.') + '</b><br>Aucun dossier créé. Reconnectez-vous puis réessayez.</p>');
     win.document.close(); return;
   }
-  var ar = res[1] ? dossierPreuveArret(res[1], cmdId) : { arret: null, etat: 'erreur' };
-  var html = dossierPreuveHtml(c, { arretCoupe: !!res[1] && res[1].length > 20, arret: ar.arret, arretEtat: ar.etat,
+  var ar = res[1] ? dossierPreuveArrets(res[1], cmdId) : { arrets: [], etat: 'erreur' };
+  var html = dossierPreuveHtml(c, { arretCoupe: !!res[1] && res[1].length > 20, arrets: ar.arrets, arretEtat: ar.etat,
     sms: (res[2] || []).slice(0, 50), smsErreur: !res[2], smsCoupe: !!res[2] && res[2].length > 50 });
   win.document.open(); win.document.write(html); win.document.close(); win.focus();
 }

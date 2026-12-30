@@ -5,26 +5,29 @@ const fs = require('fs'), path = require('path'), vm = require('vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'maxiconfort-v7.html'), 'utf8').replace(/\r\n/g, '\n');
 let ok = 0, ko = 0;
 const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' ' + JSON.stringify(d) : '')); } };
-const deb = html.indexOf('function dossierPreuveArret('), fin = html.indexOf('// FACTURE CLIENT (BMS', deb);
+const deb = html.indexOf('function dossierPreuveArrets('), fin = html.indexOf('// FACTURE CLIENT (BMS', deb);
 const src = html.slice(deb, fin);
 const esc = /function litigeEsc\(s\)\{[^\n]+/.exec(html)[0] + '\n' + /function suiviGetTransporteur\(c\) \{[\s\S]*?\n\}/.exec(html)[0];
 function contexte(plus) {
   const c = Object.assign({ encodeURIComponent, role: 'admin', toast() {}, SUPABASE_URL: 'u', SUPABASE_KEY: 'k', commandes: [], window: {} }, plus);
   vm.createContext(c); vm.runInContext(esc + '\n' + src, c); return c;
 }
-const { dossierPreuveHtml: F, dossierPreuveArret: A } = contexte();
+const { dossierPreuveHtml: F, dossierPreuveArrets: A } = contexte();
 const cell = (h, k) => { const m = new RegExp('<th>' + k + '</th><td>(.*?)</td>').exec(h); return m ? m[1] : null; };
 
 console.log('Arrêt de tournée');
 const T = (id, date, st) => ({ id, date_tournee: date, livreur: 'R', stops: [Object.assign({ cmdId: '#9' }, st)] });
 let r = A([T('T1', '2026-12-10', { statut: 'livré', heure: '14:32', signataire: 'M. Dupont' })], '#9');
-test('arrêt signé : heure et signataire', r.etat === 'livre' && r.arret.heure === '14:32' && r.arret.signataire === 'M. Dupont');
+test('arrêt signé : heure et signataire', r.etat === 'livre' && r.arrets[0].heure === '14:32' && r.arrets[0].signataire === 'M. Dupont');
 r = A([T('T1', '2026-12-10', { statut: 'livré', heure: '14:32', signataire: '  ' })], '#9');
-test('arrêt livré SANS signataire : l\'heure prévue n\'est jamais donnée pour réelle', r.etat === 'livre' && r.arret.heure === '' && r.arret.signataire === '');
+test('arrêt livré SANS signataire : l\'heure prévue n\'est jamais donnée pour réelle', r.etat === 'livre' && r.arrets[0].heure === '' && r.arrets[0].signataire === '');
 r = A([T('T1', '2026-12-10', { statut: 'livré', heure: '9:00', signataire: 'A' }), T('T2', '2026-12-12', { statut: 'livré', heure: '10:00' })], '#9');
-test('un arrêt signé l\'emporte sur un arrêt plus récent non signé', r.arret.tournee === 'T1');
+test('ancienne livraison signée puis nouvelle non signée : les deux, la plus récente d\'abord, sans signature empruntée', r.arrets.length === 2 && r.arrets[0].tournee === 'T2' && r.arrets[0].signataire === '' && r.arrets[0].heure === '' && r.arrets[1].tournee === 'T1' && r.arrets[1].signataire === 'A');
+const deux = r.arrets;
+r = A([T('T9', '2026-12-10', { statut: 'livré' }), T('T10', '2026-12-10', { statut: 'reporté', signataire: 'Z', heure: '8:00' }), T('T3', '', { statut: 'livré' })], '#9');
+test('même jour : numéro de tournée le plus haut d\'abord ; sans date : en dernier ; arrêt non livré : ni nom ni heure', r.arrets.map((a) => a.tournee).join() === 'T10,T9,T3' && r.arrets[0].signataire === '' && r.arrets[0].heure === '' && r.etat === 'livre');
 r = A([T('T2', '2026-12-12', { statut: 'livré', heure: '10:00', signataire: 'B' }), T('T1', '2026-12-10', { statut: 'livré', heure: '9:00', signataire: 'A' })], '#9');
-test('deux arrêts signés : le plus récent', r.arret.tournee === 'T2');
+test('deux arrêts signés : chacun garde sa signature', r.arrets.map((a) => a.tournee + a.signataire + a.heure).join() === 'T2B10:00,T1A9:00');
 test('arrêt reporté : non livré', A([T('T1', '2026-12-10', { statut: 'reporté', heure: '9:00' })], '#9').etat === 'non_livre');
 test('autre commande, stops absents ou mal formés : absent', A([T('T1', 'x', { cmdId: '#99', statut: 'livré' }), { id: 'T3' }, null, { stops: [null] }], '#9').etat === 'absent' && A(null, '#9').etat === 'absent');
 
@@ -47,11 +50,14 @@ test('plusieurs produits : tous listés avec leur quantité, sans prix de ligne'
 test('GLS sans numéro de suivi : « non enregistré »', /non enregistré/.test(cell(G(cg, Object.assign({}, bg, { tracking_transporteur: null })), 'N° de suivi')));
 const ci = { id: '#2002', client: 'B', produit: 'Lit', qte: 1, prix: 0 };
 const bi = { statut: 'livré', transporteur: 'RANOU', sms_envoyes: [] };
-let hi = G(ci, bi, { arretEtat: 'livre', arret: { tournee: 'T1', date: '2026-12-10', livreur: 'R', signataire: 'M. D', heure: '14:32' } });
-test('Île-de-France : signataire, heure, date', cell(hi, 'Nom du signataire') === 'M. D' && cell(hi, 'Heure de la signature') === '14:32' && cell(hi, 'Date de la tournée') === '10/12/2026' && !/Transport GLS/.test(hi));
+let hi = G(ci, bi, { arretEtat: 'livre', arrets: [{ tournee: 'T1', date: '2026-12-10', livreur: 'R', statut: 'livré', signataire: 'M. D', heure: '14:32' }] });
+test('Île-de-France : signataire, heure, date', cell(hi, 'Nom du signataire') === 'M. D' && cell(hi, 'Heure de la signature') === '14:32' && cell(hi, 'Date de la tournée') === '10/12/2026' && !/Transport GLS|Plusieurs passages|<th>Passage</.test(hi));
+const h2 = G(ci, bi, { arretEtat: 'livre', arrets: deux }), blocs = h2.split('<th>Passage</th>').slice(1);
+test('deux livraisons : la plus récente dite non signée, l\'ancienne signature reste dans son passage', blocs.length === 2 && /1 sur 2 \(le plus récent\)/.test(blocs[0]) && /12\/12\/2026/.test(blocs[0]) && (blocs[0].match(/non enregistré</g) || []).length === 2 && /2 sur 2</.test(blocs[1]) && /10\/12\/2026/.test(blocs[1]) && cell(blocs[1], 'Nom du signataire') === 'A' && /ne vaut que pour son passage/.test(h2));
+test('passage reporté : statut affiché, aucune ligne de signature', (() => { const z = G(ci, bi, { arretEtat: 'non_livre', arrets: [{ tournee: 'T1', date: '2026-12-10', statut: 'reporté' }] }); return cell(z, 'Statut du passage') === 'reporté' && !/Nom du signataire/.test(z); })());
 test('image, photo et GPS non enregistrés : écrit dans le document, imprimé aussi', /<div class="vide"[^>]*>Non enregistrés dans l\'appli : image de la signature, photo de livraison, position GPS/.test(hi) && !/class="interne"/.test(hi));
 test('numéro de colis malveillant : lien inoffensif', !/<script|href="[^"]*"[^ >]/.test(G(cg, Object.assign({}, bg, { tracking_transporteur: '"><script>x' }))));
-test('sans signature : « non enregistré » pour nom ET heure', ['Nom du signataire', 'Heure de la signature'].every((k) => /non enregistré/.test(cell(G(ci, bi, { arretEtat: 'livre', arret: { signataire: '', heure: '', date: '2026-12-10' } }), k))));
+test('sans signature : « non enregistré » pour nom ET heure', ['Nom du signataire', 'Heure de la signature'].every((k) => /non enregistré/.test(cell(G(ci, bi, { arretEtat: 'livre', arrets: [{ statut: 'livré', signataire: '', heure: '', date: '2026-12-10' }] }), k))));
 hi = G(ci, bi, { arretEtat: 'erreur', smsErreur: true });
 test('lectures impossibles : dites comme telles, jamais « aucun »', /LECTURE IMPOSSIBLE des tournées/.test(hi) && /LECTURE IMPOSSIBLE des messages/.test(hi) && !/Aucun/.test(hi));
 test('anciens messages : limite écrite avec ET sans message', [hg, G(ci, bi, { arretEtat: 'absent' })].every((x) => /liste peut être partielle/.test(x)));
@@ -83,7 +89,7 @@ async function ouvrir(o) {
   o = await ouvrir(Object.assign({}, bon, { commandes: 'panne' }));
   test('panne : « lecture impossible », aucun dossier', /Lecture impossible/.test(o.sortie) && !/introuvable/.test(o.sortie) && /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { tournees: Array.from({ length: 21 }, (_, i) => T('T' + i, '2026-12-10', { statut: 'reporté' })) }));
-  test('21 tournées lues, aucune livrée : constat limité aux tournées lues', /toutes les tournées/.test(o.sortie) && /parmi les tournées lues/.test(o.sortie) && !/mais aucun n'est marqué livré/.test(o.sortie));
+  test('21 tournées lues, aucune livrée : constat limité aux tournées lues', /toutes les tournées/.test(o.sortie) && /parmi les tournées lues/.test(o.sortie) && !/mais aucun n'est marqué livré|sur 21/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { sms_historique: { message: 'x' } }));
   test('réponse mal formée : lecture impossible', /LECTURE IMPOSSIBLE des messages/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { sms_historique: Array.from({ length: 51 }, () => ({ type_sms: 'zz', statut: 'envoyé', heure: '1' })) }));
@@ -93,6 +99,6 @@ async function ouvrir(o) {
   o = await ouvrir(Object.assign({}, bon, { role: 'livreur' }));
   test('livreur : rien ne s\'ouvre', o.fen === 0 && o.urls.length === 0);
   test('bouton « Preuve » de la fiche caché au livreur', /role !== 'livreur' \? '<button onclick="dossierPreuveOuvrir\(/.test(html));
-  if (process.argv[2]) fs.writeFileSync(process.argv[2], hg);
+  if (process.argv[2]) fs.writeFileSync(process.argv[2], h2);
   console.log('\n' + ok + ' réussis, ' + ko + ' en échec'); process.exit(ko ? 1 : 0);
 })();
