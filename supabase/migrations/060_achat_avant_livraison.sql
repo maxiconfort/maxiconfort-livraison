@@ -11,7 +11,7 @@
 -- Les achats existants ne changent pas. Fonctions redéfinies À L'IDENTIQUE sauf « or interne.l060_avance(…) » : interne.l041_piece_json,
 -- interne.l044_camion_libres ; et, pour qu'un achat encore PRÉVU ne soit pas payé en plus de l'achat en avance : interne.l044_preparer
 -- (058), public.liv_liste_matin (044). Retour arrière : rejouer la 058 et la 059, la seule fonction liv_liste_matin de la 044, puis
--- retirer les cinq fonctions liv_achat_avance*.
+-- retirer les cinq fonctions liv_achat_avance* et interne.l060_unite.
 -- À appliquer APRÈS la 059, en une transaction.
 
 alter table public.achats_fournisseur alter column piece_id drop not null;
@@ -93,10 +93,19 @@ returns setof public.stock_camion language sql stable security definer set searc
    order by (s.achat_id is null), s.charge_at, s.id $$;
 revoke all on function interne.l044_camion_libres(text, text, text) from public, anon, authenticated;
 
+-- PREMIÈRE unité libre du camion, dans l'ordre où le « Livré » les prend ; p_pris : unités déjà attribuées par la liste du matin
+-- ({identifiant : nombre}) ; p_avance : seulement une unité achetée en avance. UNE règle pour le « Livré » et la liste du matin.
+create or replace function interne.l060_unite(p_produit text, p_libelle text, p_livreur text, p_pris jsonb, p_avance boolean) returns uuid
+language sql stable security definer set search_path = public, interne, pg_catalog as $$
+  select l.id from interne.l044_camion_libres(p_produit, p_libelle, p_livreur) with ordinality as l
+   where coalesce(l.quantite, 1) - coalesce((p_pris ->> l.id::text)::integer, 0) >= 1 and (not p_avance or interne.l060_avance(l.achat_id))
+   order by l.ordinality limit 1 $$;
+revoke all on function interne.l060_unite(text, text, text, jsonb, boolean) from public, anon, authenticated;
+
 -- « Livré » : pièce déjà déclarée « fournisseur » avec un achat encore PRÉVU (058, à l'identique sauf ce cas)
 create or replace function interne.l044_preparer(p_cmd text) returns jsonb
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare c record; v_emp text; v_hb jsonb; p record; v_res jsonb := '[]'::jsonb; v_r jsonb; v_liste jsonb; v_choix text;
+declare c record; v_emp text; v_hb jsonb; p record; v_res jsonb := '[]'::jsonb; v_r jsonb; v_liste jsonb; v_choix text; v_u uuid; v_av bigint;
 begin
   select id, lignes, produit, qte, livreur into c from public.commandes where id = p_cmd for update;
   if not found then return jsonb_build_object('ok', false, 'erreur', 'commande_introuvable'); end if;
@@ -135,10 +144,25 @@ begin
       v_choix := interne.l044_declarer(p.id, c.livreur);
     elsif p.provenance = 'fournisseur' and exists (select 1 from public.achats_fournisseur a where a.id = p.achat_id and a.statut = 'prevu') then
       -- 060 : article DÉJÀ ACHETÉ EN AVANCE dans le camion de ce livreur : il passe avant l'achat prévu, qui est annulé (jamais payé en plus)
-      if exists (select 1 from interne.l044_camion_libres(p.produit_id, p.libelle, c.livreur) l where interne.l060_avance(l.achat_id)) then
-        v_choix := interne.l044_declarer(p.id, c.livreur);
+      -- L'unité achetée en avance est choisie explicitement, puis attribuée à la pièce ; l'achat prévu n'est annulé qu'ENSUITE. Unité prise
+      -- entre-temps : une autre (trois essais) ; aucune : rien n'est annulé, l'achat prévu est payé comme avant.
+      v_av := null;
+      for v_essai in 1..3 loop
+        v_u := interne.l060_unite(p.produit_id, p.libelle, c.livreur, '{}'::jsonb, true);
+        exit when v_u is null;
+        perform interne.l041_camion_fonction(true);
+        update public.stock_camion set utilise_par_piece = p.id, reservee_une_fois = true
+         where id = v_u and status = 'en_camion' and utilise_par_piece is null returning achat_id into v_av;
+        exit when v_av is not null;
+      end loop;
+      if v_av is not null then
+        update public.commande_pieces set provenance = 'camion', origine = 'fournisseur', fournisseur_id = null, achat_id = null,
+               stock_camion_id = v_u, stock_camion_demande = v_u,
+               declare_par = 'auto:' || interne.l041_acteur(), declare_at = now() where id = p.id;
         update public.achats_fournisseur set statut = 'annule' where id = p.achat_id and statut = 'prevu';
-        perform interne.l041_journal('achat_prevu_remplace_avance', c.id, p.id, p.achat_id, null, jsonb_build_object('choix', v_choix));
+        v_choix := 'camion';
+        perform interne.l041_journal('achat_prevu_remplace_avance', c.id, p.id, p.achat_id, null,
+          jsonb_build_object('choix', v_choix, 'achat_avance', v_av, 'stock_camion_id', v_u));
       else
         perform interne.l044_payer(p.achat_id, p.libelle);   -- achat prévu par l'ancienne appli : payé automatiquement
         v_choix := 'fournisseur_paye';
@@ -163,6 +187,7 @@ create or replace function public.liv_liste_matin(p_tournee_id text) returns jso
 language plpgsql stable security definer set search_path = public, interne, pg_catalog as $$
 declare t record; s record; c record; p record; ch record; a record; v_cmds text[]; v_src text; v_fid bigint; v_fnom text; v_fadr text;
   v_lignes jsonb := '[]'::jsonb; v_role text := public.session_role(); v_emp text; v_k text;
+  v_pris jsonb := '{}'::jsonb; v_u uuid;   -- 060 : les mêmes, unité par unité (ordinaire ou achetée en avance)
   v_cam jsonb := '{}'::jsonb;        -- unités du camion attribuées par la liste (pas encore réservées en base), par produit
   v_dep jsonb := '{}'::jsonb;        -- unités du dépôt attribuées aux ARRÊTS PRÉCÉDENTS (calculées ou déjà déclarées)
   v_depc jsonb;                      -- unités du dépôt calculées pour la commande en cours (non déclarées)
@@ -198,17 +223,19 @@ begin
     if exists (select 1 from public.commande_pieces q where q.cmd_id = c.id) and not exists (select 1 from public.commande_pieces q where q.cmd_id = c.id and q.empreinte <> v_emp) then
       for p in select q.id, q.produit_id, q.libelle, q.provenance, q.achat_id, q.livraison from public.commande_pieces q
                 where q.cmd_id = c.id and q.livraison is null order by q.id loop
-        v_fid := null; v_fnom := null; v_fadr := null; v_src := null;
+        v_fid := null; v_fnom := null; v_fadr := null; v_src := null; v_u := null;
         select x.id, x.statut, x.fournisseur_id, f.nom, f.adresse into a
           from public.achats_fournisseur x left join public.fournisseurs f on f.id = x.fournisseur_id where x.id = p.achat_id;
         if p.provenance = 'camion' or (p.provenance = 'fournisseur' and a.id is not null and a.statut = 'paye') then
           v_src := 'camion';                                         -- unité réservée, ou article déjà acheté et payé
-        elsif p.provenance = 'fournisseur' and a.id is not null and a.statut = 'prevu'   -- 060 : déjà acheté en avance (même règle que la préparation)
-              and (select count(*) from interne.l044_camion_libres(p.produit_id, p.libelle, c.livreur) l where interne.l060_avance(l.achat_id))
-                  - coalesce((v_cam ->> coalesce(p.produit_id, ''))::integer, 0) >= 1 then
-          v_src := 'camion'; v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1);
         elsif p.provenance = 'fournisseur' and a.id is not null and a.statut = 'prevu' then
-          v_src := 'acheter'; v_fid := a.fournisseur_id; v_fnom := a.nom; v_fadr := a.adresse;   -- payé au « livré » (préparation)
+          v_u := interne.l060_unite(p.produit_id, p.libelle, c.livreur, v_pris, true);   -- 060 : déjà acheté en avance (même règle que la préparation)
+          if v_u is not null then
+            v_src := 'camion'; v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1);
+            v_pris := v_pris || jsonb_build_object(v_u, coalesce((v_pris ->> v_u::text)::integer, 0) + 1);
+          else
+            v_src := 'acheter'; v_fid := a.fournisseur_id; v_fnom := a.nom; v_fadr := a.adresse;   -- payé au « livré » (préparation)
+          end if;
         elsif p.provenance in ('depot', 'tampon') then
           v_src := 'depot';
           if p.produit_id is not null then v_depd := v_depd || jsonb_build_object(p.produit_id, coalesce((v_depd ->> p.produit_id)::integer, 0) + 1); end if;
@@ -221,7 +248,11 @@ begin
             - (select count(*) from public.commande_pieces q2 where q2.cmd_id = c.id and q2.produit_id = p.produit_id
                  and q2.livraison is null and q2.provenance in ('depot', 'tampon'))::integer, v_cmds);   -- celles de c : déjà dans l044_dispo
           v_src := ch.source; v_fid := ch.fournisseur_id; v_fnom := ch.nom; v_fadr := ch.adresse;
-          if v_src = 'camion' then v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1); end if;
+          if v_src = 'camion' then
+            v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1);
+            v_u := interne.l060_unite(p.produit_id, p.libelle, c.livreur, v_pris, false);   -- 060 : celle que le « Livré » prendra
+            if v_u is not null then v_pris := v_pris || jsonb_build_object(v_u, coalesce((v_pris ->> v_u::text)::integer, 0) + 1); end if;
+          end if;
           if v_src = 'depot' then v_depc := v_depc || jsonb_build_object(p.produit_id, coalesce((v_depc ->> p.produit_id)::integer, 0) + 1); end if;
         end if;
         v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
@@ -239,7 +270,11 @@ begin
             + coalesce((v_decl ->> coalesce(p.produit_id, ''))::integer, 0)
             - (select count(*) from public.commande_pieces q2 where q2.cmd_id = c.id and q2.produit_id = p.produit_id
                  and q2.livraison is null and q2.provenance in ('depot', 'tampon'))::integer, v_cmds);   -- celles de c : déjà dans l044_dispo
-        if ch.source = 'camion' then v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1); end if;
+        if ch.source = 'camion' then
+          v_cam := v_cam || jsonb_build_object(p.produit_id, coalesce((v_cam ->> p.produit_id)::integer, 0) + 1);
+          v_u := interne.l060_unite(p.produit_id, p.libelle, c.livreur, v_pris, false);   -- 060
+          if v_u is not null then v_pris := v_pris || jsonb_build_object(v_u, coalesce((v_pris ->> v_u::text)::integer, 0) + 1); end if;
+        end if;
         if ch.source = 'depot' then v_depc := v_depc || jsonb_build_object(p.produit_id, coalesce((v_depc ->> p.produit_id)::integer, 0) + 1); end if;
         v_lignes := v_lignes || jsonb_build_array(jsonb_build_object('cmd_id', c.id, 'client', c.client, 'produit_id', p.produit_id,
           'libelle', p.libelle, 'source', ch.source, 'fournisseur_id', ch.fournisseur_id, 'fournisseur', ch.nom, 'adresse', ch.adresse));

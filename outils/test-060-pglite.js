@@ -243,6 +243,44 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('sans achat en avance : achat prévu payé comme avant, une dépense', e === null && p.provenance === 'fournisseur' && p.achat_id === pp2.achat_id && (await un(P, 'select statut from public.achats_fournisseur where id = $1', [pp2.achat_id])).statut === 'paye' && (await deps()).length === np0[0] + 1 && (await nAchats()) === np0[1] + 1, { e, p });
   await cmd('#P4', 'pn', 1, 'Livreur-B'); await prevoir('#P4'); await prevoir('#P3'); await acheter('livreur', 'cle-prevu-0002', 'pn', 81); const np1 = await deps(); await livrer('#P4');
   test('achat en avance d’un AUTRE livreur : jamais utilisé', (await camion()) === 1 && (await pieces('#P4'))[0].provenance === 'fournisseur' && (await deps()).length === np1.length + 1);
+  console.log('\n14. DANS LE CAMION : UN ARTICLE ORDINAIRE PLUS ANCIEN ET LE MÊME ACHETÉ EN AVANCE');
+  // chaque scénario : arrêts dans l'ordre, « prevu » (déclaré fournisseur, achat prévu) ou « libre » (pas déclaré) ; la liste du matin est lue
+  // AVANT, puis tout est livré : pour chaque arrêt, « camion » ou « acheter » doit être le même des deux côtés
+  let ns = 0;
+  const scenario = async (nom, avances, ordinaires, arrets, attendu) => {
+    ns++; const S = '#S' + ns, ids = arrets.map((_, i) => S + 'x' + i);
+    await q(P, "update public.stock_camion set status = 'retourne_depot' where status = 'en_camion' and utilise_par_piece is null and achat_id is null"); await q(P, "delete from public.stock_camion where status = 'en_camion' and utilise_par_piece is null");
+    await q(P, "update public.produits set stock = 0 where id = 'pn'");
+    // ordinaire « paye » : acheté pour une autre commande, non livré, gardé dans le camion ; « simple » : article du dépôt gardé d'hier
+    for (let i = 0; i < ordinaires.length; i++) {
+      let ach = null;
+      if (ordinaires[i] === 'paye') { const o = S + 'o' + i; await cmd(o, 'pn'); await rpc('admin', 'public.drop_pieces($1)', [o]); const pc = (await pieces(o))[0];
+        ach = (await un(P, "insert into public.achats_fournisseur (piece_id, cmd_id, fournisseur_id, livreur, prix_prevu_ht, montant_paye_ht, montant_paye_ttc, tva_pct, mode, statut, paye_at) values ($1, $2, $3, 'Livreur-A', 78, 78, 93.6, 20, 'especes', 'paye', now() - interval '1 day') returning id", [pc.id, o, F1])).id; }
+      await q(P, "insert into public.stock_camion (livreur, produit_libelle, produit_id, quantite, charge_at, charge_par, status, achat_id) values ('Livreur-A', 'x', 'pn', 1, now() - interval '1 day' - interval '1 hour', 'test', 'en_camion', $1)", [ach]);
+    }
+    const av = []; for (let i = 0; i < avances; i++) av.push(Number((await acheter('livreur', 'cle-scen-' + ns + '-' + i + '-abc', 'pn', 81)).achats[0].achat));
+    for (const x of ids) await cmd(x, 'pn');
+    await q(P, "update public.tournees set stops = $1::jsonb where id = 'T-AUJ'", [JSON.stringify(ids.map((x) => ({ cmdId: x })))]);
+    const prev = {}; for (let i = 0; i < ids.length; i++) if (arrets[i] === 'prevu') prev[ids[i]] = (await prevoir(ids[i]))[1].achat_id;
+    const z = await rpc('admin', "public.liv_liste_matin('T-AUJ')"), dans = (g, x) => (g || []).some((y) => (y.commandes || (y.articles || []).flatMap((w) => w.commandes)).includes(x));
+    const matinL = ids.map((x) => dans(z.camion, x) ? 'camion' : dans(z.acheter, x) ? 'acheter' : '?');
+    const dn = (await deps()).length, errs = [], reel = [], unites = [], annules = [];
+    for (const x of ids) { errs.push(await livrer(x)); const pc = (await pieces(x))[0]; reel.push(pc.provenance === 'camion' ? 'camion' : 'acheter');
+      const u = pc.stock_camion_id ? await un(P, 'select achat_id from public.stock_camion where id = $1', [pc.stock_camion_id]) : null; unites.push(!u ? 'achat' : av.includes(Number(u.achat_id)) ? 'avance' : 'ordinaire');
+      if (prev[x]) annules.push((await un(P, 'select statut from public.achats_fournisseur where id = $1', [prev[x]])).statut); }
+    const achats = reel.filter((y) => y === 'acheter').length;
+    test(nom, errs.every((y) => y === null) && matinL.join() === reel.join() && unites.join() === attendu && (await deps()).length === dn + achats && annules.join() === arrets.map((y, i) => y === 'prevu' ? (unites[i] === 'avance' ? 'annule' : 'paye') : '').filter(Boolean).join(), { errs, matinL, reel, unites, annules });
+  };
+  await scenario('achat prévu : l’article acheté en avance est pris, pas l’ordinaire plus ancien', 1, ['paye'], ['prevu'], 'avance');
+  await scenario('… même chose si l’ordinaire vient du dépôt', 1, ['simple'], ['prevu'], 'avance');
+  await scenario('ordinaire puis avance sur deux arrêts : rien à acheter, le matin comme au « Livré »', 1, ['paye'], ['libre', 'prevu'], 'ordinaire,avance');
+  await scenario('… dans l’autre ordre aussi', 1, ['paye'], ['prevu', 'libre'], 'avance,ordinaire');
+  await scenario('trois arrêts, un seul article en avance : le second achat prévu reste à acheter et est payé', 1, ['paye'], ['prevu', 'prevu', 'libre'], 'avance,achat,ordinaire');
+  await scenario('article en avance pris par un arrêt précédent : l’achat prévu n’est pas annulé, il est payé', 1, [], ['libre', 'prevu'], 'avance,achat');
+  await scenario('deux en avance, un ordinaire, trois arrêts', 2, ['paye'], ['prevu', 'libre', 'prevu'], 'avance,ordinaire,avance');
+  await scenario('seulement un article ordinaire : achat prévu payé comme avant', 0, ['paye'], ['prevu'], 'achat');
+  await scenario('ordinaire du dépôt, arrêts mélangés : mêmes réponses des deux côtés', 1, ['simple'], ['libre', 'prevu', 'libre'], 'avance,achat,ordinaire');
+
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ERREUR DU BANC 060 : ' + (e && e.stack || e)); process.exit(1); });
