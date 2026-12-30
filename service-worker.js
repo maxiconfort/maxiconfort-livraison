@@ -1,3 +1,4 @@
+// v7.5.253 - Fiche commande : bouton « Preuve », dossier de livraison a imprimer (lecture seule)
 // v7.5.252 - Tableau de bord : alertes repliees dans un bloc « A traiter », couleurs reduites a un point
 // v7.5.250 - Encaissements : dropshipping en gris, plus compte en rupture (comme la page Stock)
 // v7.5.249 - Page Stock : barres de stock comme sur Encaissements
@@ -103,7 +104,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-252';
+const CACHE_VERSION = 'maxiconfort-v7-5-253';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)
