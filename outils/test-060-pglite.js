@@ -221,6 +221,28 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     const v = c.indexOf('from public.stock_camion where achat_id = p_achat for update'); test('correction : article du camion verrouillé AVANT l’achat (retour au dépôt simultané)', v > 0 && v < c.indexOf('from public.achats_fournisseur where id = p_achat for update')); }
   await q(P, 'update public.stock_tampon_lots set quantite_restante = 0'); r = await corriger('admin', RD, 88); lt = await lot();
   test('… déjà ressorti du dépôt : correction refusée, rien ne change', r.erreur === 'article_sorti_du_depot' && lt.prix === 77 && Number((await deps("where id = 'auto-" + RD + "'"))[0].montant) === 77, { r, lt });
+
+  console.log('\n13. PIÈCE DÉJÀ DÉCLARÉE « FOURNISSEUR », ACHAT ENCORE PRÉVU');
+  await q(P, "update public.stock_camion set status = 'vendu' where status = 'en_camion' and utilise_par_piece is null").catch(() => q(P, "delete from public.stock_camion where status = 'en_camion' and utilise_par_piece is null"));
+  await q(P, "update public.produits set stock = 0 where id = 'pn'");
+  for (const x of ['#P1', '#P2', '#P3']) await cmd(x, 'pn');
+  await q(P, "update public.tournees set stops = $1::jsonb where id = 'T-AUJ'", [JSON.stringify(['#P1', '#P2', '#P3'].map((x) => ({ cmdId: x })))]);
+  const prevoir = async (x) => { await rpc('admin', 'public.drop_pieces($1)', [x]); const pc = (await pieces(x))[0]; const z = await rpc('admin', "public.drop_declarer($1, 'fournisseur', $2, null)", [pc.id, F1]); return [z, (await pieces(x))[0]]; };
+  const matinP = async () => { const z = await rpc('admin', "public.liv_liste_matin('T-AUJ')"); return [(z.camion || []).reduce((n, g) => n + Number(g.qte), 0), (z.acheter || []).reduce((n, g) => n + g.articles.reduce((m, y) => m + Number(y.qte), 0), 0)].join('/'); };
+  const [z1, pp1] = await prevoir('#P1'), [z2, pp2] = await prevoir('#P2');
+  const prevuAvant = await un(P, 'select statut from public.achats_fournisseur where id = $1', [pp1.achat_id]);
+  test('situation : deux pièces « fournisseur », achats prévus', z1.ok && z2.ok && prevuAvant && prevuAvant.statut === 'prevu' && pp2.achat_id !== null, { z1, z2, prevuAvant });
+  const mAvant = await matinP(); r = await acheter('livreur', 'cle-prevu-0001', 'pn', 81); const AV = r.achats && r.achats[0].achat, mApres = await matinP();
+  test('liste du matin : un article déjà acheté sort de la liste « à acheter », un seul', r.ok && mAvant === '0/3' && mApres === '1/2', { r, mAvant, mApres });
+  const np0 = [(await deps()).length, await nAchats()]; e = await livrer('#P1'); p = (await pieces('#P1'))[0];
+  test('« Livré » : article acheté en avance utilisé, aucune dépense ni achat de plus', e === null && p.provenance === 'camion' && Number(p.cout_ht) === 81 && (await deps()).length === np0[0] && (await nAchats()) === np0[1], { e, p });
+  test('… une seule unité consommée, celle de cet achat', (await camion()) === 0 && String((await un(P, 'select utilise_par_piece as u from public.stock_camion where achat_id = $1', [AV])).u) === String(p.id));
+  test('… achat prévu annulé, avec trace, sans dépense', (await un(P, 'select statut from public.achats_fournisseur where id = $1', [pp1.achat_id])).statut === 'annule' && (await nb("public.drop_journal where action = 'achat_prevu_remplace_avance' and cmd_id = '#P1'")) === 1 && (await deps("where id = 'auto-" + pp1.achat_id + "'")).length === 0);
+  await livrer('#P1'); test('rejeu : sans effet', (await deps()).length === np0[0] && (await nAchats()) === np0[1] && (await camion()) === 0 && (await nb("public.drop_journal where action = 'achat_prevu_remplace_avance'")) === 1);
+  e = await livrer('#P2'); p = (await pieces('#P2'))[0];
+  test('sans achat en avance : achat prévu payé comme avant, une dépense', e === null && p.provenance === 'fournisseur' && p.achat_id === pp2.achat_id && (await un(P, 'select statut from public.achats_fournisseur where id = $1', [pp2.achat_id])).statut === 'paye' && (await deps()).length === np0[0] + 1 && (await nAchats()) === np0[1] + 1, { e, p });
+  await cmd('#P4', 'pn', 1, 'Livreur-B'); await prevoir('#P4'); await prevoir('#P3'); await acheter('livreur', 'cle-prevu-0002', 'pn', 81); const np1 = await deps(); await livrer('#P4');
+  test('achat en avance d’un AUTRE livreur : jamais utilisé', (await camion()) === 1 && (await pieces('#P4'))[0].provenance === 'fournisseur' && (await deps()).length === np1.length + 1);
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ERREUR DU BANC 060 : ' + (e && e.stack || e)); process.exit(1); });
