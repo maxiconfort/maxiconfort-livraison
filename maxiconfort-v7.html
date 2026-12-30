@@ -25118,7 +25118,7 @@ async function dossierPreuveOuvrir(cmdId) {
   var c = res[0] && res[0][0] ? res[0][0] : null;
   if (!c) {   // panne, session expirée ou commande supprimée : aucun dossier plutôt qu'un dossier faux
     win.document.open();
-    win.document.write('<p style="font-family:Arial;padding:20px"><b>Commande illisible dans la base (réseau ou connexion expirée).</b><br>Aucun dossier créé : reconnectez-vous puis réessayez.</p>');
+    win.document.write('<p style="font-family:Arial;padding:20px"><b>' + (res[0] ? 'Commande introuvable dans la base : supprimée, ou connexion expirée.' : 'Lecture impossible de la commande : problème de réseau ou d\'accès.') + '</b><br>Aucun dossier créé. Reconnectez-vous puis réessayez.</p>');
     win.document.close(); return;
   }
   var ar = res[1] ? dossierPreuveArret(res[1], cmdId) : { arret: null, etat: 'erreur' };

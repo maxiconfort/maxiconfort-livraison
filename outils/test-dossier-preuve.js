@@ -79,9 +79,9 @@ async function ouvrir(o) {
   o = await ouvrir(Object.assign({}, bon, { tournees: 'panne', sms_historique: 403 }));
   test('panne réseau et accès refusé : alertes', /LECTURE IMPOSSIBLE des tournées/.test(o.sortie) && /LECTURE IMPOSSIBLE des messages/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { commandes: [] }));
-  test('commande non rendue par la base (session expirée, supprimée) : aucun dossier', /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
+  test('commande non rendue par la base (session expirée, supprimée) : « introuvable », aucun dossier', /Commande introuvable/.test(o.sortie) && !/Lecture impossible/.test(o.sortie) && /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { commandes: 'panne' }));
-  test('commande illisible (panne) : aucun dossier', /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
+  test('panne : « lecture impossible », aucun dossier', /Lecture impossible/.test(o.sortie) && !/introuvable/.test(o.sortie) && /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { tournees: Array.from({ length: 21 }, (_, i) => T('T' + i, '2026-12-10', { statut: 'reporté' })) }));
   test('21 tournées lues : liste annoncée incomplète', /toutes les tournées/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { sms_historique: { message: 'x' } }));
