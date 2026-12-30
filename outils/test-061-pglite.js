@@ -76,7 +76,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await q('admin', "insert into public.fournisseurs (nom, adresse) values ('Fournisseur fictif', '1 rue Fictive')");
   await q('admin', "insert into public.fournisseur_prix (produit_id, fournisseur_id, prix_achat_ht) select 'som', id, 50 from public.fournisseurs");
   const J0 = (await un(P, "select to_char((now() at time zone 'Europe/Paris')::date, 'YYYY-MM-DD') as d")).d;
-  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T1', 'Livreur-A', $1, 'en cours', $2::jsonb)", [J0, JSON.stringify(['#O1', '#SAV1', '#SAV2', '#SAV3', '#SAV4', '#SAV5', '#SAV6', '#O4'].map((c) => ({ cmdId: c })))]);
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T1', 'Livreur-A', $1, 'en cours', $2::jsonb)", [J0, JSON.stringify(['#O1', '#SAV1', '#SAV2', '#SAV3', '#SAV4', '#SAV5', '#SAV6', '#O4', '#O5', '#SAV8', '#SAV9'].map((c) => ({ cmdId: c })))]);
   const cmd = (id, lignes, origine, ref, st, prod) => q(P, "insert into public.commandes (id, client, lignes, produit, prix, livreur, transporteur, statut, date_livraison, paie, stpaie, origine, ref_marketplace) values ($1, 'Client fictif', $2::jsonb, $6, 0, 'Livreur-A', 'RANOU', $5, $3, 'CB', 'Payé', $4, $7)", [id, JSON.stringify(lignes || []), J0, origine || 'Site', st || 'en-route', prod || 'x', ref || null]);
   const statut = (id, st) => echec('admin', 'update public.commandes set statut = $2 where id = $1', [id, st]);
   const reprenables = async (o) => Object.fromEntries((await rpc('admin', 'public.liv_sav_reprenables($1)', [o])).articles.map((a) => [a.produit_id || a.libelle, [a.livre, a.reste]]));
@@ -164,6 +164,15 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   a = await reprenables('#O4'); test('livrée en partie : seulement l’article reçu', e === null && JSON.stringify(a) === JSON.stringify({ mat: [1, 1] }), { e, a });
   await q(P, "update public.commande_pieces set livraison = 'non_livree' where cmd_id = '#O4'");
   test('« livré » mais toutes les pièces déclarées non livrées : rien à reprendre, liste refusée', Object.keys(await reprenables('#O4')).length === 0 && (await enreg('#SAV7', '#O4', [A('mat', 1)])).erreur === 'quantite_superieure_livree');
+
+  console.log('\n8 ter. SAV ANNULÉ, QUANTITÉ REPRISE PAR UN AUTRE SAV, PUIS ROUVERT');
+  await cmd('#O5', [{ produitId: 'mat', produit: 'Matelas fictif', qte: 1 }]); e = await statut('#O5', 'livré');
+  await cmd('#SAV8', [], 'SAV - Reprise', '#O5'); await cmd('#SAV9', [], 'SAV - Reprise', '#O5');
+  await enreg('#SAV8', '#O5', [A('mat', 1)]); await statut('#SAV8', 'annulé'); r = await enreg('#SAV9', '#O5', [A('mat', 1)]);
+  await statut('#SAV8', 'en-route'); await statut('#SAV8', 'livré'); await statut('#SAV9', 'livré');
+  const i8 = (await lire('#SAV8'))[0].id, i9 = (await lire('#SAV9'))[0].id, sm = await stock('mat'), d9 = await decider(i9, 'bon', 1, 'cle-rouvre-09'), d8 = await decider(i8, 'bon', 1, 'cle-rouvre-08');
+  test('un seul article livré : un seul retour en stock, même avec deux SAV', e === null && r.ok && d9.ok && d8.erreur === 'quantite_superieure_livree' && (await stock('mat')) === sm + 1, { e, r, d9, d8 });
+  test('… « Abîmé » refusé aussi, « Pas repris » possible', (await decider(i8, 'abime', 1, 'cle-rouvre-0a')).erreur === 'quantite_superieure_livree' && (await decider(i8, 'non_repris', 1, 'cle-rouvre-0b')).ok === true);
 
   console.log('\n9. RETOUR ARRIÈRE ÉCRIT EN TÊTE');
   const m061 = lireMigration('061_sav_reprises.sql').replace(/\r/g, ''), arr = m061.slice(m061.indexOf('--   begin;'), m061.indexOf('--   commit;')).split('\n').slice(1).map((l) => l.replace(/^--/, '')).join('\n');

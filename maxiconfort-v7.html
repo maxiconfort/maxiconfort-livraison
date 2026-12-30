@@ -15558,7 +15558,7 @@ function savReprisesRelancer() {
     savReprisesEnvoyer(id).then(function(x) { if (x.indexOf('refus:') === 0) toast('⛔ ' + id + ' : liste à reprendre refusée — ' + savMessage(x.slice(6)), 'err'); });
   });
 }
-var SAV_ERREURS = { quantite_superieure_livree: 'plus d\'articles à reprendre que d\'articles livrés (autre SAV sur cette commande ?)', liste_deja_enregistree: 'une autre liste est déjà enregistrée', sav_annule: 'SAV annulé',
+var SAV_ERREURS = { quantite_superieure_livree: 'plus d\'articles repris que d\'articles livrés (autre SAV sur cette commande ?)', liste_deja_enregistree: 'une autre liste est déjà enregistrée', sav_annule: 'SAV annulé',
   decision_annulee: 'ce choix avait été enregistré puis annulé : recommencez', sav_pas_livre: 'le SAV doit être « livré »', quantite_superieure_reste: 'quantité déjà décidée', stock_insuffisant: 'plus assez de stock pour annuler ce retour', motif_requis: 'motif obligatoire (5 caractères au moins)',
   produit_compose: 'produit devenu un ensemble : corrigez le stock à la main', produit_introuvable: 'produit absent du catalogue', quantite_invalide: 'quantité invalide', droits_insuffisants: 'réservé au bureau', origine_differente: 'commande d\'origine différente' };
 function savMessage(code) { return SAV_ERREURS[code] || dropMessageErreur({ erreur: code }); }
