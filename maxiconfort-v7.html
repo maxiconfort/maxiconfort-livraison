@@ -25035,6 +25035,7 @@ function dossierPreuveArret(lignes, cmdId) {
   return { arret: trouve, etat: trouve ? 'livre' : (vu ? 'non_livre' : 'absent') };
 }
 
+// c = la commande telle que RELUE EN BASE à l'instant (noms de colonnes), jamais la copie en mémoire de l'appli, qui peut dater.
 function dossierPreuveHtml(c, extra) {
   extra = extra || {};
   var e = litigeEsc;
@@ -25042,12 +25043,12 @@ function dossierPreuveHtml(c, extra) {
   var jour = function(v) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || '')); return m ? m[3] + '/' + m[2] + '/' + m[1] : String(v || ''); };
   var ligne = function(k, v) { return '<tr><th>' + e(k) + '</th><td>' + (v === '' || v == null ? '<em class="vide">non enregistré</em>' : e(v)) + '</td></tr>'; };
   var alerte = function(t) { return '<div class="alerte">' + e(t) + '</div>'; };
-  var base = extra.base || null;
-  var statut = base ? base.statut : c.statut;
-  var tracks = String((base ? base.tracking_transporteur : (c.trackingTransporteur || c.tracking_transporteur)) || '').split(',').map(function(t){ return t.trim(); }).filter(Boolean);
-  var estGls = ((base ? base.transporteur : c.transporteur) || 'RANOU') === 'GLS';
+  var tracks = String(c.tracking_transporteur || '').split(',').map(function(t){ return t.trim(); }).filter(Boolean);
+  var estGls = suiviGetTransporteur(c) === 'GLS';   // même règle que l'écran Suivi (anciennes commandes : livreur « GLS »)
+  var lignes = (Array.isArray(c.lignes) ? c.lignes : []).filter(function(l){ return l && (l.produit || l.nom); });
+  var produits = lignes.length ? lignes.map(function(l){ return (l.qte || 1) + ' × ' + (l.produit || l.nom); }).join(' ; ') : (c.produit ? (c.qte || 1) + ' × ' + c.produit : '');
   var sms = Array.isArray(extra.sms) ? extra.sms : [];
-  var envoyes = Array.isArray(base && base.sms_envoyes) ? base.sms_envoyes.filter(function(x){ return x && typeof x === 'object'; }) : [];
+  var envoyes = Array.isArray(c.sms_envoyes) ? c.sms_envoyes.filter(function(x){ return x && typeof x === 'object'; }) : [];
   var etats = { livre: 'livré (selon le suivi GLS)', partiel: 'livraison partielle', retour: 'retour à l\'expéditeur', transit: 'en transit', non_pris_en_charge: 'non pris en charge', erreur: 'erreur de suivi' };
   var etat = function(v) { return v ? (etats[v] || v) : ''; };
   var h = '<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>Dossier preuve ' + e(c.id) + '</title>' +
@@ -25057,16 +25058,15 @@ function dossierPreuveHtml(c, extra) {
     '.imp{float:right;padding:9px 14px;border:0;border-radius:8px;background:#185FA5;color:#fff;font-weight:700;cursor:pointer}@media print{.imp,.interne{display:none}body{margin:0}}.interne{margin:8px 0;padding:8px 10px;border-left:4px solid #185FA5;background:#f3f6fa}</style></head><body>' +
     '<button class="imp" onclick="window.print()">Imprimer / PDF</button>' +
     '<h1>Dossier de livraison — ' + e(c.id) + '</h1><div style="color:#666">BMS / Maxiconfort.fr · édité le ' + e(quand(new Date())) + '</div>' +
-    (extra.baseErreur ? alerte('LECTURE IMPOSSIBLE de la commande (réseau ou accès) : dossier incomplet, le rouvrir avant de s\'en servir.') : '') +
-    (statut !== 'livré' ? alerte('Cette commande n\'est PAS marquée livrée dans l\'appli (statut : ' + (statut || 'inconnu') + ').') : '');
-  h += '<h2>Commande</h2><table>' + ligne('Client', c.client) + ligne('Produit', c.produit) + ligne('Quantité', c.qte) + ligne('Montant', c.prix != null && c.prix !== '' ? Number(c.prix).toFixed(2).replace('.', ',') + ' €' : '') +
-    ligne('Origine', c.origine) + ligne('Référence boutique', c.refMarketplace || c.ref_marketplace) + ligne('Date de commande', jour(c.dateCmd)) + '</table>' +
+    (c.statut !== 'livré' ? alerte('Cette commande n\'est PAS marquée livrée dans l\'appli (statut : ' + (c.statut || 'inconnu') + ').') : '');
+  h += '<h2>Commande</h2><table>' + ligne('Client', c.client) + ligne(lignes.length > 1 ? 'Produits' : 'Produit', produits) + ligne('Montant', c.prix != null && c.prix !== '' ? Number(c.prix).toFixed(2).replace('.', ',') + ' €' : '') +
+    ligne('Origine', c.origine) + ligne('Référence boutique', c.ref_marketplace) + ligne('Date de commande', jour(c.date_commande)) + '</table>' +
     '<h2>Destinataire</h2><table>' + ligne('Adresse', c.adresse) + ligne('Téléphone', c.tel) + '</table>';
   if (estGls) {
     h += '<h2>Transport GLS</h2><table>' +
-      ligne('État du suivi', etat(base && base.gls_livraison_etat)) +
+      ligne('État du suivi', etat(c.gls_livraison_etat)) +
       // gls_dernier_scan n'est PAS affiché : gls-sync ne le met plus à jour une fois livré, c'est un scan d'avant la remise
-      ligne('Suivi relu par l\'appli le', quand(base && base.gls_livraison_verif_at)) + '</table>' +
+      ligne('Suivi relu par l\'appli le', quand(c.gls_livraison_verif_at)) + '</table>' +
       (tracks.length ? tracks.map(function(t, i) {
         return '<table style="margin-top:8px">' + ligne('Colis ' + (i + 1) + ' sur ' + tracks.length, t) +
           ligne('Suivi public', 'https://gls-group.eu/FR/fr/suivi-colis.html?match=' + encodeURIComponent(t)) + '</table>';
@@ -25075,8 +25075,9 @@ function dossierPreuveHtml(c, extra) {
   } else {
     var a = extra.arret || null;
     h += '<h2>Livraison par Maxiconfort</h2>';
+    if (extra.arretCoupe) h += alerte('LISTE INCOMPLÈTE : toutes les tournées de cette commande n\'ont pas pu être lues.');
     if (extra.arretEtat === 'erreur') h += alerte('LECTURE IMPOSSIBLE des tournées : ce n\'est PAS une absence de signature. Rouvrir le dossier.');
-    else if (extra.arretEtat === 'absent') h += alerte('Aucune tournée ne contient cette commande.');
+    else if (extra.arretEtat === 'absent' && !extra.arretCoupe) h += alerte('Aucune tournée ne contient cette commande.');
     else if (extra.arretEtat === 'non_livre') h += alerte('Un arrêt de tournée existe, mais aucun n\'est marqué livré.');
     if (a) h += '<table>' + ligne('Date de la tournée', jour(a.date)) + ligne('N° de tournée', a.tournee) + ligne('Livreur', a.livreur) +
       ligne('Nom du signataire', a.signataire) + ligne('Heure de la signature', a.heure) + '</table>';
@@ -25087,15 +25088,14 @@ function dossierPreuveHtml(c, extra) {
     (extra.smsCoupe ? alerte('LISTE INCOMPLÈTE : seuls les 50 premiers messages sont affichés.') : '') +
     (envoyes.length ? '<table>' + envoyes.map(function(s){ return ligne(quand(s.at) || 'Date non enregistrée', 'SMS ' + (s.type || '')); }).join('') + '</table>' : '') +
     (sms.length ? '<table style="margin-top:8px">' + sms.map(function(s){ return ligne(((s.date_sms || '') + ' ' + (s.heure || '')).trim() || quand(s.created_at), (s.type_sms || 'SMS') + (s.statut ? ' — ' + s.statut : '')); }).join('') + '</table>' : '') +
-    (!envoyes.length && !sms.length && !extra.smsErreur && !extra.baseErreur ? '<div class="vide">Aucun message rattaché à cette commande (les anciens messages ne sont pas tous rattachés).</div>' : '') +
+    (!envoyes.length && !sms.length && !extra.smsErreur ? '<div class="vide">Aucun message rattaché à cette commande.</div>' : '') +
+    '<div class="vide" style="margin-top:6px">Les anciens messages ne sont pas tous rattachés à leur commande : cette liste peut être partielle.</div>' +
     '<div class="note">Document généré à partir des données enregistrées dans l\'appli Maxiconfort Livraison. Un champ « non enregistré » n\'est ni estimé ni complété.</div></body></html>';
   return h;
 }
 
 async function dossierPreuveOuvrir(cmdId) {
   if (role === 'livreur') return;
-  var c = commandes.find(function(x){ return x.id === cmdId; });
-  if (!c) { toast('Commande introuvable', 'err'); return; }
   var win = window.open('', '_blank', 'width=860,height=1000');   // ouverte AVANT les lectures : sinon le navigateur la bloque
   if (!win) { toast('Popup bloquée — autorise les popups', 'err'); return; }
   win.document.write('<p style="font-family:Arial;padding:20px">Préparation du dossier…</p>');
@@ -25109,15 +25109,20 @@ async function dossierPreuveOuvrir(cmdId) {
     } catch (er) { return null; }
   };
   var res = await Promise.all([
-    lire('commandes?select=statut,transporteur,tracking_transporteur,gls_livraison_etat,gls_livraison_verif_at,sms_envoyes&id=eq.' + id),
-    lire('tournees?select=id,livreur,date_tournee,stops&stops=cs.' + encodeURIComponent(JSON.stringify([{ cmdId: cmdId }]))),
+    lire('commandes?select=id,client,adresse,tel,produit,lignes,qte,prix,origine,ref_marketplace,date_commande,statut,livreur,transporteur,tracking_transporteur,gls_livraison_etat,gls_livraison_verif_at,sms_envoyes&id=eq.' + id),
+    lire('tournees?select=id,livreur,date_tournee,stops&stops=cs.' + encodeURIComponent(JSON.stringify([{ cmdId: cmdId }])) + '&order=date_tournee.desc&limit=21'),
     lire('sms_historique?select=date_sms,heure,type_sms,statut,created_at&cmd_id=eq.' + id + '&order=created_at.asc&limit=51')
   ]);
-  var base = res[0] && res[0][0] ? res[0][0] : null;   // la commande existe à l'écran : une réponse vide = accès refusé, pas une absence
-  var ar = res[1] ? dossierPreuveArret(res[1], cmdId) : { arret: null, etat: 'erreur' };
-  var html = dossierPreuveHtml(c, { base: base, baseErreur: !base, arret: ar.arret, arretEtat: ar.etat,
-    sms: (res[2] || []).slice(0, 50), smsErreur: !res[2], smsCoupe: !!res[2] && res[2].length > 50 });
   if (win.closed) return;
+  var c = res[0] && res[0][0] ? res[0][0] : null;
+  if (!c) {   // panne, session expirée ou commande supprimée : aucun dossier plutôt qu'un dossier faux
+    win.document.open();
+    win.document.write('<p style="font-family:Arial;padding:20px"><b>Commande illisible dans la base (réseau ou connexion expirée).</b><br>Aucun dossier créé : reconnectez-vous puis réessayez.</p>');
+    win.document.close(); return;
+  }
+  var ar = res[1] ? dossierPreuveArret(res[1], cmdId) : { arret: null, etat: 'erreur' };
+  var html = dossierPreuveHtml(c, { arretCoupe: !!res[1] && res[1].length > 20, arret: ar.arret, arretEtat: ar.etat,
+    sms: (res[2] || []).slice(0, 50), smsErreur: !res[2], smsCoupe: !!res[2] && res[2].length > 50 });
   win.document.open(); win.document.write(html); win.document.close(); win.focus();
 }
 

@@ -7,7 +7,7 @@ let ok = 0, ko = 0;
 const test = (n, c, d) => { if (c) { ok++; console.log('  OK    ' + n); } else { ko++; console.log('  ÉCHEC ' + n + (d !== undefined ? ' ' + JSON.stringify(d) : '')); } };
 const deb = html.indexOf('function dossierPreuveArret('), fin = html.indexOf('// FACTURE CLIENT (BMS', deb);
 const src = html.slice(deb, fin);
-const esc = /function litigeEsc\(s\)\{[^\n]+/.exec(html)[0];
+const esc = /function litigeEsc\(s\)\{[^\n]+/.exec(html)[0] + '\n' + /function suiviGetTransporteur\(c\) \{[\s\S]*?\n\}/.exec(html)[0];
 function contexte(plus) {
   const c = Object.assign({ encodeURIComponent, role: 'admin', toast() {}, SUPABASE_URL: 'u', SUPABASE_KEY: 'k', commandes: [], window: {} }, plus);
   vm.createContext(c); vm.runInContext(esc + '\n' + src, c); return c;
@@ -29,9 +29,10 @@ test('arrêt reporté : non livré', A([T('T1', '2026-12-10', { statut: 'report�
 test('autre commande, stops absents ou mal formés : absent', A([T('T1', 'x', { cmdId: '#99', statut: 'livré' }), { id: 'T3' }, null, { stops: [null] }], '#9').etat === 'absent' && A(null, '#9').etat === 'absent');
 
 console.log('Document');
-const cg = { id: '#2001', client: 'Client <b>Test</b>', produit: 'Matelas 140x190', qte: 1, prix: 179, tel: '0600000000', transporteur: 'GLS', adresse: '1 rue A, 75001 Paris', code: 'B1234', etage: '4', instr: 'note interne', refMarketplace: '123456', dateCmd: '2026-12-01' };
+const cg = { id: '#2001', client: 'Client <b>Test</b>', produit: 'Matelas 140x190', qte: 1, prix: 179, tel: '0600000000', transporteur: 'GLS', adresse: '1 rue A, 75001 Paris', code: 'B1234', etage: '4', instr: 'note interne', ref_marketplace: '123456', date_commande: '2026-12-01' };
+const G = (c, b, x) => F(Object.assign({}, c, b), x);
 const bg = { statut: 'livré', transporteur: 'GLS', tracking_transporteur: '00AAA111,00AAA222', gls_livraison_etat: 'livre', gls_livraison_verif_at: '2026-12-17T02:00:11Z', gls_dernier_scan: '2026-12-16T07:20:42Z', sms_envoyes: [{ type: 'expedition', at: '2026-12-16T09:00:17Z' }, 'x', null] };
-const hg = F(cg, { base: bg, arretEtat: 'absent' });
+const hg = G(cg, bg, { arretEtat: 'absent' });
 test('GLS : les DEUX colis avec leur lien', /Colis 1 sur 2/.test(hg) && /match=00AAA111</.test(hg) && /match=00AAA222</.test(hg));
 test('GLS : état attribué au suivi, heure de Paris', /livré \(selon le suivi GLS\)/.test(hg) && /17\/12\/2026 03:00:11/.test(hg));
 test('GLS : le scan d\'avant la remise (gls_dernier_scan) n\'est ni affiché ni lu', !/08:20:42|passage/.test(hg) && !/select=[^']*gls_dernier_scan/.test(src));
@@ -41,49 +42,53 @@ test('HTML du client échappé', !/<b>Test/.test(hg) && /&lt;b>Test/.test(hg));
 test('adresse, téléphone, montant, référence, date', /1 rue A/.test(hg) && /0600000000/.test(hg) && /179,00 €/.test(hg) && /123456/.test(hg) && /01\/12\/2026/.test(hg));
 test('SMS de la commande affichés, entrées mal formées ignorées', cell(hg, '16/12/2026 10:00:17') === 'SMS expedition' && !/Aucun message/.test(hg));
 test('commande livrée : pas d\'alerte de statut', !/PAS marquée livrée/.test(hg));
-test('numéro ou transporteur changé en base : la base l\'emporte sur l\'écran', !/VIEUX/.test(F(Object.assign({}, cg, { trackingTransporteur: 'VIEUX' }), { base: bg })));
-test('GLS sans numéro de suivi : « non enregistré »', /non enregistré/.test(cell(F(cg, { base: Object.assign({}, bg, { tracking_transporteur: null }) }), 'N° de suivi')));
+test('ancienne commande : livreur « GLS », transporteur vide ou RANOU → dossier GLS', [null, '', 'RANOU'].every((x) => { const z = G(cg, Object.assign({}, bg, { transporteur: x, livreur: ' gls ' })); return /Transport GLS/.test(z) && /00AAA222/.test(z); }));
+test('plusieurs produits : tous listés avec leur quantité, sans prix de ligne', cell(G(cg, Object.assign({}, bg, { lignes: [{ produit: 'Lit', qte: 2, prixUnit: 77 }, null, { produit: 'Matelas' }] })), 'Produits') === '2 × Lit ; 1 × Matelas');
+test('GLS sans numéro de suivi : « non enregistré »', /non enregistré/.test(cell(G(cg, Object.assign({}, bg, { tracking_transporteur: null })), 'N° de suivi')));
 const ci = { id: '#2002', client: 'B', produit: 'Lit', qte: 1, prix: 0 };
 const bi = { statut: 'livré', transporteur: 'RANOU', sms_envoyes: [] };
-let hi = F(ci, { base: bi, arretEtat: 'livre', arret: { tournee: 'T1', date: '2026-12-10', livreur: 'R', signataire: 'M. D', heure: '14:32' } });
+let hi = G(ci, bi, { arretEtat: 'livre', arret: { tournee: 'T1', date: '2026-12-10', livreur: 'R', signataire: 'M. D', heure: '14:32' } });
 test('Île-de-France : signataire, heure, date', cell(hi, 'Nom du signataire') === 'M. D' && cell(hi, 'Heure de la signature') === '14:32' && cell(hi, 'Date de la tournée') === '10/12/2026' && !/Transport GLS/.test(hi));
 test('image, photo et GPS non gardés : dit à l\'écran, caché à l\'impression', /<div class="interne">[^<]*ni photo, ni position GPS/.test(hi));
-test('sans signature : « non enregistré » pour nom ET heure', ['Nom du signataire', 'Heure de la signature'].every((k) => /non enregistré/.test(cell(F(ci, { base: bi, arretEtat: 'livre', arret: { signataire: '', heure: '', date: '2026-12-10' } }), k))));
-hi = F(ci, { base: bi, arretEtat: 'erreur', smsErreur: true });
+test('sans signature : « non enregistré » pour nom ET heure', ['Nom du signataire', 'Heure de la signature'].every((k) => /non enregistré/.test(cell(G(ci, bi, { arretEtat: 'livre', arret: { signataire: '', heure: '', date: '2026-12-10' } }), k))));
+hi = G(ci, bi, { arretEtat: 'erreur', smsErreur: true });
 test('lectures impossibles : dites comme telles, jamais « aucun »', /LECTURE IMPOSSIBLE des tournées/.test(hi) && /LECTURE IMPOSSIBLE des messages/.test(hi) && !/Aucun/.test(hi));
-hi = F(Object.assign({ statut: 'livré' }, ci), { base: null, baseErreur: true, arretEtat: 'erreur' });
-test('commande illisible : dossier annoncé incomplet, aucun « aucun message »', /dossier incomplet/.test(hi) && !/Aucun message/.test(hi));
-test('commande non livrée : alerte', /PAS marquée livrée/.test(F(ci, { base: Object.assign({}, bi, { statut: 'reporté' }), arretEtat: 'non_livre' })));
-test('SMS en échec : statut visible ; liste coupée signalée', /veille — échec/.test(F(ci, { base: bi, sms: [{ date_sms: '10/12/2026', heure: '19:00', type_sms: 'veille', statut: 'échec' }], smsCoupe: true })) && /LISTE INCOMPLÈTE/.test(F(ci, { base: bi, smsCoupe: true })));
-test('date illisible : jamais « Invalid Date »', !/Invalid/.test(F(cg, { base: Object.assign({}, bg, { gls_livraison_verif_at: 'zzz', sms_envoyes: [{ type: 'a', at: 'zzz' }] }) })));
+test('anciens messages : limite écrite avec ET sans message', [hg, G(ci, bi, { arretEtat: 'absent' })].every((x) => /liste peut être partielle/.test(x)));
+test('tournées coupées : liste incomplète, jamais « Aucune tournée »', /toutes les tournées/.test(G(ci, bi, { arretCoupe: true, arretEtat: 'absent' })) && !/Aucune tournée/.test(G(ci, bi, { arretCoupe: true, arretEtat: 'absent' })));
+test('commande non livrée : alerte', /PAS marquée livrée/.test(G(ci, Object.assign({}, bi, { statut: 'reporté' }), { arretEtat: 'non_livre' })));
+test('SMS en échec : statut visible ; liste coupée signalée', /veille — échec/.test(G(ci, bi, { sms: [{ date_sms: '10/12/2026', heure: '19:00', type_sms: 'veille', statut: 'échec' }], smsCoupe: true })) && /LISTE INCOMPLÈTE/.test(G(ci, bi, { smsCoupe: true })));
+test('date illisible : jamais « Invalid Date »', !/Invalid/.test(G(cg, Object.assign({}, bg, { gls_livraison_verif_at: 'zzz', sms_envoyes: [{ type: 'a', at: 'zzz' }] }))));
 
 console.log('Ouverture');
 async function ouvrir(o) {
   let sortie = '', urls = [], opts = [], fen = 0, msg = [];
   const win = { closed: false, focus() {}, document: { write(x) { sortie = x; }, open() {}, close() {} } };
-  const c = contexte({ role: o.role || 'admin', toast: (m) => msg.push(m), commandes: [{ id: '#9', client: 'X', produit: 'P', qte: 1, prix: 10 }],
+  const c = contexte({ role: o.role || 'admin', toast: (m) => msg.push(m), commandes: [{ id: '#9', client: 'ANCIEN NOM', adresse: 'ANCIENNE ADRESSE', produit: 'P', qte: 1, prix: 10 }],
     window: { open: () => { fen++; return o.bloquee ? null : win; } },
     fetch: async (u, op) => { urls.push(u); opts.push(op); const t = /v1\/(\w+)/.exec(u)[1]; const v = o[t]; if (v === 'panne') throw new Error('réseau'); if (v === 403) return { ok: false }; return { ok: true, json: async () => v }; } });
   await c.dossierPreuveOuvrir(o.id || '#9'); return { sortie, urls, opts, fen, msg };
 }
 (async () => {
-  const bon = { commandes: [bi], tournees: [T('T1', '2026-12-10', { statut: 'livré', heure: '14:32', signataire: 'M. D' })], sms_historique: [] };
+  const bon = { commandes: [Object.assign({ client: 'NOUVEAU NOM', adresse: 'NOUVELLE ADRESSE' }, bi, { id: '#9' })], tournees: [T('T1', '2026-12-10', { statut: 'livré', heure: '14:32', signataire: 'M. D' })], sms_historique: [] };
   let o = await ouvrir(bon);
   test('cas normal : signataire lu dans la base', cell(o.sortie, 'Nom du signataire') === 'M. D' && !/LECTURE IMPOSSIBLE/.test(o.sortie));
+  test('données périmées en mémoire : seule la base figure au dossier', /NOUVEAU NOM/.test(o.sortie) && /NOUVELLE ADRESSE/.test(o.sortie) && !/ANCIEN/.test(o.sortie));
   test('identifiant avec # encodé, recherche exacte de l\'arrêt', o.urls.every((u) => !/#/.test(u)) && o.urls.some((u) => decodeURIComponent(u).includes('stops=cs.[{"cmdId":"#9"}]')));
   test('LECTURE SEULE : aucune méthode ni corps envoyés', o.opts.every((x) => !x.method && !x.body) && !/method:|sbSave|sbUpsert|rpc\//.test(src));
   o = await ouvrir(Object.assign({}, bon, { tournees: 'panne', sms_historique: 403 }));
   test('panne réseau et accès refusé : alertes', /LECTURE IMPOSSIBLE des tournées/.test(o.sortie) && /LECTURE IMPOSSIBLE des messages/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { commandes: [] }));
-  test('commande non rendue par la base (session expirée) : dossier incomplet', /dossier incomplet/.test(o.sortie));
+  test('commande non rendue par la base (session expirée, supprimée) : aucun dossier', /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
+  o = await ouvrir(Object.assign({}, bon, { commandes: 'panne' }));
+  test('commande illisible (panne) : aucun dossier', /Aucun dossier créé/.test(o.sortie) && !/<h1>/.test(o.sortie));
+  o = await ouvrir(Object.assign({}, bon, { tournees: Array.from({ length: 21 }, (_, i) => T('T' + i, '2026-12-10', { statut: 'reporté' })) }));
+  test('21 tournées lues : liste annoncée incomplète', /toutes les tournées/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { sms_historique: { message: 'x' } }));
   test('réponse mal formée : lecture impossible', /LECTURE IMPOSSIBLE des messages/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { sms_historique: Array.from({ length: 51 }, () => ({ type_sms: 'zz', statut: 'envoyé', heure: '1' })) }));
   test('51 messages : 50 affichés et alerte', (o.sortie.match(/zz — envoyé/g) || []).length === 50 && /LISTE INCOMPLÈTE/.test(o.sortie));
   o = await ouvrir(Object.assign({}, bon, { bloquee: true }));
   test('fenêtre bloquée : message, aucune lecture', o.msg.length === 1 && o.urls.length === 0);
-  o = await ouvrir(Object.assign({}, bon, { id: '#404' }));
-  test('commande introuvable : message, pas de fenêtre', o.msg.length === 1 && o.fen === 0);
   o = await ouvrir(Object.assign({}, bon, { role: 'livreur' }));
   test('livreur : rien ne s\'ouvre', o.fen === 0 && o.urls.length === 0);
   test('bouton « Preuve » de la fiche caché au livreur', /role !== 'livreur' \? '<button onclick="dossierPreuveOuvrir\(/.test(html));
