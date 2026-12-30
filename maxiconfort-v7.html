@@ -25065,7 +25065,7 @@ function dossierPreuveHtml(c, extra) {
   if (estGls) {
     h += '<h2>Transport GLS</h2><table>' +
       ligne('État du suivi', etat(base && base.gls_livraison_etat)) +
-      ligne('Dernier passage enregistré par GLS', quand(base && base.gls_dernier_scan)) +
+      // gls_dernier_scan n'est PAS affiché : gls-sync ne le met plus à jour une fois livré, c'est un scan d'avant la remise
       ligne('Suivi relu par l\'appli le', quand(base && base.gls_livraison_verif_at)) + '</table>' +
       (tracks.length ? tracks.map(function(t, i) {
         return '<table style="margin-top:8px">' + ligne('Colis ' + (i + 1) + ' sur ' + tracks.length, t) +
@@ -25109,7 +25109,7 @@ async function dossierPreuveOuvrir(cmdId) {
     } catch (er) { return null; }
   };
   var res = await Promise.all([
-    lire('commandes?select=statut,transporteur,tracking_transporteur,gls_livraison_etat,gls_livraison_verif_at,gls_dernier_scan,sms_envoyes&id=eq.' + id),
+    lire('commandes?select=statut,transporteur,tracking_transporteur,gls_livraison_etat,gls_livraison_verif_at,sms_envoyes&id=eq.' + id),
     lire('tournees?select=id,livreur,date_tournee,stops&stops=cs.' + encodeURIComponent(JSON.stringify([{ cmdId: cmdId }]))),
     lire('sms_historique?select=date_sms,heure,type_sms,statut,created_at&cmd_id=eq.' + id + '&order=created_at.asc&limit=51')
   ]);

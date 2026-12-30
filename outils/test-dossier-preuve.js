@@ -33,7 +33,8 @@ const cg = { id: '#2001', client: 'Client <b>Test</b>', produit: 'Matelas 140x19
 const bg = { statut: 'livré', transporteur: 'GLS', tracking_transporteur: '00AAA111,00AAA222', gls_livraison_etat: 'livre', gls_livraison_verif_at: '2026-12-17T02:00:11Z', gls_dernier_scan: '2026-12-16T07:20:42Z', sms_envoyes: [{ type: 'expedition', at: '2026-12-16T09:00:17Z' }, 'x', null] };
 const hg = F(cg, { base: bg, arretEtat: 'absent' });
 test('GLS : les DEUX colis avec leur lien', /Colis 1 sur 2/.test(hg) && /match=00AAA111</.test(hg) && /match=00AAA222</.test(hg));
-test('GLS : état attribué au suivi, heure de Paris', /livré \(selon le suivi GLS\)/.test(hg) && /16\/12\/2026 08:20:42/.test(hg));
+test('GLS : état attribué au suivi, heure de Paris', /livré \(selon le suivi GLS\)/.test(hg) && /17\/12\/2026 03:00:11/.test(hg));
+test('GLS : le scan d\'avant la remise (gls_dernier_scan) n\'est ni affiché ni lu', !/08:20:42|passage/.test(hg) && !/select=[^']*gls_dernier_scan/.test(src));
 test('GLS : consigne interne (preuve chez GLS) à l\'écran, cachée à l\'impression', /<div class="interne">[^<]*détenue par GLS/.test(hg) && /@media print\{\.imp,\.interne\{display:none\}/.test(hg) && !/Aucune tournée/.test(hg));
 test('code de porte, étage et note interne absents du document', !/B1234|note interne|étage/i.test(hg));
 test('HTML du client échappé', !/<b>Test/.test(hg) && /&lt;b>Test/.test(hg));
@@ -54,7 +55,7 @@ hi = F(Object.assign({ statut: 'livré' }, ci), { base: null, baseErreur: true, 
 test('commande illisible : dossier annoncé incomplet, aucun « aucun message »', /dossier incomplet/.test(hi) && !/Aucun message/.test(hi));
 test('commande non livrée : alerte', /PAS marquée livrée/.test(F(ci, { base: Object.assign({}, bi, { statut: 'reporté' }), arretEtat: 'non_livre' })));
 test('SMS en échec : statut visible ; liste coupée signalée', /veille — échec/.test(F(ci, { base: bi, sms: [{ date_sms: '10/12/2026', heure: '19:00', type_sms: 'veille', statut: 'échec' }], smsCoupe: true })) && /LISTE INCOMPLÈTE/.test(F(ci, { base: bi, smsCoupe: true })));
-test('date illisible : jamais « Invalid Date »', !/Invalid/.test(F(cg, { base: Object.assign({}, bg, { gls_dernier_scan: 'zzz', sms_envoyes: [{ type: 'a', at: 'zzz' }] }) })));
+test('date illisible : jamais « Invalid Date »', !/Invalid/.test(F(cg, { base: Object.assign({}, bg, { gls_livraison_verif_at: 'zzz', sms_envoyes: [{ type: 'a', at: 'zzz' }] }) })));
 
 console.log('Ouverture');
 async function ouvrir(o) {
