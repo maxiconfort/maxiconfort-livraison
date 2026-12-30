@@ -33,6 +33,7 @@ const L = (id, nom, pu, q, rem, type) => { q = q || 1; const brut = pu * q, r = 
 const catalogue = [
   { id: 'p1', nom: 'Matelas Fictif 140x190', prix: 200, stock: 5 }, { id: 'p2', nom: 'Sommier Fictif 140', prix: 100, stock: 5 },
   { id: 'anc', nom: 'Ancien Pack Fictif', prix: 379, ancienneOffre: true }, { id: 'nv', nom: 'Taie Fictive', prix: 20, vendable: false },
+  { id: 'm1', nom: 'Nom Mixte Fictif', prix: 50 }, { id: 'm2', nom: 'Nom Mixte Fictif', prix: 60, ancienneOffre: true },
   { id: 'd1', nom: 'Lit Double Nom', prix: 300 }, { id: 'd2', nom: 'Lit Double Nom', prix: 310 },
 ];
 console.log('\n1. COMMANDE ROUVERTE PUIS ENREGISTRÉE SANS TOUCHER AUX LIGNES');
@@ -48,8 +49,10 @@ console.log('\n1. COMMANDE ROUVERTE PUIS ENREGISTRÉE SANS TOUCHER AUX LIGNES');
   intact('produit non vendable relié : inchangé', L('nv', 'Taie Fictive', 19.9));
   intact('deux produits du même nom : le bon lien est gardé', L('d2', 'Lit Double Nom', 280));
   intact('identifiant inconnu du catalogue : gardé tel quel', L('retire', 'Produit retiré', 80));
+  intact('identifiant inconnu mais nom reconnu : identifiant jamais remplacé', L('retire', 'Matelas Fictif 140x190', 80));
   intact('produit hors catalogue : inchangé', L('_custom_Objet libre', 'Objet libre', 45));
   intact('sans lien, nom porté par deux produits : jamais deviné', L(null, 'Lit Double Nom', 280));
+  f.ouvrir([L(null, 'Nom Mixte Fictif', 55)]); test('même nom, un seul des deux produits proposé : rien n’est deviné', !['m1', 'm2'].includes(f.lire()[0].produitId), f.lire()[0]);
   f.ouvrir([L(null, 'MATELAS  fictif 140×190', 170)]); let r = f.lire()[0];
   test('sans lien, nom reconnu : lien ajouté, nom et prix de la commande gardés', r.produitId === 'p1' && r.produit === 'MATELAS  fictif 140×190' && r.prixUnit === 170 && r.sousTotal === 170, r);
   f.ouvrir([L('p1', 'Matelas A', 189), L('p1', 'Matelas B', 150), L('p2', 'Sommier', 90)]); r = f.lire();
@@ -135,6 +138,8 @@ const N = (n) => Array.from({ length: n }, (_, k) => C(k + 1)), uniques = (l) =>
     test('la liste en mémoire n’est pas réduite', b.commandes.length === 1489);
     const d = base(N(1489), { cache: k }); await d.b.sbLoadAll(); test('démarrage : copie affichée d’abord, puis la liste entière', d.b._vuPendant[0] === 1000 && d.b.commandes.length === 1489, d.b._vuPendant);
     const e = base(N(1489), { cache: k, echec: { 0: 'reseau' } }); await e.b.sbLoadAll(); test('démarrage sans réseau : copie de l’appareil utilisée, non complète', e.b.commandes.length === 1000 && e.b.cmdChargementComplet === false); }
+  { const { b } = base(N(1)), l = N(1300).map((c, i) => ({ id: c.id, statut: i % 10 ? 'en-attente' : 'livré' })), k = b.cmdPourCache(l);
+    test('plus de 1 000 commandes non terminées : la copie ne dépasse jamais 1 000, les plus récentes gardées', k.length === 1000 && k.every((c) => c.statut === 'en-attente') && k[0].id === l[1].id, k.length); }
   test('toutes les écritures de la copie passent par la limite', !/setItem\('mx_commandes_cache', JSON\.stringify\(commandes\)\)/.test(html));
   console.log(`\nRÉSULTAT : ${ok} tests réussis, ${ko} échec(s)`); process.exitCode = ko ? 1 : 0;
 })().catch((e) => { console.error('ERREUR :', e.stack || e.message); process.exit(1); });

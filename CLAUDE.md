@@ -463,7 +463,7 @@ Le journal détaillé du projet (historique des versions, cas clients, SAV) est 
 
 - **Commande rouverte** (`ligneOptionOrigine`) : chaque ligne garde son lien produit (`produitId` présent au catalogue : prioritaire sur le nom), son nom, son prix unitaire, sa quantité et sa remise tant qu’elle n’est pas changée. Quantité ou remise changée : montants recalculés sur le prix de la COMMANDE. Produit choisi dans la liste (même identique) : nom et prix du catalogue. Un nom porté par plusieurs produits n’est jamais deviné ; un identifiant inconnu est gardé.
 - **Chargement** (`sbLoadAll`) : pages de 1 000 lignes par identifiant croissant (`id=gt.<dernier>`), dernière page = celle qui contient tout le restant annoncé ; 10 s par réponse, 30 s au total. Page en échec : liste en mémoire gardée, `cmdChargementComplet` reste faux.
-- **Copie de l’appareil** (`mx_commandes_cache`) : 1 000 commandes au plus (`cmdPourCache` : toutes les non terminées, puis les plus récentes) ; jamais remise par-dessus une liste en mémoire. Toujours écrire cette copie avec `cmdPourCache(commandes)`.
+- **Copie de l’appareil** (`mx_commandes_cache`) : 1 000 commandes au plus (`cmdPourCache` : les non terminées d’abord, puis les plus récentes, jamais plus que la limite) ; jamais remise par-dessus une liste en mémoire. Toujours écrire cette copie avec `cmdPourCache(commandes)`.
 - Banc : `node outils/test-lien-chargement.js`.
 
 ## Pièges connus

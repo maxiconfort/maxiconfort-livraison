@@ -4901,8 +4901,7 @@ function venLigneOrigine(div) {
 // au catalogue dont le nom différait un peu devenait « _custom_ » (lien perdu, stock et coût plus suivis) et une ligne reconnue
 // reprenait le nom et le prix ACTUELS du catalogue. Désormais :
 //   * le LIEN enregistré (produitId présent au catalogue) passe avant tout, quel que soit le nom ;
-//   * sans lien valable, le nom exact, puis le nom normalisé — seulement s'il désigne UN SEUL produit proposé (un nom porté par
-//     plusieurs produits n'est jamais deviné) ; sinon un produit non proposé (ancienne offre, non vendable) ;
+//   * sans lien, le nom exact, puis le nom normalisé — seulement s'il désigne UN SEUL produit du catalogue ;
 //   * un identifiant inconnu du catalogue (produit retiré, catalogue pas encore chargé) est gardé tel quel ;
 //   * l'option est FIGÉE (dataset.ancienne) : nom et prix unitaire de la commande gardés, même si quantité ou remise changent. Choisir
 //     un produit dans la liste (y compris le même) reprend le catalogue, comme avant. Pure.
@@ -4911,11 +4910,12 @@ function ligneOptionOrigine(l, liste) {
   var norme = function(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').replace(/[×x]/g, 'x').trim(); };
   var propose = function(p) { return !aoEst(p) && venEst(p, tous); };
   var prod = id ? (tous.find(function(p) { return String(p.id) === id; }) || null) : null, relie = !!prod;
-  if (!prod && norme(nom)) {
+  // identifiant inconnu : jamais remplacé d'après le nom (seule une ligne SANS lien, ou libre « _custom_ », est reconnue par son nom)
+  if (!prod && norme(nom) && (!id || id.indexOf('_custom_') === 0)) {
     [function(p) { return p.nom === nom; }, function(p) { return norme(p.nom) === norme(nom); }].some(function(egal) {
-      var memes = tous.filter(egal), ok = memes.filter(propose);
+      var memes = tous.filter(egal);
       if (!memes.length) return false;
-      prod = ok.length === 1 ? ok[0] : (ok.length ? null : memes[0]);
+      prod = memes.length === 1 ? memes[0] : null; // plusieurs produits du même nom, proposés ou non : rien n'est deviné
       return true; // nom porté par plusieurs produits : on n'élargit pas la recherche
     });
   }
@@ -9149,13 +9149,13 @@ function cmdOrdreRecent(a, b) {
   return String(a.id) < String(b.id) ? 1 : -1;
 }
 // v7.5.254 : copie gardée sur l'appareil (démarrage, hors ligne) limitée à CMD_CACHE_MAX commandes : la mémoire du navigateur est
-// limitée et sert aussi à la file des écritures en attente. Toutes les commandes non terminées sont gardées, puis les plus récentes.
+// limitée et sert aussi à la file des écritures en attente. Les non terminées d'abord, puis les plus récentes ; jamais plus que la limite.
 var CMD_CACHE_MAX = 1000;
 function cmdPourCache(liste) {
   if (!Array.isArray(liste) || liste.length <= CMD_CACHE_MAX) return liste;
   var finie = function(c) { return !!c && (c.statut === 'livré' || c.statut === 'annulé'); };
-  var place = Math.max(0, CMD_CACHE_MAX - liste.filter(function(c) { return !finie(c); }).length);
-  return liste.filter(function(c) { return !finie(c) || place-- > 0; });
+  var ouvertes = Math.min(CMD_CACHE_MAX, liste.filter(function(c) { return !finie(c); }).length), place = CMD_CACHE_MAX - ouvertes;
+  return liste.filter(function(c) { return finie(c) ? place-- > 0 : ouvertes-- > 0; }); // liste déjà triée : la plus récente d'abord
 }
 // Total d'une réponse PostgREST « Content-Range: 0-999/1001 » → 1001 ; « */0 » → 0 ; absent ou « /* » → null (inconnu).
 function cmdTotalDepuisEntete(h) { var m = /\/(\d+)\s*$/.exec(String(h || '')); return m ? parseInt(m[1], 10) : null; }
