@@ -157,9 +157,19 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const annuler = (qui, a, m) => rpc(qui, 'public.liv_achat_avance_annuler($1, $2)', [a, m === undefined ? 'erreur de saisie' : m]);
   test('motif obligatoire', (await annuler('admin', A5, 'x')).erreur === 'motif_requis');
   test('sans session ou collaboratrice : refus', (await annuler('aucune', A5)).erreur === 'session_requise' && (await annuler('collab', A5)).erreur === 'session_requise');
-  r = await annuler('livreur', A5);
-  test('livreur, jour même, article non utilisé : dépense retirée, unité retirée, achat annulé', r.ok && (await deps("where id = 'auto-" + A5 + "'")).length === 0 && (await un(P, 'select statut from public.achats_fournisseur where id = $1', [A5])).statut === 'annule' && (await un(P, 'select status from public.stock_camion where achat_id = $1', [A5])).status === 'annule', r);
-  test('annulé deux fois : sans effet', (await annuler('livreur', A5)).deja === true);
+  const libres = () => nb("interne.l044_camion_libres((select produit_id from public.achats_fournisseur where id = " + A5 + "), '', 'Livreur-A') c where c.achat_id = " + A5);
+  const etat5 = async () => [(await deps("where id = 'auto-" + A5 + "'")).length, (await un(P, 'select statut from public.achats_fournisseur where id = $1', [A5])).statut, (await un(P, 'select status from public.stock_camion where achat_id = $1', [A5])).status, await libres()].join('|');
+  r = await annuler('livreur', A5); test('livreur : simple demande, la dépense et l’achat restent, article plus repris au « Livré »', r.ok && r.demande === true && (await etat5()) === '1|paye|en_camion|0', [r, await etat5()]);
+  test('demande répétée : une seule', (await annuler('livreur', A5)).deja === true && (await nb("public.drop_journal where action = 'achat_avance_annulation_demandee'")) === 1);
+  const vu = async (qui) => (await rpc(qui, 'public.liv_achat_avance_ecran()')).camion.find((x) => x.achat === Number(A5));
+  { const va = await vu('admin'), vl = await vu('livreur'); test('écran : demande visible des deux côtés, à trancher par le bureau seulement', va.demande && va.annulable && va.demande_motif === 'erreur de saisie' && vl.demande && !vl.annulable, [va, vl]); }
+  const refuser = (qui) => rpc(qui, 'public.liv_achat_avance_annulation_refuser($1)', [A5]);
+  test('refus de la demande : réservé à l’administrateur', (await refuser('livreur')).erreur === 'admin_requis' && (await refuser('collab')).erreur === 'admin_requis' && (await refuser('aucune')).erreur === 'admin_requis');
+  r = await refuser('admin'); test('demande refusée : achat conservé, article de nouveau utilisable', r.ok && (await etat5()) === '1|paye|en_camion|1' && (await vu('livreur')).annulable && (await refuser('admin')).deja === true, [r, await etat5()]);
+  await annuler('livreur', A5); r = await annuler('admin', A5);
+  { const j = (await un(P, "select details from public.drop_journal where action = 'achat_avance_annule' order by id desc limit 1")).details; test('trace : dépense complète, demandeur et motif au journal', j.depense && j.depense.id === 'auto-' + A5 && Number(j.depense.montant) > 0 && j.demande_par && j.demande_motif === 'erreur de saisie', j); }
+  test('demande validée par l’administrateur : dépense retirée, unité retirée, achat annulé', r.ok && (await deps("where id = 'auto-" + A5 + "'")).length === 0 && (await un(P, 'select statut from public.achats_fournisseur where id = $1', [A5])).statut === 'annule' && (await un(P, 'select status from public.stock_camion where achat_id = $1', [A5])).status === 'annule', r);
+  test('annulé deux fois : sans effet', (await annuler('livreur', A5)).deja === true && (await refuser('admin')).erreur === 'achat_annule');
   test('article déjà livré : annulation refusée', (await annuler('admin', A1)).erreur === 'article_deja_utilise');
   await q(P, "update public.achats_fournisseur set cree_at = now() - interval '2 days' where id = $1", [A6]);
   test('livreur, deux jours après : refusé (le bureau s’en charge)', (await annuler('livreur', A6)).erreur === 'delai_depasse');
@@ -217,6 +227,8 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   const lot = () => un(P, "select l.prix_achat_ht::float8 as prix, e.total_ht::float8 as ht, e.total_ttc::float8 as ttc from public.stock_tampon_lots l join public.stock_tampon_entrees e on e.id = l.entree_id");
   r = await corriger('admin', RD, 77); let lt = await lot(); const at = await un(P, 'select montant_paye_ttc::float8 as ttc from public.achats_fournisseur where id = $1', [RD]);
   test('montant corrigé après retour au dépôt : le coût du lot suit', r.ok && lt.prix === 77 && lt.ht === 77 && lt.ttc === at.ttc, { r, lt, at });
+  { const src = lireMigration('060_achat_avant_livraison.sql'), c = src.slice(src.indexOf('function public.liv_achat_avance_corriger('));
+    test('correction : article du camion verrouillé AVANT l’achat (retour au dépôt simultané)', c.indexOf('from public.stock_camion where achat_id = p_achat for update') > 0 && c.indexOf('from public.stock_camion where achat_id = p_achat for update') < c.indexOf('from public.achats_fournisseur where id = p_achat for update')); }
   await q(P, 'update public.stock_tampon_lots set quantite_restante = 0'); r = await corriger('admin', RD, 88); lt = await lot();
   test('… déjà ressorti du dépôt : correction refusée, rien ne change', r.erreur === 'article_sorti_du_depot' && lt.prix === 77 && Number((await deps("where id = 'auto-" + RD + "'"))[0].montant) === 77, { r, lt });
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)');
