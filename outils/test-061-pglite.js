@@ -162,6 +162,8 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await cmd('#O4', [{ produitId: 'duo', produit: 'Ensemble fictif', qte: 1 }]); await cmd('#SAV7', [], 'SAV - Reprise', '#O4');
   e = await statut('#O4', 'livré'); await q(P, "update public.commande_pieces set livraison = 'non_livree' where cmd_id = '#O4' and produit_id = 'som'");
   a = await reprenables('#O4'); test('livrée en partie : seulement l’article reçu', e === null && JSON.stringify(a) === JSON.stringify({ mat: [1, 1] }), { e, a });
+  await q(P, "update public.commande_pieces set livraison = 'non_livree' where cmd_id = '#O4'");
+  test('« livré » mais toutes les pièces déclarées non livrées : rien à reprendre, liste refusée', Object.keys(await reprenables('#O4')).length === 0 && (await enreg('#SAV7', '#O4', [A('mat', 1)])).erreur === 'quantite_superieure_livree');
 
   console.log('\n9. RETOUR ARRIÈRE ÉCRIT EN TÊTE');
   const m061 = lireMigration('061_sav_reprises.sql').replace(/\r/g, ''), arr = m061.slice(m061.indexOf('--   begin;'), m061.indexOf('--   commit;')).split('\n').slice(1).map((l) => l.replace(/^--/, '')).join('\n');
