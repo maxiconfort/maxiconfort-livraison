@@ -2992,16 +2992,18 @@ Maxiconfort — {TEL_CONTACT}</textarea>
       <div style="font-size:11px;color:var(--t3);margin-top:4px">Ces pièces apparaîtront dans la liste de chargement du livreur (aucun stock n'est déduit).</div>
     </div>
 
-    <!-- Produit à livrer (echange ou oubli) -->
+    <!-- v7.5.256 : plusieurs produits à livrer (echange ou oubli) -->
     <div id="sav-livre-wrap" style="display:none;margin-bottom:16px">
-      <label style="font-size:12px;font-weight:800;color:var(--t2);text-transform:uppercase;letter-spacing:.4px;display:block;margin-bottom:6px">Produit à livrer (neuf)</label>
-      <select id="sav-produit-livre" style="width:100%;padding:10px 12px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)"></select>
+      <label style="font-size:12px;font-weight:800;color:var(--t2);text-transform:uppercase;letter-spacing:.4px;display:block;margin-bottom:6px">📦 À livrer (neuf)</label>
+      <div id="sav-livrer-lignes"></div>
+      <button type="button" class="btn btn-sm" onclick="savLivrerAjouter()">+ Ajouter un produit</button>
     </div>
 
-    <!-- Produit à reprendre (echange ou reprise) -->
+    <!-- v7.5.256 : plusieurs articles à reprendre (echange, reprise, remboursement) -->
     <div id="sav-repris-wrap" style="display:none;margin-bottom:16px">
-      <label style="font-size:12px;font-weight:800;color:var(--t2);text-transform:uppercase;letter-spacing:.4px;display:block;margin-bottom:6px">Produit à reprendre (description)</label>
-      <input id="sav-produit-repris" placeholder="ex: Matelas DODOCONFORT 140×190 — bosse au centre" style="width:100%;padding:10px 12px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:13px;font-family:var(--font)">
+      <label style="font-size:12px;font-weight:800;color:var(--t2);text-transform:uppercase;letter-spacing:.4px;display:block;margin-bottom:6px">↩ À reprendre chez le client</label>
+      <div id="sav-reprendre-lignes"></div>
+      <button type="button" class="btn btn-sm" onclick="savReprendreAjouter()">+ Autre article (saisie libre)</button>
     </div>
 
     <!-- Motif -->
@@ -9242,6 +9244,7 @@ async function sbLoadAll() {
     renderLivreur();
     // Toujours rafraîchir les commandes, peu importe la page active
     renderCmds();
+    try { if (typeof savReprisesRelancer === 'function') savReprisesRelancer(); } catch(e) {} // v7.5.256 : listes à reprendre pas encore en base
     // Rafraîchir la page active si c'est commandes
     var pageActive = document.querySelector('.page.on');
     if (pageActive && pageActive.id === 'p-commandes') {
@@ -14809,8 +14812,9 @@ function ouvrirCmd(id) {
       '<div class="prow"><span class="pk">Date</span><span class="pv">'+fmtDate(c.date)+'</span></div>'+
       (c.etage?'<div class="prow"><span class="pk">Étage</span><span class="pv">'+c.etage+(c.asc==='Oui'?' · Asc. ✓':'')+'</span></div>':'')+
       (c.code?'<div class="prow"><span class="pk">Code porte</span><span class="pv">'+c.code+'</span></div>':'')+
-      (c.instr?'<div class="prow"><span class="pk">Instructions</span><span class="pv" style="color:var(--od)">'+c.instr+'</span></div>':'')+
+      (c.instr?'<div class="prow"><span class="pk">Instructions</span><span class="pv" style="color:var(--od)">'+savInstrHtml(c.instr)+'</span></div>':'')+
     '</div>'+
+    (savReprend(c) && role !== 'livreur' ? '<div id="sav-retour-bloc" data-cmdid="'+c.id+'"></div>' : '')+ // v7.5.256
     '<div class="psec">Commande ('+((c.lignes&&c.lignes.length)||1)+' produit'+((c.lignes&&c.lignes.length>1)?'s':'')+')</div>'+
     '<div style="background:var(--bg);border-radius:var(--r);padding:12px;margin-bottom:14px">'+
       produitsHtml+remiseHtml+portHtml+
@@ -14878,6 +14882,7 @@ function ouvrirCmd(id) {
       '</div>' +
     '</div>';
 
+  if (savReprend(c) && role !== 'livreur') savRetourCharger(c.id).catch(function() {}); // v7.5.256
   var isLivree = c.statut === 'livré' || c.statut === 'annulé';
   var isSAV = c.origine && c.origine.indexOf('SAV') === 0;
   // v7.4.7 : footer compact en 2 lignes explicites avec boutons icones
@@ -15404,6 +15409,242 @@ async function panelReimprimerEtiquetteGLS(cmdId) {
 
 var _savOrigineCmdId = null;
 var _savTypeSelected = null;
+// v7.5.256 — UNE FICHE SAV POUR PLUSIEURS PRODUITS. savEtat.livrer = produits neufs (lignes de la commande SAV : circuit habituel, pièces,
+// stock, achat fournisseur). savEtat.reprendre = articles réels de la commande d'origine à cocher, ou texte libre : écrits dans les
+// instructions du livreur ET dans la base (migration 061), où le bureau décide du retour en stock. Jamais dans les lignes de la commande.
+var savEtat = { livrer: [], reprendre: [], seq: 0, base: false }, _savCreation = false;
+var SAV_QTE_MAX = 50;   // même borne que la base (interne.l041_qte_ligne_max)
+function savQte(v, max) { var n = Number(v); return Number.isInteger(n) && n >= 1 && n <= max ? n : null; }
+// articles réels d'une commande d'après le catalogue de l'appareil (ensemble → composants), groupés. Repli si la base ne répond pas. Pure.
+function savArticlesLocaux(c, catalogue) {
+  var l = [], lignes = (c && Array.isArray(c.lignes) && c.lignes.length) ? c.lignes : [{ produit: c && c.produit, qte: c && c.qte }];
+  var mettre = function(id, lib, n) {
+    var x = l.find(function(e) { return id ? e.produit_id === id : (!e.produit_id && e.libelle === lib); });
+    if (x) x.reste += n; else l.push({ produit_id: id || null, libelle: lib, reste: n });
+  };
+  lignes.forEach(function(g) {
+    if (!g) return;
+    var q = Math.max(1, parseInt(g.qte, 10) || 1), p = (catalogue || []).find(function(x) { return x && g.produitId && String(x.id) === String(g.produitId); });
+    var lib = String(g.produit || g.nom || '').trim();
+    if (p && Array.isArray(p.composants) && p.composants.length) p.composants.forEach(function(k) {
+      if (!k || !k.id) return;
+      var kp = catalogue.find(function(x) { return x && String(x.id) === String(k.id); });
+      mettre(String(k.id), kp ? kp.nom : (k.nom || String(k.id)), q * Math.max(1, parseInt(k.qte, 10) || 1));
+    });
+    else if (p || lib) mettre(p ? String(p.id) : null, p ? p.nom : lib, q);
+  });
+  return l;
+}
+// contrôle de la saisie : { erreur } ou { livrer:[{produitId, produit, qte}], reprendre:[{produit_id, libelle, qte}] }. Pure.
+function savControler(type, etat, catalogue) {
+  var livrer = [], reprendre = [], i, x, q;
+  if (type === 'echange' || type === 'oubli') {
+    for (i = 0; i < etat.livrer.length; i++) {
+      x = etat.livrer[i]; if (!x.id) continue;
+      var p = (catalogue || []).find(function(e) { return String(e.id) === String(x.id); });
+      if (!p) return { erreur: 'Produit invalide' };
+      q = savQte(x.qte, SAV_QTE_MAX); if (!q) return { erreur: 'Quantité à livrer : de 1 à ' + SAV_QTE_MAX };
+      var d = livrer.find(function(e) { return e.produitId === p.id; });
+      if (d) d.qte += q; else livrer.push({ produitId: p.id, produit: p.nom, qte: q });
+      if (d && d.qte > SAV_QTE_MAX) return { erreur: 'Quantité à livrer : de 1 à ' + SAV_QTE_MAX };
+    }
+    if (!livrer.length) return { erreur: 'Choisis le produit à livrer' };
+  }
+  if (type === 'echange' || type === 'reprise' || type === 'remboursement') {
+    for (i = 0; i < etat.reprendre.length; i++) {
+      x = etat.reprendre[i];
+      var lib = String(x.libelle || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (x.libre ? !lib : !x.coche) continue;
+      q = savQte(x.qte, x.libre ? 100 : x.reste);
+      if (!q) return { erreur: lib + ' : quantité à reprendre de 1 à ' + (x.libre ? 100 : x.reste) };
+      reprendre.push({ produit_id: x.libre ? null : (x.produit_id || null), libelle: lib, qte: q });
+    }
+    if (!reprendre.length) return { erreur: 'Indique au moins un article à reprendre' };
+    if (reprendre.length > 30) return { erreur: '30 articles différents au plus' };
+  }
+  return { livrer: livrer, reprendre: reprendre };
+}
+function savArticleTexte(x) { return (x.qte > 1 ? x.qte + ' × ' : '') + (x.produit || x.libelle); }
+function savBlocTexte(titre, l) { return titre + ' (' + l.reduce(function(s, x) { return s + x.qte; }, 0) + ') :\n' + l.map(function(x) { return '• ' + x.qte + ' × ' + (x.produit || x.libelle); }).join('\n'); }
+// instructions d'un SAV à l'écran : une ligne par ligne, « À livrer » et « À reprendre » en deux blocs distincts. Toute autre commande :
+// texte inchangé. Pure.
+function savInstrHtml(instr) {
+  var t = String(instr || '');
+  if (t.indexOf('🔧 SAV') !== 0) return t;
+  var blocs = [], b = null;
+  t.split('\n').forEach(function(l) {
+    var m = /^(À LIVRER|PIÈCES À CHARGER ET LIVRER|À REPRENDRE)\b/.exec(l);
+    if (m || !b || (b.type && l.indexOf('• ') !== 0)) { b = { type: m ? (m[1] === 'À REPRENDRE' ? 'reprendre' : 'livrer') : '', l: [] }; blocs.push(b); }
+    b.l.push(arrEsc(l));
+  });
+  return blocs.map(function(x) {
+    var titre = x.type ? '<strong>' + (x.type === 'livrer' ? '📦 ' : '↩ ') + x.l[0] + '</strong>' + x.l.slice(1).map(function(e) { return '<br>' + e; }).join('') : x.l.join('<br>');
+    return '<div' + (x.type ? ' class="sav-bloc-' + x.type + '" style="margin:6px 0;padding:8px 10px;border-radius:8px;color:var(--text);background:var(--card);border-left:4px solid var(--' + (x.type === 'livrer' ? 'green' : 'red') + ')"' : '') + '>' + titre + '</div>';
+  }).join('');
+}
+var SAV_CH = 'padding:10px;border:1px solid var(--brd2);border-radius:var(--r);background:var(--card);color:var(--text);font-size:14px;font-family:var(--font);box-sizing:border-box';
+function savAfficherLivrer() {
+  var w = document.getElementById('sav-livrer-lignes'); if (!w) return;
+  var options = '<option value="">— Choisir un produit —</option>' + buildProduitOptions();
+  w.innerHTML = savEtat.livrer.map(function(x, i) {
+    return '<div style="display:flex;gap:6px;margin-bottom:6px"><select onchange="savEtat.livrer[' + i + '].id=this.value" style="' + SAV_CH + ';flex:1;min-width:0">' + options + '</select>' +
+      '<input type="number" min="1" max="' + SAV_QTE_MAX + '" step="1" aria-label="Quantité" value="' + dropEchap(x.qte) + '" oninput="savEtat.livrer[' + i + '].qte=this.value" style="' + SAV_CH + ';width:64px">' +
+      (savEtat.livrer.length > 1 ? '<button type="button" class="btn btn-sm" aria-label="Retirer" onclick="savEtat.livrer.splice(' + i + ',1);savAfficherLivrer()">✕</button>' : '') + '</div>';
+  }).join('');
+  w.querySelectorAll('select').forEach(function(s, i) { s.value = savEtat.livrer[i].id; });
+}
+function savLivrerAjouter() { savEtat.livrer.push({ id: '', qte: 1 }); savAfficherLivrer(); }
+function savAfficherReprendre() {
+  var w = document.getElementById('sav-reprendre-lignes'); if (!w) return;
+  w.innerHTML = savEtat.reprendre.map(function(x, i) {
+    var qte = '<input type="number" min="1" max="' + (x.libre ? 100 : x.reste) + '" step="1" aria-label="Quantité" value="' + dropEchap(x.qte) + '" oninput="savEtat.reprendre[' + i + '].qte=this.value" style="' + SAV_CH + ';width:64px"' + (!x.libre && !(x.reste > 0) ? ' disabled' : '') + '>';
+    if (x.libre) return '<div style="display:flex;gap:6px;margin-bottom:6px"><input maxlength="200" placeholder="Article à reprendre" value="' + dropEchap(x.libelle) + '" oninput="savEtat.reprendre[' + i + '].libelle=this.value" style="' + SAV_CH + ';flex:1;min-width:0">' + qte +
+      '<button type="button" class="btn btn-sm" aria-label="Retirer" onclick="savEtat.reprendre.splice(' + i + ',1);savAfficherReprendre()">✕</button></div>';
+    return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px' + (x.reste > 0 ? '' : ';opacity:.55') + '"><label style="flex:1;min-width:0;display:flex;gap:10px;align-items:center;font-size:14px;cursor:pointer"><input type="checkbox" style="width:22px;height:22px;flex-shrink:0"' + (x.coche ? ' checked' : '') + (x.reste > 0 ? '' : ' disabled') +
+      ' onchange="savEtat.reprendre[' + i + '].coche=this.checked"><span>' + dropEchap(x.libelle) + '<br><span style="font-size:12px;color:var(--t3)">' + (x.reste > 0 ? x.reste + ' chez le client' : 'déjà repris ou prévu dans un autre SAV') + '</span></span></label>' + qte + '</div>';
+  }).join('') || '<div style="font-size:13px;color:var(--t3);margin-bottom:6px">Aucun article livré connu : utilise la saisie libre.</div>';
+}
+function savReprendreAjouter() { savEtat.reprendre.push({ libre: true, libelle: '', qte: 1 }); savAfficherReprendre(); }
+// la liste de la BASE (pièces réellement livrées, déjà reprises) remplace celle de l'appareil ; choix déjà faits gardés
+async function savReprenablesLire(cmdId, seq) {
+  var r = await dropRpc('liv_sav_reprenables', { p_origine: cmdId });
+  if (seq !== savEtat.seq || !r.httpOk || !r.corps || r.corps.ok !== true) return;
+  var avant = savEtat.reprendre;
+  savEtat.reprendre = (r.corps.articles || []).map(function(a) {
+    var v = avant.find(function(x) { return !x.libre && (a.produit_id ? x.produit_id === a.produit_id : (!x.produit_id && x.libelle === a.libelle)); }) || {};
+    return { produit_id: a.produit_id || null, libelle: a.libelle, reste: a.reste, coche: !!v.coche && a.reste > 0, qte: v.qte || 1 };
+  }).concat(avant.filter(function(x) { return x.libre; }));
+  savEtat.base = true;
+  savAfficherReprendre();
+}
+// avant de créer la fiche : la base confirme les quantités. '' = d'accord ou sans réponse (la fiche se crée, le contrôle se fait à l'envoi)
+async function savPlafondVerifier(cmdId, reprises) {
+  if (role === 'livreur' || !reprises.some(function(x) { return x.produit_id; })) return '';
+  var r = null;
+  try { r = await Promise.race([dropRpc('liv_sav_reprenables', { p_origine: cmdId }), new Promise(function(f) { setTimeout(f, 5000); })]); } catch(e) {}
+  if (!r || !r.httpOk || !r.corps || r.corps.ok !== true || !Array.isArray(r.corps.articles)) return '';
+  var trop = reprises.find(function(x) {
+    if (!x.produit_id) return false;
+    var a = r.corps.articles.find(function(y) { return y.produit_id === x.produit_id; });
+    return reprises.reduce(function(s, y) { return s + (y.produit_id === x.produit_id ? y.qte : 0); }, 0) > (a ? a.reste : 0);
+  });
+  return trop ? trop.libelle + ' : ' + SAV_ERREURS.quantite_superieure_livree : '';
+}
+// ── Liste à reprendre → base. Gardée sur l'appareil jusqu'à la réponse (hors ligne, commande encore en file, migration 061 pas appliquée) ;
+// refusée par la base : gardée avec son motif, à corriger sur la fiche du SAV
+function savAttente() { try { var a = JSON.parse(localStorage.getItem('mx_sav_reprises') || '{}'); return a && typeof a === 'object' ? a : {}; } catch(e) { return {}; } }
+function savAttenteEcrire(id, v) { try { var a = savAttente(); if (v) a[id] = v; else delete a[id]; localStorage.setItem('mx_sav_reprises', JSON.stringify(a)); return true; } catch(e) { return false; } }
+var _savEnvois = {}, _savSignales = {}, _savAbsente = 0;   // 061 absente : heure du constat, nouvel essai 5 minutes après
+// 'ok' | 'absente' | 'attente' | 'refus:<code>'
+function savReprisesEnvoyer(id) {
+  if (_savEnvois[id]) return _savEnvois[id];
+  var a = savAttente()[id]; if (!a) return Promise.resolve('ok');
+  return _savEnvois[id] = dropRpc('liv_sav_reprises_enregistrer', { p_sav: id, p_origine: a.origine, p_lignes: a.lignes }).then(function(r) {
+    if (r.absente) { _savAbsente = Date.now(); return 'absente'; }
+    _savAbsente = 0;
+    if (r.httpOk && r.corps && r.corps.ok === true) { savAttenteEcrire(id, null); return 'ok'; }
+    var e = r.httpOk && r.corps && r.corps.ok === false ? r.corps.erreur : '';
+    if (!e || e === 'sav_introuvable' || e === 'session_requise' || e === 'droits_insuffisants') return 'attente';
+    savAttenteEcrire(id, e === 'liste_deja_enregistree' ? null : Object.assign({}, a, { refus: e })); return 'refus:' + e;
+  }, function() { return 'attente'; }).then(function(x) { delete _savEnvois[id]; return x; });
+}
+function savReprisesRelancer() {
+  if (Date.now() - _savAbsente < 300000 || (role !== 'admin' && role !== 'collab')) return;
+  var att = savAttente();
+  Object.keys(att).forEach(function(id) {
+    if (att[id].refus) return;
+    // jamais effacée sans décision : SAV introuvable depuis 30 jours = signalé une fois par session, plus renvoyé
+    if (Date.now() - (att[id].t || 0) > 30 * 86400000 && !commandes.some(function(c) { return c.id === id; })) {
+      if (!_savSignales[id]) { _savSignales[id] = true; toast('⚠️ ' + id + ' : SAV introuvable, sa liste à reprendre n\'a jamais été enregistrée dans la base', 'err'); }
+      return;
+    }
+    savReprisesEnvoyer(id).then(function(x) { if (x.indexOf('refus:') === 0) toast('⛔ ' + id + ' : liste à reprendre refusée — ' + savMessage(x.slice(6)), 'err'); });
+  });
+}
+var SAV_ERREURS = { quantite_superieure_livree: 'plus d\'articles repris que d\'articles livrés (autre SAV sur cette commande ?)', liste_deja_enregistree: 'une autre liste est déjà enregistrée', sav_annule: 'SAV annulé',
+  decision_annulee: 'ce choix avait été enregistré puis annulé : recommencez', sav_pas_livre: 'le SAV doit être « livré »', quantite_superieure_reste: 'quantité déjà décidée', stock_insuffisant: 'plus assez de stock pour annuler ce retour', motif_requis: 'motif obligatoire (5 caractères au moins)',
+  produit_compose: 'produit devenu un ensemble : corrigez le stock à la main', produit_introuvable: 'produit absent du catalogue', quantite_invalide: 'quantité invalide', droits_insuffisants: 'réservé au bureau', origine_differente: 'commande d\'origine différente' };
+function savMessage(code) { return SAV_ERREURS[code] || dropMessageErreur({ erreur: code }); }
+// ── Fiche du SAV, bureau seulement : que deviennent les articles repris ? ──
+function savReprend(c) { return !!c && /^SAV - (Échange|Reprise)/.test(String(c.origine || '')); }
+async function savRetourCharger(id) {
+  var w = document.getElementById('sav-retour-bloc'), c = commandes.find(function(x) { return x.id === id; });
+  if (!w || (role !== 'admin' && role !== 'collab') || !savReprend(c)) return;
+  if (savAttente()[id] && !savAttente()[id].refus) await savReprisesEnvoyer(id);
+  var r = await dropRpc('liv_sav_reprises', { p_sav: id });
+  w = document.getElementById('sav-retour-bloc'); if (!w || w.dataset.cmdid !== id) return;   // autre fiche ouverte entre-temps
+  w.innerHTML = savRetourHtml(r, c, savAttente()[id]);
+}
+function savRetourHtml(r, c, attente) {
+  var boite = function(x) { return '<div class="psec">Articles repris</div><div style="background:var(--bg);border-radius:var(--r);padding:12px;margin-bottom:14px;font-size:13px">' + x + '</div>'; };
+  if (r.absente) return String(c.instr || '').indexOf('À REPRENDRE (') > -1 ? boite('Retour en stock : pas encore activé sur la base (migration 061). Corrigez le stock à la main.') : '';
+  if (!r.httpOk || !r.corps || r.corps.ok !== true) return boite('Liste illisible pour le moment. <button class="btn btn-sm" onclick="savRetourCharger(\'' + c.id + '\')">↻ Réessayer</button>');
+  var l = r.corps.reprises || [];
+  if (!l.length && attente && attente.refus) return boite('<div style="color:var(--rd);font-weight:700;margin-bottom:6px">⛔ Liste refusée : ' + dropEchap(savMessage(attente.refus)) + '</div>' + attente.lignes.map(function(x, i) {
+    return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span style="flex:1;min-width:0">' + dropEchap(x.libelle) + '</span><input type="number" id="savl-' + i + '" aria-label="Quantité" min="0" max="100" step="1" value="' + Number(x.qte) + '" style="' + SAV_CH + ';width:64px;padding:6px"></div>'; }).join('') +
+    '<div style="color:var(--t2);margin-bottom:6px">0 = ne pas suivre cet article. Corrigez aussi les instructions du livreur (Modifier).</div><button class="btn btn-sm btn-p" onclick="savListeCorriger(\'' + c.id + '\')">Enregistrer la liste corrigée</button>');
+  if (!l.length) return attente ? boite('Liste pas encore enregistrée dans la base. <button class="btn btn-sm" onclick="savRetourCharger(\'' + c.id + '\')">↻ Réessayer</button>') : '';   // ancien SAV à texte libre : comme avant
+  var noms = { bon: '✅ Bon état', abime: '⚠️ Abîmé', non_repris: 'Pas repris' };
+  return boite((r.corps.livre ? '' : '<div style="color:var(--t2);margin-bottom:6px">À décider quand le SAV sera « livré ».</div>') + l.map(function(x) {
+    var bt = function(etat, txt) { return '<button class="btn btn-sm" onclick="savDecider(\'' + c.id + '\',' + Number(x.id) + ',\'' + etat + '\')">' + txt + '</button>'; };
+    return '<div style="border-top:1px solid var(--brd);padding:8px 0"><strong>' + x.qte + ' × ' + dropEchap(x.libelle) + '</strong>' + (x.relie ? '' : ' <span style="color:var(--t3)">(hors catalogue : jamais en stock)</span>') +
+      (x.decisions || []).map(function(d) { return '<div style="font-size:12px;color:var(--t2);margin-top:4px' + (d.annulee ? ';text-decoration:line-through' : '') + '">' + d.qte + ' × ' + (noms[d.etat] || '?') + (d.en_stock ? ', remis en stock' : '') + ' · ' + dropEchap(new Date(d.at).toLocaleDateString('fr-FR')) +
+        (d.annulee ? '' : ' <button class="btn btn-sm" onclick="savDecisionAnnuler(\'' + c.id + '\',' + Number(d.id) + ')">Annuler</button>') + '</div>'; }).join('') +
+      (r.corps.livre && x.reste > 0 ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"><input type="number" id="savr-' + Number(x.id) + '" aria-label="Quantité" min="1" max="' + x.reste + '" step="1" value="' + x.reste + '" style="' + SAV_CH + ';width:64px;padding:6px">' +
+        bt('bon', x.relie ? '✅ Bon état → stock' : '✅ Bon état') + bt('abime', '⚠️ Abîmé') + bt('non_repris', 'Pas repris') + '</div>' : '') + '</div>';
+  }).join(''));
+}
+async function savListeCorriger(id) {
+  var a = savAttente()[id]; if (!a) return savRetourCharger(id);
+  var l = [];
+  for (var i = 0; i < a.lignes.length; i++) {
+    var e = document.getElementById('savl-' + i), v = e ? String(e.value).trim() : '', q = v === '0' ? 0 : savQte(v, 100);
+    if (q === null || v === '') { toast('Quantité invalide', 'err'); return; }
+    if (q) l.push(Object.assign({}, a.lignes[i], { qte: q }));
+  }
+  if (!l.length) { if (!confirm('Aucun article ne sera suivi pour ce SAV : confirmer ?')) return; savAttenteEcrire(id, null); return savRetourCharger(id); }
+  if (!savAttenteEcrire(id, { origine: a.origine, lignes: l, t: a.t })) { toast('Mémoire de l\'appareil pleine', 'err'); return; }
+  var x = await savReprisesEnvoyer(id);
+  toast(x === 'ok' ? '✅ Liste enregistrée' : x.indexOf('refus:') === 0 ? '⛔ ' + savMessage(x.slice(6)) : 'Liste envoyée à la base dès que possible', x === 'ok' ? 'ok' : 'err');
+  return savRetourCharger(id);
+}
+// réponse perdue : le même choix rejoue la même clé (jamais deux retours en stock), même après un rechargement de l'appli
+var _savVol = false;
+function savCles() { try { var a = JSON.parse(localStorage.getItem('mx_sav_cles') || '{}'); return a && typeof a === 'object' ? a : {}; } catch(e) { return {}; } }
+function savCleEcrire(k, v) { try { var a = savCles(); if (v) a[k] = v; else delete a[k]; localStorage.setItem('mx_sav_cles', JSON.stringify(a)); return true; } catch(e) { return false; } }
+async function savDecider(cmdId, reprise, etat) {
+  if (_savVol) return;
+  var e = document.getElementById('savr-' + reprise), q = savQte(e && e.value, Number(e && e.max) || 100);
+  if (!q) { toast('Quantité invalide', 'err'); return; }
+  if (!confirm(etat === 'bon' ? q + ' article(s) en bon état : confirmer ?' : etat === 'abime' ? q + ' article(s) abîmé(s) : aucun retour en stock. Confirmer ?' : q + ' article(s) pas repris : confirmer ?')) return;
+  // un choix précédent resté sans réponse est peut-être déjà enregistré : il est d'abord résolu (même clé), jamais un second par-dessus
+  var enCours = Object.keys(savCles()).find(function(x) { return x.indexOf(reprise + '|') === 0; });
+  var remplace = enCours && enCours !== reprise + '|' + etat + '|' + q;
+  if (remplace) { etat = enCours.split('|')[1]; q = Number(enCours.split('|')[2]); }
+  var k = reprise + '|' + etat + '|' + q, cle = savCles()[k] || ('sav-' + reprise + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+  if (!savCleEcrire(k, cle)) { toast('⛔ Mémoire de l\'appareil pleine : décision non envoyée', 'err'); return; }
+  _savVol = true;
+  var r; try { r = await dropRpc('liv_sav_reprise_decider', { p_reprise: reprise, p_etat: etat, p_qte: q, p_cle: cle }); } catch(x) { r = { reseau: true }; }
+  _savVol = false;
+  return savRetourFin(cmdId, r, k, function(c) { return remplace ? 'ℹ️ Votre choix précédent, resté sans réponse, est enregistré. Vérifiez la fiche avant d\'en faire un autre' : c.deja ? 'ℹ️ Ce choix était déjà enregistré' : c.en_stock ? '✅ ' + q + ' remis en stock' : '✅ Enregistré, stock inchangé'; });
+}
+async function savDecisionAnnuler(cmdId, decision) {
+  if (_savVol) return;
+  var motif = String(prompt('Motif de l\'annulation (obligatoire, 5 caractères au moins) :') || '').trim();
+  if (motif.length < 5) { toast('Motif obligatoire (5 caractères au moins)', 'err'); return; }
+  _savVol = true;
+  var r; try { r = await dropRpc('liv_sav_reprise_annuler', { p_decision: decision, p_motif: motif }); } catch(x) { r = { reseau: true }; }
+  _savVol = false;
+  return savRetourFin(cmdId, r, null, function() { return '✅ Décision annulée'; });
+}
+function savRetourFin(cmdId, r, k, msg) {
+  if (r.httpOk && r.corps && typeof r.corps.ok === 'boolean') {
+    if (k) savCleEcrire(k, null);
+    if (r.corps.ok) { toast(msg(r.corps), 'ok'); try { if (typeof sbLoadProduits === 'function') sbLoadProduits(); } catch(e) {} }
+    else toast('⛔ ' + savMessage(r.corps.erreur), 'err');
+  } else toast('⛔ Pas de réponse de la base : réessayez', 'err');
+  return savRetourCharger(cmdId);
+}
 
 function savOuvrir(cmdOrigineId) {
   var c = commandes.find(function(x){ return x.id === cmdOrigineId; });
@@ -15418,7 +15659,9 @@ function savOuvrir(cmdOrigineId) {
   });
   document.getElementById('sav-livre-wrap').style.display = 'none';
   document.getElementById('sav-repris-wrap').style.display = 'none';
-  document.getElementById('sav-produit-repris').value = '';
+  savEtat = { livrer: [{ id: '', qte: 1 }], reprendre: (c.statut === 'livré' ? savArticlesLocaux(c, produits) : []).map(function(x) { return { produit_id: x.produit_id, libelle: x.libelle, reste: x.reste, coche: false, qte: 1 }; }), seq: savEtat.seq + 1, base: false };
+  savAfficherLivrer(); savAfficherReprendre();
+  if (role !== 'livreur') savReprenablesLire(cmdOrigineId, savEtat.seq).catch(function() {});
   var _spl = document.getElementById('sav-pieces-liste'); if (_spl) _spl.value = '';
   var _spw = document.getElementById('sav-pieces-wrap'); if (_spw) _spw.style.display = 'none';
   document.getElementById('sav-motif').value = '';
@@ -15430,12 +15673,6 @@ function savOuvrir(cmdOrigineId) {
     recap.innerHTML = '<div><strong>' + arrEsc(c.client) + '</strong> · <span style="color:var(--t3)">' + arrEsc(c.tel||'') + '</span></div>' +
                       '<div style="font-size:12px;color:var(--t2);margin-top:4px">' + c.id + ' · ' + arrEsc(c.adresse||'') + '</div>' +
                       '<div style="font-size:12px;color:var(--t3);margin-top:2px">' + (c.produit||'') + ' · ' + (c.prix||0) + ' €</div>';
-  }
-  // Peupler le select produit a livrer (catalogue)
-  var sel = document.getElementById('sav-produit-livre');
-  if (sel) {
-    sel.innerHTML = '<option value="">— Choisir un produit —</option>' +
-      (typeof buildProduitOptions === 'function' ? buildProduitOptions() : '');
   }
   closePanel();
   openModal('m-sav');
@@ -15484,19 +15721,24 @@ function savSelectType(type) {
   }
 }
 
-// v7.5.237 : le produit à REPRENDRE n'est lu que pour les types qui reprennent (échange, reprise, remboursement) : un champ masqué mais rempli
-// n'entre jamais dans les instructions d'une livraison de pièces ou d'un oubli (avis chatgpt-review sur 3442d25)
-function savReprisPourType(type, saisie) {
-  return (type === 'echange' || type === 'reprise' || type === 'remboursement') ? String(saisie || '').trim() : '';
-}
+// v7.5.237, v7.5.256 : une liste masquée (autre type choisi ensuite) n'entre jamais dans la fiche : savControler ne lit que celles du type.
+// Double appui : une seule création à la fois.
 async function savCreer() {
+  if (_savCreation) return;
+  _savCreation = true;
+  try { return await savCreerUne(); } finally { _savCreation = false; }
+}
+async function savCreerUne() {
   if (!_savOrigineCmdId) { toast('Aucune commande d\'origine', 'err'); return; }
   if (!_savTypeSelected) { toast('Choisis un type d\'intervention', 'err'); return; }
   var cmdOrigine = commandes.find(function(x){ return x.id === _savOrigineCmdId; });
   if (!cmdOrigine) { toast('Commande origine introuvable', 'err'); return; }
 
   var type = _savTypeSelected;
-  var produitReprisInput = savReprisPourType(_savTypeSelected, document.getElementById('sav-produit-repris').value);
+  var _savListes = savControler(type, savEtat, produits);
+  if (_savListes.erreur) { toast(_savListes.erreur, 'err'); return; }
+  var reprises = _savListes.reprendre;
+  var produitReprisInput = reprises.map(savArticleTexte).join(' + ');
   var motif = document.getElementById('sav-motif').value.trim();
   var _savDateSaisie = !!document.getElementById('sav-date').value; // avis chatgpt-review PR 50 sur d095ac7 (point 2) : « date saisie ou non » est décidé ICI, avant toute attente (le champ peut changer ensuite)
   var dateSav = document.getElementById('sav-date').value || new Date().toISOString().split('T')[0];
@@ -15509,17 +15751,11 @@ async function savCreer() {
   var lignes = [];
   var produitLabel = '';
   if (type === 'echange' || type === 'oubli') {
-    var prodId = document.getElementById('sav-produit-livre').value;
-    if (!prodId) { toast('Choisis le produit à livrer', 'err'); return; }
-    var prod = produits.find(function(p){ return p.id === prodId; });
-    if (!prod) { toast('Produit invalide', 'err'); return; }
-    lignes.push({
-      produitId: prod.id, produit: prod.nom, qte: 1,
-      prixUnit: 0, prixBrut: 0,
-      remiseLigne: 0, remiseVal: 0, remiseType: 'pct',
-      sousTotal: 0
+    lignes = _savListes.livrer.map(function(x) {
+      return { produitId: x.produitId, produit: x.produit, qte: x.qte, prixUnit: 0, prixBrut: 0, remiseLigne: 0, remiseVal: 0, remiseType: 'pct', sousTotal: 0 };
     });
-    produitLabel = prod.nom;
+    // même libellé qu'une commande ordinaire (saveCmd) : la quantité reste dans les lignes
+    produitLabel = lignes[0].produit + (lignes.length > 1 ? ' (+' + (lignes.length - 1) + ' autre' + (lignes.length > 2 ? 's' : '') + ')' : '');
   }
 
   // v7.5.237 : pièces / dépannage — pièces saisies une par ligne ; AUCUNE ligne de commande (pas de déduction de stock), le libellé les porte
@@ -15529,10 +15765,6 @@ async function savCreer() {
     if (!piecesListe.length) { toast('Indique les pièces à charger (une par ligne)', 'err'); return; }
     produitLabel = piecesListe.join(' ; ');
   }
-  if ((type === 'echange' || type === 'reprise' || type === 'remboursement') && !produitReprisInput) {
-    toast('Décris le produit à reprendre', 'err'); return;
-  }
-
   // v7.5.3 : validation remboursement
   if (type === 'remboursement') {
     if (montantRemb <= 0) {
@@ -15550,15 +15782,18 @@ async function savCreer() {
 
   // Construire instr lisible par le livreur
   var instrLignes = ['🔧 SAV ' + typeLabel.toUpperCase() + ' (cmd origine ' + cmdOrigine.id + ')'];
-  if (produitLabel) instrLignes.push((type === 'pieces' ? 'PIÈCES À CHARGER ET LIVRER : ' : 'À LIVRER : ') + produitLabel);
-  if (produitReprisInput) instrLignes.push('À REPRENDRE : ' + produitReprisInput);
+  if (type === 'pieces') instrLignes.push('PIÈCES À CHARGER ET LIVRER : ' + produitLabel);
+  else if (lignes.length) instrLignes.push(savBlocTexte('À LIVRER', lignes));
+  if (reprises.length) instrLignes.push(savBlocTexte('À REPRENDRE', reprises));
   if (motif) instrLignes.push('Motif : ' + motif);
   if (frais > 0) instrLignes.push('Frais à encaisser : ' + frais + ' €');
   if (type === 'remboursement') instrLignes.push('💸 MONTANT À REMBOURSER : ' + montantRemb + ' € en ' + modeRemb);
   var instr = instrLignes.join('\n');
 
   // Generer un id SAV unique
-  var savId = '#SAV' + Date.now().toString().slice(-7);
+  var _savNum = Date.now(), savId;
+  // 10 chiffres de l'heure (à la milliseconde) + 2 au hasard : deux appareils ne tombent pas sur le même identifiant
+  do { savId = '#SAV' + String(_savNum++).slice(-10) + String(Math.floor(Math.random() * 100)).padStart(2, '0'); } while (commandes.some(function(x) { return x.id === savId; })); // v7.5.256 : jamais l'identifiant d'un SAV existant
 
   // v7.5.3 : valeurs commande selon type
   var prixCmd, paieCmd, stpaieCmd, montantEncCmd, produitFinalLabel;
@@ -15583,6 +15818,9 @@ async function savCreer() {
   var _venSav = venLignesRefusees(lignes, produits, null, { produit: produitFinalLabel, qte: 1, prix: prixCmd });
   if (_venSav.length) { toast('Produit non vendable (prix de vente à définir) : ' + _venSav.join(', '), 'err'); return; }
 
+  var _savTrop = await savPlafondVerifier(cmdOrigine.id, reprises);
+  if (_savTrop) { toast(_savTrop, 'err'); savReprenablesLire(cmdOrigine.id, savEtat.seq).catch(function() {}); return; }
+
   // Construire la nouvelle commande SAV
   var newCmd = {
     id: savId,
@@ -15595,7 +15833,7 @@ async function savCreer() {
     code: cmdOrigine.code,
     produit: produitFinalLabel,
     lignes: lignes,
-    qte: 1,
+    qte: lignes.reduce(function(s, l) { return s + l.qte; }, 0) || 1,
     prix: prixCmd,
     prixBrut: prixCmd,
     remiseGlobale: 0, remiseGlobaleVal: 0, remiseGlobaleType: 'pct',
@@ -15613,12 +15851,20 @@ async function savCreer() {
     trackingTransporteur: ''
   };
 
+  // liste d'abord à l'abri sur l'appareil : sinon rien n'est créé (jamais un SAV dont la liste à reprendre est perdue)
+  if (reprises.length && !savAttenteEcrire(savId, { origine: cmdOrigine.id, lignes: reprises, t: Date.now() })) {
+    toast('⛔ SAV non créé : mémoire de l\'appareil pleine, la liste à reprendre serait perdue. Essayez depuis un autre appareil', 'err'); return;
+  }
   commandes.unshift(newCmd);
   try { localStorage.setItem('mx_commandes_cache', JSON.stringify(cmdPourCache(commandes))); } catch(e) {}
   var _rSav = await sbSaveCommande(newCmd);
   // v7.5.214 : date saisie + SAV à livrer/reprendre -> rangé tout seul dans la tournée de cette date
   // (revue native Codex PR 50, P2 : jamais si la base a refusé définitivement la commande, sinon arrêt orphelin)
   var _savTourneeId = (_savDateSaisie && type !== 'remboursement' && !(_rSav && _rSav.definitif)) ? savRangerTournee(newCmd) : null;
+  // v7.5.256 : liste à reprendre dans la base, une fois la commande SAV enregistrée ; sinon renvoyée plus tard (jamais bloquant)
+  var _repEtat = 'ok';
+  if (reprises.length && _rSav && _rSav.definitif) savAttenteEcrire(savId, null);
+  else if (reprises.length) _repEtat = (_rSav && _rSav.ok === false) ? 'attente' : await savReprisesEnvoyer(savId);
   // point 1 : on affiche la date de la tournée réellement utilisée, pas celle lue avant l'attente
   var _savTourneeDate = _savTourneeId ? ((tournees.find(function(x){ return x && x.id === _savTourneeId; }) || {}).date || dateSav) : dateSav;
   closeModal('m-sav');
@@ -15626,7 +15872,9 @@ async function savCreer() {
   var toastMsg = type === 'remboursement'
     ? '💸 SAV Remboursement créé (' + savId + ') — −' + montantRemb + ' € en ' + modeRemb
     : '🔧 SAV ' + typeLabel + ' créé (' + savId + ') — ' + (_savTourneeId ? 'rangé dans la tournée du ' + _savTourneeDate.split('-').reverse().join('/') + ' (' + _savTourneeId + ')' : 'à ajouter à une tournée');
-  toast(toastMsg, 'ok');
+  if (_repEtat !== 'ok') toastMsg += _repEtat === 'absente' ? '. Retour en stock pas encore activé (migration 061) : le livreur a bien la liste à reprendre'
+    : _repEtat === 'attente' ? '. Liste à reprendre envoyée à la base dès que possible' : '. ⛔ Liste à reprendre refusée, à corriger sur la fiche du SAV : ' + savMessage(_repEtat.slice(6));
+  toast(toastMsg, _repEtat.indexOf('refus:') === 0 ? 'err' : 'ok');
   setTimeout(function(){ ouvrirCmd(savId); }, 300);
 }
 
@@ -17154,7 +17402,7 @@ function renderLivreur() {
         '<div class="lv-info-row"><span class="lv-info-icon"><i class="icd icd-colis"></i></span><span><strong>'+s.produit+'</strong></span></div>'+
         lvChecklistChargementHtml(s)+ // v7.5.226 : même liste, aussi montrée avant le premier départ sur les arrêts masqués
         (typeof rptArretHtml === 'function' ? rptArretHtml(t, s) : '')+ // 14/12/2026 : « Reporté du 12/12 » (client venu d'un report) / date à fixer
-        (s.instr?'<div style="background:var(--ol);border-radius:14px;padding:12px 14px;margin-top:10px;font-size:15px;color:var(--od);font-weight:500;display:flex;gap:10px;align-items:flex-start"><i class="icd icd-info"></i><span>'+s.instr+'</span></div>':'')+
+        (s.instr?'<div style="background:var(--ol);border-radius:14px;padding:12px 14px;margin-top:10px;font-size:15px;color:var(--od);font-weight:500;display:flex;gap:10px;align-items:flex-start"><i class="icd icd-info"></i><span style="flex:1;min-width:0">'+savInstrHtml(s.instr)+'</span></div>':'')+
 
         // ── Montant + mode paiement ──
         // v7.5.113 : commande du site -> bandeau impossible à manquer (« déjà payé en ligne,
@@ -22148,7 +22396,7 @@ function optimRendrePage() {
             '<span>📦 '+s.produit+'</span>'+
             '<span style="font-weight:700;color:var(--green)">'+s.montant+' € ('+s.paie+')</span>'+
           '</div>'+
-          (s.instr?'<div style="font-size:12px;color:var(--od);background:var(--ol);padding:5px 9px;border-radius:6px;margin-bottom:8px">ℹ️ '+s.instr+'</div>':'')+
+          (s.instr?'<div style="font-size:12px;color:var(--od);background:var(--ol);padding:5px 9px;border-radius:6px;margin-bottom:8px">ℹ️ '+savInstrHtml(s.instr)+'</div>':'')+
           '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'+
             '<span class="eta-badge" style="background:var(--bl);color:var(--bd)">🕐 Arrivée prévue : <strong>'+s.etaDebut+'</strong> – <strong>'+s.etaFin+'</strong></span>'+
             (!isLast && s.trajetVersSuivant?'<span style="font-size:11px;color:var(--t3)">→ '+s.trajetVersSuivant+' min vers suivant</span>':'')+
@@ -24812,7 +25060,7 @@ function genererBonLivraison(cmdId, tourneeId) {
         '<td style="padding:4px 0;color:#666">Adresse</td><td style="padding:4px 0">' + arrEsc(cmd.adresse||'—') + (cmd.etage?' — Étage '+cmd.etage:'') + (cmd.code?' ('+cmd.code+')':'') + '</td>' +
         '<td style="padding:4px 0;color:#666">Date livr.</td><td style="padding:4px 0">' + (cmd.date||'—') + '</td>' +
       '</tr>' +
-      (cmd.instr ? '<tr><td style="padding:4px 0;color:#666">Instructions</td><td colspan="3" style="padding:4px 0;font-style:italic">' + cmd.instr + '</td></tr>' : '') +
+      (cmd.instr ? '<tr><td style="padding:4px 0;color:#666">Instructions</td><td colspan="3" style="padding:4px 0;font-style:italic">' + savInstrHtml(cmd.instr) + '</td></tr>' : '') +
     '</table></div>' +
 
     // Produits
@@ -27337,7 +27585,7 @@ function afficherTournee(id) {
         '</div>' +
         (typeof rptArretHtml === 'function' ? rptArretHtml(t, s) : '') + // 14/12/2026 : « Reporté au 14/12 » / « date à fixer » / « Reporté du 12/12 »
         (s.etage ? '<div class="iline">🏢 <span>' + s.etage + (s.asc==='Oui'?' · Asc. ✓':'') + (s.code?' · Code : <strong>'+s.code+'</strong>':'') + '</span></div>' : '') +
-        (s.instr ? '<div class="iline" style="color:var(--od);font-weight:600">ℹ️ ' + s.instr + '</div>' : '') +
+        (s.instr ? '<div class="iline" style="color:var(--od);font-weight:600">ℹ️ <div>' + savInstrHtml(s.instr) + '</div></div>' : '') +
         (function(){ var _pc = findCmdForStop(s); return _pc ? paiBandeau(_pc, false) : ''; })() + // v7.5.113 : récapitulatif de tournée
         '<div class="arow"><div style="font-size:13px;color:var(--t2)">' + s.produit + '</div>' + (role === 'admin' ? '<div style="font-size:16px;font-weight:800;color:var(--green)">' + s.prix + ' € <span style="font-size:11px;color:var(--t3);font-weight:400">' + s.paie + '</span></div>' : '') + '</div>' +
       '</div>' +
@@ -27382,7 +27630,7 @@ function ouvrirModifTournee(tid) {
         '<div style="font-size:12px;color:var(--vd);font-weight:700;margin-top:2px">📍 ' + _scv.cp + ' · ' + _scv.ville + '</div>' +
         '<div style="font-size:11px;color:var(--t3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + s.produit + ' · ' + s.prix + ' €</div>' +
         (_sdate ? '<div style="font-size:11px;color:var(--bd);font-weight:600;margin-top:2px">🚚 Souhaitée : ' + fmtDate(_sdate) + '</div>' : '') +
-        (_sinstr ? '<div style="font-size:11px;color:var(--od);font-weight:600;margin-top:3px;padding:4px 8px;background:var(--ol);border-radius:6px;white-space:normal;word-wrap:break-word">📝 ' + _sinstr + '</div>' : '') +
+        (_sinstr ? '<div style="font-size:11px;color:var(--od);font-weight:600;margin-top:3px;padding:4px 8px;background:var(--ol);border-radius:6px;white-space:normal;word-wrap:break-word">📝 ' + savInstrHtml(_sinstr) + '</div>' : '') +
       '</div>' +
       '<span style="font-size:11px;font-weight:600;color:' + (stColors[s.statut]||'var(--t2)') + ';white-space:nowrap;margin-top:2px">' + s.statut + '</span>' +
       (!done ? '<button onclick="supprimerStop(\'' + tid + '\',' + i + ')" style="width:28px;height:28px;border-radius:50%;border:1px solid var(--brd2);background:var(--rl);color:var(--rd);font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0" title="Retirer de la tournée">✕</button>' : '<span style="font-size:11px;color:var(--gd);font-weight:700;white-space:nowrap;margin-top:2px">Livré ✓</span>') +

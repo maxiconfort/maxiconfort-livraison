@@ -172,7 +172,7 @@ console.log("Avis Codex PR 50 sur 726cfc4 : SAV en GLS (expedie en province) = j
 { const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' };
   const c = sav({ transporteur: 'GLS' }); const b = bac([t], [c]);
   test("SAV en GLS : non range, aucune tournee creee", vm.runInContext('savRangerTournee', b)(c) === null && t.stops.length === 0 && b.tournees.length === 1, b.tournees);
-  const sc = extraireFonction('async function savCreer');
+  const sc = extraireFonction('async function savCreerUne()');
   test("savCreer cree TOUJOURS le SAV en RANOU (le cas GLS ne vient que d une modification ulterieure)", sc.indexOf("transporteur: 'RANOU'") >= 0 && sc.indexOf("transporteur: 'GLS'") < 0); }
 
 console.log("savCreer EXECUTE avec reponses simulees de la base");
@@ -180,12 +180,12 @@ function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
   const t = { id: 'T-5', date: '2026-12-16', livreur: 'RANOU', stops: [], statut: 'préparée' }, t2 = { id: 'T-6', date: '2026-12-18', livreur: 'RANOU', stops: [], statut: 'préparée' };
   const origine = { id: '#1500', client: 'Mme Test', tel: '0600000000', email: '', adresse: '1 rue X', etage: '', asc: 'Non', code: '', livreur: 'RANOU', produit: 'Matelas', origine: 'Site' };
   const b = bac([t, t2], [origine]);
-  const champs = { 'sav-produit-repris': 'Matelas 140', 'sav-motif': 'défaut', 'sav-date': dateSaisie, 'sav-frais': '', 'sav-montant-rembourse': '50', 'sav-mode-rembourse': 'Espèces', 'sav-produit-livre': 'p1' };
+  const champs = { 'sav-motif': 'défaut', 'sav-date': dateSaisie, 'sav-frais': '', 'sav-montant-rembourse': '50', 'sav-mode-rembourse': 'Espèces' };
   Object.assign(b, { _savOrigineCmdId: '#1500', _savTypeSelected: type, produits: [{ id: 'p1', nom: 'Matelas neuf' }], _toasts: [],
     document: { getElementById: (id) => ({ value: champs[id] !== undefined ? champs[id] : '' }) }, localStorage: { setItem() {} },
     toast(m) { b._toasts.push(m); }, venLignesRefusees: () => [], sbSaveCommande: async () => { if (pendant) pendant(b, champs); return reponseBase; }, closeModal() {}, renderCmds() {}, renderDash() {}, ouvrirCmd() {}, setTimeout: () => 0, Date, parseFloat });
-  vm.runInContext('var savRangerTournee_', b);
-  vm.runInContext(extraireFonction('async function savCreer'), b);
+  vm.runInContext("var savEtat = { livrer: [{ id: 'p1', qte: 1 }], reprendre: [{ libre: true, libelle: 'Matelas 140', qte: 1 }] }, _savCreation = false, SAV_QTE_MAX = 50; function savAttenteEcrire() { return true; } async function savReprisesEnvoyer() { return 'ok'; } async function savPlafondVerifier() { return ''; }", b);
+  ['function savQte', 'function savControler', 'function savArticleTexte', 'function savBlocTexte', 'async function savCreer()', 'async function savCreerUne()'].forEach((s) => vm.runInContext(extraireFonction(s), b));
   return { b, t, t2, promesse: vm.runInContext('savCreer', b)() };
 }
 (async () => {
@@ -206,7 +206,7 @@ function lancerSavCreer(type, reponseBase, dateSaisie, pendant) {
 })();
 
 console.log('Branchement dans savCreer');
-{ const sc = extraireFonction('async function savCreer');
+{ const sc = extraireFonction('async function savCreerUne()');
   test('appelé après l\'enregistrement de la commande', sc.indexOf('await sbSaveCommande(newCmd)') >= 0 && sc.indexOf('await sbSaveCommande(newCmd)') < sc.indexOf('savRangerTournee(newCmd)'));
   test("la decision « date saisie » est prise avant l attente, pas relue apres", sc.indexOf('_savDateSaisie') >= 0 && sc.indexOf('_savDateSaisie') < sc.indexOf('await sbSaveCommande(newCmd)') && sc.indexOf('_savDateSaisie && type') > sc.indexOf('await sbSaveCommande(newCmd)'));
   test('jamais si la base refuse definitivement', sc.indexOf('_rSav && _rSav.definitif') >= 0 && sc.indexOf('_rSav && _rSav.definitif') < sc.indexOf('savRangerTournee(newCmd)')); }

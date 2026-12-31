@@ -28,9 +28,10 @@ test('masquage de l\'adresse du client suivant : aucun code d\'affichage d\'adre
 function extraire(nom) { const a = html.indexOf('function ' + nom + '('); const s = html.lastIndexOf('async function ' + nom + '(', a + 20) === a - 6 ? a - 6 : a; const b = html.indexOf('\n}\n', a) + 3; return html.slice(s, b); }
 function el(extra) { return Object.assign({ style: {}, innerHTML: '', value: '' }, extra || {}); }
 // 1) le produit à reprendre n'entre jamais dans une livraison de pièces / un oubli
-const savReprisPourType = new Function(extraire('savReprisPourType') + '\nreturn savReprisPourType;')();
-test('changement de type : produit à reprendre saisi puis « Pièces » → ignoré', savReprisPourType('pieces', 'Matelas HS') === '' && savReprisPourType('oubli', 'Matelas HS') === '');
-test('… mais conservé pour échange / reprise / remboursement', savReprisPourType('echange', ' Matelas HS ') === 'Matelas HS' && savReprisPourType('reprise', 'X') === 'X' && savReprisPourType('remboursement', 'X') === 'X');
+const savControler = new Function("var SAV_QTE_MAX = 50;\n" + extraire('savQte') + extraire('savControler') + '\nreturn savControler;')();
+const etatMasque = { livrer: [{ id: 'p1', qte: 1 }], reprendre: [{ libre: true, libelle: ' Matelas HS ', qte: 1 }] };
+test('changement de type : article à reprendre saisi puis « Pièces » → ignoré', savControler('pieces', etatMasque, []).reprendre.length === 0 && savControler('oubli', etatMasque, [{ id: 'p1', nom: 'X' }]).reprendre.length === 0);
+test('… mais conservé pour échange / reprise / remboursement', ['echange', 'reprise', 'remboursement'].every((x) => savControler(x, etatMasque, [{ id: 'p1', nom: 'X' }]).reprendre[0].libelle === 'Matelas HS'));
 // 2) savSelectType('pieces') : champ pièces visible, produit à reprendre et produit livré masqués
 { const els = { 'sav-livre-wrap': el(), 'sav-repris-wrap': el(), 'sav-frais-wrap': el(), 'sav-rembourse-wrap': el(), 'sav-pieces-wrap': el(), 'sav-echange-wrap': el() };
   const doc = { getElementById: (id) => els[id] || null, querySelectorAll: () => [] };
@@ -73,11 +74,12 @@ test('… mais conservé pour échange / reprise / remboursement', savReprisPour
     });
     return new Function('portee', 'with (portee) {\n' + sources.join('\n') + '\nreturn ' + retour + ';\n}')(portee);
   }
-  const valeurs = { 'sav-produit-repris': 'Matelas défectueux oublié dans le champ masqué', 'sav-motif': 'Livrer des lattes pour un sommier kit 90/190', 'sav-date': '2026-12-20', 'sav-frais': '0',
+  const valeurs = { 'sav-motif': 'Livrer des lattes pour un sommier kit 90/190', 'sav-date': '2026-12-20', 'sav-frais': '0',
     'sav-pieces-liste': 'Lattes sommier kit 90x190 ×2\nVis de fixation ×8', 'sav-montant-rembourse': '0', 'sav-mode-rembourse': 'Espèces' };
   const origine = { id: '#2264', client: 'Client fictif', tel: '0600000000', adresse: '1 rue Fictive 75000 Paris', livreur: 'RANOU', produit: 'Sommier kit' };
   const commandes = [origine], enregistrees = [], toasts = [];
   const vars = {
+    _savCreation: false, SAV_QTE_MAX: 50, savEtat: { livrer: [], reprendre: [{ libre: true, libelle: 'Matelas défectueux oublié dans la liste masquée', qte: 1 }] },
     _savOrigineCmdId: '#2264', _savTypeSelected: 'pieces', commandes, produits: [], tournees: [], toasts, enregistrees,
     document: { getElementById: (id) => (id in valeurs ? { value: valeurs[id] } : null) },
     localStorage: { setItem: noop, getItem: () => null },
@@ -85,7 +87,7 @@ test('… mais conservé pour échange / reprise / remboursement', savReprisPour
     sbSaveCommande: async (c) => { enregistrees.push(c); return { definitif: false }; }, savRangerTournee: () => null,
     Date, JSON, parseFloat, String, Number, Array, Object, Math,
   };
-  const savCreer = executer([extraire('savReprisPourType'), extraire('savCreer')], vars, 'savCreer');
+  const savCreer = executer(['savQte', 'savControler', 'savArticleTexte', 'savBlocTexte', 'savCreer', 'savCreerUne'].map(extraire), vars, 'savCreer');
   await savCreer();
   const sav = enregistrees[0];
   test('création (vrai savCreer) : SAV « Pièces » enregistré, SANS ligne de commande (aucun stock déduit)', !!sav && /^#SAV\d+$/.test(sav.id) && Array.isArray(sav.lignes) && sav.lignes.length === 0 && /^SAV - Pièces/.test(sav.origine) && /^PIÈCES SAV — Lattes sommier kit 90x190 ×2 ; Vis/.test(sav.produit), sav);
