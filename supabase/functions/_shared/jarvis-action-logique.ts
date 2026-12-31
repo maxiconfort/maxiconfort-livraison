@@ -660,6 +660,18 @@ export function alerteCorrectionStock(d: Demande, maintenant = Date.now()): Reco
     message: `JARVIS : −${d.qte} × ${texte(d.produit, 80)} — ${texte(d.motif, 200)} (à reporter au prochain comptage)`, envoye: false };
 }
 
+/** Audit 07/12 — Recherche de lire_stock (LECTURE seule) : « 140x190 », « 140 × 190 » et « 140X190 » sont la même taille ; accents et casse ignorés ;
+ *  tous les mots cherchés doivent être dans le nom, dans n'importe quel ordre. L'identifiant exact reste accepté. Pure. */
+const motsStock = (s: unknown) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/×/g, 'x').replace(/(\d)\s*x\s*(?=\d)/g, '$1x').split(/[^a-z0-9]+/).filter(Boolean);
+// Un nombre cherché n'est jamais le morceau d'un autre : « 140x190 » est dans « 140x190x15 », pas dans « 140x1900 » ni « 90x190 » dans « 190x190 » (revue #40).
+const contientMot = (nom: string, m: string) => new RegExp((/^\d/.test(m) ? '(?<!\\d)' : '') + m + (/\d$/.test(m) ? '(?!\\d)' : '')).test(nom);
+export function produitCherche(p: { id: string; nom: string }, voulu: string): boolean {
+  if (!voulu) return true;
+  if (p.id.toLowerCase() === voulu.toLowerCase()) return true;
+  const mots = motsStock(voulu); const nom = motsStock(p.nom).join(' ');
+  return mots.length > 0 && mots.every((m) => contientMot(nom, m));
+}
+
 /** Estimation de stock disponible (N1) : dernier comptage validé − commandes non terminées créées depuis + entrées depuis. Étiquetée « estimation » :
  *  la formule exacte (classement des commandes, ensembles) est celle de stock-logique.ts / stock-sync-shopify. */
 export function estimerStock(produitId: string, compte: number | null, finComptage: string | null, commandes: { statut: string; created_at?: string; lignes?: Ligne[] | null }[], entrees: { app_produit_id: string; quantite: number; date_entree: string }[]) {
