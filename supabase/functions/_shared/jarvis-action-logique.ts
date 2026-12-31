@@ -388,13 +388,71 @@ export function rechercheApprochee<T extends { client?: unknown }>(cherche0: str
   if (tous.length > max) r.plus = true; return r;
 }
 
+/** v2.25 (audit 07/12) — Code postal et ville pour l'aperçu : « 75012 Paris » ou « 75012, Paris » (format de l'appli). La ville n'est faite
+ *  que de lettres (arrondissement admis pour Paris, Lyon, Marseille) et s'arrête avant tout numéro, mot de voie ou d'accès : jamais le reste
+ *  de l'adresse. Après « code », « digicode », « interphone », « porte » ou « portail », aucun nombre n'est lu comme code postal (sauf nom de
+ *  voie : « rue de la Porte »). Une commune qui porte un mot de voie (« Rue », « Porte-de-Savoie ») reste lue. Sans ville lisible : le code seul. Pure. */
+// RÈGLE STRICTE (décision de Borhen du 07/12/2026, « E1 ») : après un mot d'accès, PLUS AUCUN nombre de 5 chiffres n'est lu comme code postal,
+// où qu'il soit dans la suite de l'adresse (virgules et lignes comprises), même s'il s'agit d'un vrai code postal. Seules exceptions : le mot fait
+// partie d'un nom de voie (« rue de la Porte ») ou annonce lui-même le code postal (« code postal »).
+const ACCES = /(?<!\p{L})(?:code|digicode|interphone|porte|portail)(?!\p{L})/giu;
+const DANS_UNE_VOIE = /(?<!\p{L})(?:rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square)\.?\s+(?:(?:de|du|des|la|le|les)\s+|[dl]['’])*$/iu;
+function nombreDAcces(avant: string): boolean {
+  for (const m of avant.matchAll(ACCES)) {
+    const suite = avant.slice(m.index! + m[0].length);
+    if (DANS_UNE_VOIE.test(avant.slice(0, m.index)) || (/^code$/i.test(m[0]) && /^\s*postal/i.test(suite))) continue;
+    return true;
+  }
+  return false;
+}
+const MOTS_VOIE = 'rue|avenue|av|boulevard|bd|chemin|all[ée]e|impasse|place|route|cours|quai|square|r[ée]sidence|porte|portail';
+const MOTS_ACCES = 'b[âa]t|b[âa]timent|escalier|[ée]tage|appartement|appt|apt|code|digicode|interphone|chez|t[ée]l|lieu[- ]?dit|hameau|quartier|lotissement|domaine|villa|zone|zac';
+// Là où couper la ville : en tête, un mot suivi d'autre chose (« rue Fictive », jamais « Rue » ou « Apt » seuls) ; ensuite, tout mot de voie ou d'accès.
+const MOT_HORS_VILLE = new RegExp(`^(?=(?:${MOTS_VOIE}|${MOTS_ACCES})[\\s.])|^(?=(?:${MOTS_ACCES})-)|\\s(?=(?:${MOTS_VOIE}|${MOTS_ACCES})(?:[\\s.-]|$))|-(?=(?:${MOTS_ACCES})(?:[\\s.-]|$))`, 'i');
+// Doute = pas de ville (le code postal reste). Un seul mot (traits d'union compris), ou article / « Saint » suivi d'un mot (« La Courneuve », « Saint Denis »).
+// Tout autre nom écrit avec des espaces doit être dans la liste ci-dessous : une particule ne prouve rien (« Montreuil le Dupont »).
+const ARTICLE_OU_SAINT = /^(?:le|la|les|saint|sainte|st\.?|ste\.?)$/i;
+const formeDeCommune = (v: string) => { const mots = v.split(/\s+/); return mots.length === 1 || (mots.length === 2 && ARTICLE_OU_SAINT.test(mots[0])); };
+// Communes composées, d'Île-de-France surtout : liste fermée, on rend ces mots-là et rien de ce qui suit.
+const COMPOSEES = ['athis mons', 'blanc mesnil', 'bois colombes', 'boulogne billancourt', 'brie comte robert', 'cergy pontoise', 'chatenay malabry', 'claye souilly', 'corbeil essonnes', 'evry courcouronnes',
+  'la garenne colombes', 'le blanc mesnil', 'le kremlin bicetre', 'le plessis robinson', 'levallois perret', 'maisons alfort', 'maisons laffitte', 'mitry mory', 'neuilly plaisance', 'pontault combault', 'ris orangis', 'rueil malmaison', 'viry chatillon',
+  'asnieres sur seine', 'aulnay sous bois', 'bry sur marne', 'champigny sur marne', 'chennevieres sur marne', 'choisy le roi', 'clichy sous bois', 'conflans sainte honorine', 'epinay sur seine', 'fontenay aux roses', 'fontenay sous bois',
+  'issy les moulineaux', 'ivry sur seine', 'joinville le pont', 'juvisy sur orge', "l'hay les roses", "l'ile saint denis", 'le perreux sur marne', 'le pre saint gervais', 'limeil brevannes', 'mantes la jolie', 'montigny le bretonneux',
+  'neuilly sur marne', 'neuilly sur seine', 'noisy le grand', 'noisy le sec', 'nogent sur marne', 'roissy en brie', 'roissy en france', 'rosny sous bois', 'saint germain en laye', 'saint germain de la grange', 'saint maur des fosses',
+  'saint michel sur orge', 'saint ouen sur seine', 'saint cyr l\'ecole', "saint cyr au mont d'or", 'sainte genevieve des bois', 'savigny sur orge', 'tremblay en france', 'villeneuve la garenne', 'villeneuve le roi', 'villeneuve saint georges',
+  'villiers le bel', 'villiers sur marne', 'vitry sur seine'];
+const sansAccents = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+function communeComposee(v: string): string | null {
+  const morceaux = v.split(/([\s-]+)/); // les séparateurs saisis sont gardés
+  for (const c of COMPOSEES) { const debut = morceaux.slice(0, c.split(' ').length * 2 - 1).join(''); if (sansAccents(debut).replace(/’/g, "'").replace(/[\s-]+/g, ' ') === c) return debut; }
+  return null;
+}
+// Paris, Lyon et Marseille, reconnues avec leur département : le nom seul, tout ce qui suit est écarté (« Paris de Dupont » = « Paris »).
+const GRANDES: [string, RegExp][] = [['75', /^Paris(?![-\p{L}\d])/iu], ['69', /^Lyon(?![-\p{L}\d])/iu], ['13', /^Marseille(?![-\p{L}\d])/iu]];
+function villeSeule(suite: string, cp: string): string | null {
+  const reste = suite.replace(/\s+cedex(\s+\d+)?\b.*$/i, '').replace(/(?<!\ben)\s+France\s*$/i, ''); // « Roissy en France » : « France » fait partie du nom
+  const arr = reste.match(/^(?:Paris|Lyon|Marseille)\s+\d{1,2}\s*(?:er|e|ème|eme)(?![\p{L}\d])/iu);
+  const grande = arr ? undefined : GRANDES.find(([d, motif]) => cp.startsWith(d) && motif.test(reste));
+  if (grande) return reste.match(grande[1])![0];
+  let v = arr ? arr[0] : (reste.match(/^[\p{L}'’. -]+/u)?.[0] ?? '').split(/\s-\s/)[0];
+  const mot = v.match(MOT_HORS_VILLE); if (mot) v = v.slice(0, mot.index);
+  const ville = texte(v.replace(/[\s.'’-]+$/, ''), 40).trim();
+  return communeComposee(ville) ?? (ville && (arr || formeDeCommune(ville)) ? ville : null);
+}
+function cpVilleApercu(adresse: string): { cp: string | null; ville: string | null } {
+  const entree = (i: number) => nombreDAcces(adresse.slice(0, i));
+  const m = [...adresse.matchAll(/\b(\d{5})\b[^\S\r\n]*,?[^\S\r\n]*([^,\d\s][^,\r\n]*)/g)].filter((x) => !entree(x.index!) && !/^france$/i.test(x[2].trim())).pop();
+  if (m) return { cp: m[1], ville: villeSeule(m[2], m[1]) };
+  const seul = [...adresse.matchAll(/\b\d{5}\b/g)].filter((x) => !entree(x.index!)).pop();
+  return { cp: seul ? seul[0] : null, ville: null };
+}
 /** Aperçu SANS coordonnées complètes : commande, produit, statut, code postal et ville seulement. */
 export function apercuCommande(c: Record<string, unknown>) {
-  const adr = String(c.adresse || ''); const m = adr.match(/\b(\d{5})\s+([^,\n]{2,40})/);
+  const { cp, ville } = cpVilleApercu(String(c.adresse || ''));
   return { cmd: String(c.id || ''), produit: texte(c.produit, 120), statut: String(c.statut || ''), transporteur: String(c.transporteur || ''), date_livraison: String(c.date_livraison || ''),
     // v2.11 (GO Borhen 10/11/2026 18:50 « go noms complets ») : NOM COMPLET du client (jamais téléphone, e-mail ni adresse complète).
     client_nom: texte(c.client, 60),
-    cp: m ? m[1] : null, ville: m ? texte(m[2], 40) : null, colis_suivis: String(c.tracking_transporteur || '').split(',').map((x) => x.trim()).filter(Boolean).length };
+    cp, ville, colis_suivis: String(c.tracking_transporteur || '').split(',').map((x) => x.trim()).filter(Boolean).length };
 }
 /** Fiche détaillée pour JARVIS (N1) : toujours sans téléphone, e-mail ni adresse complète ; les montants ne sont pas des données personnelles. */
 export function ficheCommande(c: Record<string, unknown>) {
