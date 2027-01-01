@@ -43,7 +43,7 @@ function nouveauBac() {
   vm.runInContext('var sigCodActif=false, sigCodChoix=null, sigCodMontant=0;', bac);
   // v7.5.171 : règles « Déjà payé » et fin des livraisons (bloc RT) utilisées par validerSig / setLvSt
   vm.runInContext('var RT_MOTIF_MIN = 5;', bac);
-  for (const f of ['function rtArrondi(n)', 'function rtEurTexte(n)', 'function rtResteDu(prix, montantEnc, stpaie)', 'function rtControleDejaPaye(resteDu, qui, motif)', 'function rtLivraisonsTerminees(t)', 'function rtStatutApresArret(t)']) vm.runInContext(extraireFonction(f), bac);
+  for (const f of ['function rtArrondi(n)', 'function rtEurTexte(n)', 'function rtResteDu(prix, montantEnc, stpaie)', 'function rtControleDejaPaye(resteDu, qui, motif)', 'function rtArretPayeEnLigne(s)', 'function rtResteArret(s)', 'function rtLivraisonsTerminees(t)', 'function rtStatutApresArret(t)']) vm.runInContext(extraireFonction(f), bac);
   for (const f of ['function _sigPaieBtns(actif)', 'function sigTogglePaie(encaisse)', 'function sigDejaPaye()', 'function sigSelectMode(mode)', 'function sigCodChoisir(ch)', 'function paiSigPreparer(cmdSig, banner)', 'function validerSig()', 'function chgStopPaie(tid, idx, val)',
     // v7.5.114
     'async function paiModifierAdmin(id, mode, statut, montant, motif, ticket)', 'function paiDemanderMotif()', 'async function chgPaieMode(id, val)', 'async function chgPaieStatut(id, val)', 'async function sauvegarderPaie()',
@@ -323,6 +323,18 @@ const LBC = (plus) => Object.assign({ id: '#T3', client: 'Client LBC', prix: 180
     test('si la base refuse l\'action : la commande reste « Non payé » et le refus est affiché', avant.stpaie === 'Non payé' && /NON enregistré/.test((bac._toasts.pop() || [''])[0])); }
   { const { bac } = nouveauBac(); bac.role = 'admin'; let demande = 0; bac.confirm = () => { demande++; return true; };
     test('fiche ordinaire (« Non payé ») : aucune question, aucun changement', bac.paiAvancePreparer(null, { prix: 359, paie: 'Espèces', stpaie: 'Non payé' }) === null && demande === 0); await bac.paiAvanceAppliquer('#X', null); test('et aucun appel à la base', bac._rpc.length === 0); }
+
+  // ══════════ v7.5.257 : commande absente du téléphone ══════════
+  console.log('\nv7.5.257. COMMANDE ABSENTE DU TÉLÉPHONE');
+  { const { bac, els } = nouveauBac(); const A = (o) => Object.assign({ cmdId: '#ABS', client: 'Client Test', prix: 209, paie: 'Site Maxiconfort', statut: 'arrivé' }, o || {});
+    test('arrêt payé en ligne : 0 € à encaisser', bac.rtArretPayeEnLigne(A()) && bac.rtResteArret(A()) === 0);
+    test('arrêt noté « Payé » : 0 € ; non payé, partiel ou sans information : le prix', bac.rtResteArret(A({ paie: 'CB', stpaie: 'Payé' })) === 0 && bac.rtResteArret(A({ paie: 'CB' })) === 209 && bac.rtResteArret(A({ stpaie: 'Non payé' })) === 209 && bac.rtResteArret(A({ stpaie: 'Partiel' })) === 209);
+    test('arrêt absent ou vide : pas d\'erreur', !bac.rtArretPayeEnLigne(null) && bac.rtResteArret(null) === 0 && bac.rtResteArret({}) === 0);
+    const b = { style: {}, innerHTML: '' };
+    test('signature : « DÉJÀ PAYÉ EN LIGNE, 0 € À ENCAISSER »', bac.paiSigPreparer({ paySource: 'SHOPIFY_ONLINE', stpaie: 'Payé', prix: 209, montantEnc: 209 }, b) === true && /0 € À ENCAISSER/.test(b.innerHTML));
+    bac.tournees = [{ id: 'T-X', stops: [A()] }]; bac.commandes = []; bac.chgStopPaie('T-X', 0, 'CB');
+    test('changer le mode sur la carte : refusé', bac.tournees[0].stops[0].paie === 'Site Maxiconfort'); }
+  test('l\'ouverture de la signature utilise bien l\'arrêt quand la commande manque', html.includes('paiSigPreparer(cmdSig || (rtArretPayeEnLigne(s) ?'));
 
   console.log(`\nRÉSULTAT : ${ok} tests réussis, ${ko} échec(s)`);
   process.exit(ko ? 1 : 0);
