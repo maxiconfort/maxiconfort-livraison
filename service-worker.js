@@ -1,3 +1,4 @@
+// v7.5.257 - Stock des livraisons GLS retire par la base, encaissement jamais efface, arret paye en ligne jamais encaisse (migration 062)
 // v7.5.256 - Fiche SAV a plusieurs produits ; retour en stock des articles repris decide par le bureau (migration 061)
 // v7.5.255 - Achat produit avant la livraison (migration 060) : une seule depense, article pris dans le camion au Livre
 // v7.5.254 - Commande rouverte : lien produit, nom et prix gardes ; toutes les commandes chargees (plus de plafond a 1 000)
@@ -107,7 +108,7 @@
 // v7.5.104 - Liste Commandes : colonne Livreur affiche "GLS" pour les commandes expediees
 // ═══════════════════════════════════════════════════════════════
 
-const CACHE_VERSION = 'maxiconfort-v7-5-256';
+const CACHE_VERSION = 'maxiconfort-v7-5-257';
 const CACHE_NAME = `maxiconfort-cache-${CACHE_VERSION}`;
 
 // Ressources mises en cache au démarrage (assets statiques)

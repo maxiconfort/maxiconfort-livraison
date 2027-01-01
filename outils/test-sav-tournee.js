@@ -20,7 +20,7 @@ function test(nom, cond, detail) { if (cond) { ok++; console.log('  OK    ' + no
 function bac(tournees, commandes) {
   const sauvees = [];
   const b = { console, Math, JSON, Array, Object, String, parseInt, Date, parseFloat, tournees, commandes: commandes || [],
-    sbSaveTournee(t) { sauvees.push(JSON.parse(JSON.stringify(t))); }, renderTournees() {}, paiModeStop: (c) => (c && c.paie) || 'Espèces', _sauvees: sauvees };
+    sbSaveTournee(t) { sauvees.push(JSON.parse(JSON.stringify(t))); }, renderTournees() {}, paiModeStop: (c) => (c && c.paie) || 'Espèces', paiEstEnLigne: () => false, _sauvees: sauvees };
   vm.createContext(b);
   ['function autoPlanifierTournee', 'function nextTourneeId', 'function cmdEligibleTournee', 'function savRangerTournee', 'function reconcilierTournees'].forEach((s) => vm.runInContext(extraireFonction(s), b));
   return b;
