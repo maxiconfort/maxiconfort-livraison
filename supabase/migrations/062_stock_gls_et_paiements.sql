@@ -8,12 +8,15 @@
 --    vaut plus que pour une vraie création ; une commande existante garde les contrôles de mise à jour (029), inchangés.
 -- C. Une commande mise dans une tournée sans livreur attribué est invisible sur le téléphone : livraison notée dans la tournée seulement, et
 --    encaissement possible sur une commande payée en ligne. La base attribue le livreur de la tournée, et alerte le bureau dans les cas restants.
--- Rejouable. Retour arrière : supabase/retours/062_stock_gls_et_paiements_retour.sql
+-- Rien ne se perd : une alerte impossible à créer est gardée dans interne.l062_signalements, une commande verrouillée au moment de
+-- l'attribution est laissée, et la tâche « reprise-062 » (toutes les 5 minutes) reprend les deux sans attendre un nouvel enregistrement.
+-- Dépendances : 027, 029, 041, 042, 044 et pg_cron. Rejouable. Retour arrière : supabase/retours/062_stock_gls_et_paiements_retour.sql
 
 -- ── A et B : retouches d'UNE condition dans deux fonctions en service, vérifiées (texte introuvable = migration refusée en entier)
 do $mig$
 declare d text; v_avant text;
 begin
+  if to_regprocedure('cron.schedule(text,text,text)') is null then raise exception '062 : pg_cron absent, la reprise automatique ne peut pas être installée'; end if;
   d := replace(pg_get_functiondef('interne.l041_deduire_040(text)'::regprocedure), chr(13), '');
   if position('l062.serveur' in d) = 0 then
     v_avant := d;
@@ -37,10 +40,27 @@ begin
   end if;
 end $mig$;
 
+-- ── Signalement au bureau : alerte, sinon trace de secours reprise par la tâche planifiée
+create table if not exists interne.l062_signalements (cle text primary key, cmd_id text, message text not null, montant numeric,
+  cree_at timestamptz not null default now(), essais integer not null default 0, erreur text);
+alter table interne.l062_signalements enable row level security;
+revoke all on table interne.l062_signalements from public, anon, authenticated;
+
+create or replace function interne.l062_signaler(p_cle text, p_cmd text, p_message text, p_montant numeric) returns void
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+begin
+  perform interne.l041_alerte('a_regulariser', p_cle, p_cmd, null, null, p_message, p_montant);
+  delete from interne.l062_signalements where cle = p_cle;   -- une trace plus ancienne ne doit pas remplacer cette alerte
+exception when others then
+  insert into interne.l062_signalements (cle, cmd_id, message, montant, erreur) values (p_cle, p_cmd, p_message, p_montant, left(sqlerrm, 200))
+  on conflict (cle) do update set message = excluded.message, montant = excluded.montant, erreur = excluded.erreur;
+end $$;
+revoke all on function interne.l062_signaler(text, text, text, numeric) from public, anon, authenticated;
+
 -- ── A : déduction à la confirmation GLS
 create or replace function interne.l062_gls_livre() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare v jsonb; v_manques text;
+declare v jsonb; v_manques text; v_msg text;
 begin
   -- session d'application (bureau) : l'appli demande elle-même la déduction, comme avant
   if coalesce(new.statut, '') not in ('livré', 'livre') or coalesce(old.statut, '') in ('livré', 'livre')
@@ -59,23 +79,23 @@ begin
     perform set_config('l062.serveur', '', true);
     v := jsonb_build_object('ok', false, 'erreur', left(sqlerrm, 200));
   end;
-  begin   -- signaler n'empêche jamais d'enregistrer la livraison
-    if not coalesce((v ->> 'ok')::boolean, false) then
-      perform interne.l041_journal('auto_deduction_refusee', new.id, null, null, null, v);
-      perform interne.l041_alerte('a_regulariser', 'deduction:' || new.id, new.id, null, null,
-        'À régulariser : ' || new.id || ' livrée par GLS, stock NON retiré (' || coalesce(v ->> 'erreur', 'refus') || ')', null);
-    else
+  if not coalesce((v ->> 'ok')::boolean, false) then
+    v_msg := 'À régulariser : ' || new.id || ' livrée par GLS, stock NON retiré (' || coalesce(v ->> 'erreur', 'refus') || ')';
+    begin perform interne.l041_journal('auto_deduction_refusee', new.id, null, null, null, v);
+    exception when others then raise warning '062 : journal de % impossible (%)', new.id, left(sqlerrm, 200); end;   -- l'alerte part quand même
+  else
+    begin
       -- article vendu sans stock (dropshipping actif) : un stock à 0 est normal, rien à signaler
       select string_agg(coalesce(m ->> 'nom', m ->> 'produit_id', 'article') || ' (' || coalesce(m ->> 'manque', '?') || ')', ', ') into v_manques
         from jsonb_array_elements(coalesce(v -> 'manques', '[]'::jsonb)) m
        where not exists (select 1 from public.drop_produits dp where dp.produit_id = m ->> 'produit_id' and dp.actif);
-      if v_manques is not null then
-        perform interne.l041_alerte('a_regulariser', 'deduction:' || new.id, new.id, null, null,
-          'À régulariser : ' || new.id || ' livrée par GLS, article(s) NON retiré(s) du stock : ' || left(v_manques, 300), null);
-      end if;
-    end if;
-  exception when others then raise warning '062 : stock GLS de % non signalé (%)', new.id, left(sqlerrm, 200);
-  end;
+    exception when others then v_manques := 'liste illisible, stock à vérifier'; end;
+    if v_manques is not null then v_msg := 'À régulariser : ' || new.id || ' livrée par GLS, article(s) NON retiré(s) du stock : ' || left(v_manques, 300); end if;
+  end if;
+  if v_msg is not null then
+    begin perform interne.l062_signaler('deduction:' || new.id, new.id, v_msg, null);
+    exception when others then raise warning '062 : % (%)', v_msg, left(sqlerrm, 200); end;   -- alerte ET trace de secours refusées : base en panne
+  end if;
   return null;
 end $$;
 revoke all on function interne.l062_gls_livre() from public, anon, authenticated;
@@ -87,24 +107,34 @@ create or replace function interne.l062_montant(p jsonb) returns numeric languag
   select case when (p #>> '{}') ~ '^[0-9]{1,7}([.][0-9]+)?$' then (p #>> '{}')::numeric else 0 end $$;
 revoke all on function interne.l062_montant(jsonb) from public, anon, authenticated;
 
+-- Livreur attribué aux commandes de la tournée qui n'en ont AUCUN (jamais remplacé ; jamais GLS, livrée ou annulée ; arrêt reporté ou
+-- absent : laissé au bureau). « skip locked » : une commande en cours d'écriture n'est pas attendue (pas d'interblocage), la tâche planifiée la reprend.
+create or replace function interne.l062_attribuer(p_livreur text, p_date text, p_statut text, p_stops jsonb) returns integer
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare v_liv text := btrim(coalesce(p_livreur, '')); n integer := 0;
+begin
+  if jsonb_typeof(p_stops) is distinct from 'array' or v_liv = '' or upper(v_liv) = 'GLS' or coalesce(p_statut, '') = 'terminée'
+     or coalesce(p_date, '') < to_char(current_date - 2, 'YYYY-MM-DD') then return 0; end if;
+  update public.commandes c set livreur = v_liv, updated_at = now()
+   where c.id in (select x.id from public.commandes x
+                   where x.id in (select s ->> 'cmdId' from jsonb_array_elements(p_stops) s where coalesce(s ->> 'statut', '') not in ('livré', 'annulé', 'reporté', 'absent'))
+                     and btrim(coalesce(x.livreur, '')) = '' and upper(coalesce(nullif(btrim(x.transporteur), ''), 'RANOU')) <> 'GLS'
+                     and coalesce(x.statut, '') not in ('livré', 'livre', 'annulé', 'annule')
+                   order by x.id for update skip locked);
+  get diagnostics n = row_count;
+  return n;
+end $$;
+revoke all on function interne.l062_attribuer(text, text, text, jsonb) from public, anon, authenticated;
+
 create or replace function interne.l062_tournee() returns trigger
 language plpgsql security definer set search_path = public, interne, pg_catalog as $$
-declare v_role text := public.session_role(); v_liv text := btrim(coalesce(new.livreur, '')); a record; v_enc numeric; v_raison text;
+declare v_role text := public.session_role(); a record; v_enc numeric; v_raison text;
 begin
   if jsonb_typeof(new.stops) is distinct from 'array' or coalesce(new.date_tournee, '') < to_char(current_date - 2, 'YYYY-MM-DD') then return null; end if;
-  begin
-    -- livreur attribué aux commandes de la tournée qui n'en ont AUCUN (jamais remplacé ; jamais GLS, livrée ou annulée).
-    -- « skip locked » : une commande en cours d'écriture n'est pas attendue (pas d'interblocage) ; elle est reprise au prochain enregistrement.
-    if v_liv <> '' and upper(v_liv) <> 'GLS' and v_role is distinct from 'livreur' then
-      update public.commandes c set livreur = v_liv, updated_at = now()
-       where c.id in (select x.id from public.commandes x
-                       where x.id in (select s ->> 'cmdId' from jsonb_array_elements(new.stops) s where coalesce(s ->> 'statut', '') not in ('livré', 'annulé'))
-                         and btrim(coalesce(x.livreur, '')) = '' and upper(coalesce(nullif(btrim(x.transporteur), ''), 'RANOU')) <> 'GLS'
-                         and coalesce(x.statut, '') not in ('livré', 'livre', 'annulé', 'annule')
-                       order by x.id for update skip locked);
-    end if;
-  exception when others then raise warning '062 : livreur non attribué pour % (%)', new.id, left(sqlerrm, 200);
-  end;
+  if v_role is distinct from 'livreur' then
+    begin perform interne.l062_attribuer(new.livreur, new.date_tournee, new.statut, new.stops);
+    exception when others then raise warning '062 : livreur non attribué pour % (%), repris par la tâche planifiée', new.id, left(sqlerrm, 200); end;
+  end if;
   begin
     for a in select s.value as s, c.id, c.statut, c.livreur, c.date_livraison, c.payment_source, c.stpaie
                from jsonb_array_elements(new.stops) s join public.commandes c on c.id = s.value ->> 'cmdId'
@@ -114,14 +144,14 @@ begin
         v_raison := case when upper(coalesce(a.livreur, '')) is distinct from upper(public.session_livreur()) then 'commande attribuée à un autre livreur ou à personne'
                          when coalesce(a.date_livraison, '') not between to_char(current_date - 2, 'YYYY-MM-DD') and to_char(current_date + 2, 'YYYY-MM-DD') then 'date de livraison de la commande à corriger' end;
         if v_raison is not null then
-          perform interne.l041_alerte('a_regulariser', 'tournee_livre:' || a.id, a.id, null, null,
+          perform interne.l062_signaler('tournee_livre:' || a.id, a.id,
             'À régulariser : ' || a.id || ' livrée dans la tournée ' || new.id || ' mais PAS enregistrée livrée (' || v_raison || ') : statut, paiement et stock à vérifier', null);
         end if;
       end if;
       if a.payment_source = 'SHOPIFY_ONLINE' and a.stpaie = 'Payé' then
         v_enc := interne.l062_montant(a.s #> '{encTournee,esp}') + interne.l062_montant(a.s #> '{encTournee,cb}');
         if v_enc > 0 then
-          perform interne.l041_alerte('a_regulariser', 'double_encaissement:' || a.id, a.id, null, null,
+          perform interne.l062_signaler('double_encaissement:' || a.id, a.id,
             'À vérifier : ' || a.id || ' déjà payée en ligne, mais ' || v_enc || ' € notés encaissés dans la tournée ' || new.id || ' (erreur de saisie ou double paiement)', v_enc);
         end if;
       end if;
@@ -133,3 +163,31 @@ end $$;
 revoke all on function interne.l062_tournee() from public, anon, authenticated;
 drop trigger if exists tournees_062_controle on public.tournees;
 create trigger tournees_062_controle after insert or update on public.tournees for each row execute function interne.l062_tournee();
+
+-- ── Reprise automatique (toutes les 5 minutes) : alertes non créées, puis commandes de tournée restées sans livreur
+create or replace function interne.l062_reprendre() returns jsonb
+language plpgsql security definer set search_path = public, interne, pg_catalog as $$
+declare r record; n_al integer := 0; n_liv integer := 0;
+begin
+  for r in select * from interne.l062_signalements order by cree_at for update skip locked loop
+    begin
+      perform interne.l041_alerte('a_regulariser', r.cle, r.cmd_id, null, null, r.message, r.montant);
+      delete from interne.l062_signalements where cle = r.cle;
+      n_al := n_al + 1;
+    exception when others then update interne.l062_signalements set essais = essais + 1, erreur = left(sqlerrm, 200) where cle = r.cle;
+    end;
+  end loop;
+  -- une commande présente dans deux tournées : celle dont la date est la sienne d'abord, puis la plus récente
+  for r in select t.id, t.livreur, t.date_tournee, t.statut, t.stops,
+                  exists (select 1 from jsonb_array_elements(t.stops) s join public.commandes c on c.id = s ->> 'cmdId'
+                           where btrim(coalesce(c.livreur, '')) = '' and c.date_livraison = t.date_tournee) as meme_date
+             from public.tournees t where jsonb_typeof(t.stops) = 'array' and t.date_tournee >= to_char(current_date - 2, 'YYYY-MM-DD')
+            order by 6 desc, t.date_tournee desc, t.id loop
+    begin n_liv := n_liv + interne.l062_attribuer(r.livreur, r.date_tournee, r.statut, r.stops);
+    exception when others then raise warning '062 : reprise de la tournée % impossible (%)', r.id, left(sqlerrm, 200);
+    end;
+  end loop;
+  return jsonb_build_object('alertes', n_al, 'livreurs', n_liv);
+end $$;
+revoke all on function interne.l062_reprendre() from public, anon, authenticated;
+select cron.schedule('reprise-062', '*/5 * * * *', 'select interne.l062_reprendre();');

@@ -80,6 +80,12 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
     const err = await appliquer(bloc); if (err) { test('verrou de paiement (027-029) installé', false, err); process.exit(1); }
   }
 
+  const sansCron = await appliquer(lireMigration('062_stock_gls_et_paiements.sql'));
+  // pg_cron n'existe pas ici : relevé des appels seulement (mêmes noms, même remplacement par nom)
+  await db.exec(`create schema cron; create table cron.job (jobname text primary key, schedule text, command text);
+    create function cron.schedule(text, text, text) returns bigint language sql as $$ insert into cron.job values ($1, $2, $3) on conflict (jobname) do update set schedule = excluded.schedule, command = excluded.command; select 1::bigint $$;
+    create function cron.unschedule(text) returns boolean language sql as $$ delete from cron.job where jobname = $1; select true $$; grant usage on schema cron to l41i_postgres; grant all on cron.job to l41i_postgres;`);
+
   // Données FICTIVES
   await q(P, "update public.parametres set valeur = '1' where cle = 'livreur_auto_actif'");
   await q(P, `insert into public.produits (id, nom, cat, prix, stock, composants) values ('pm', 'Matelas fictif', 'Matelas', 100, 10, null), ('ps', 'Sommier fictif', 'Sommier', 90, 10, null),
@@ -106,6 +112,7 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('témoin B : commande livrée et encaissée, rouverte par le bureau → encaissement effacé', e === null && c.stpaie === 'Non payé' && Number(c.montant_enc) === 0, [e, c.stpaie, c.montant_enc]);
 
   console.log('\n3. INSTALLATION');
+  test('sans pg_cron : migration refusée en entier, aucun reste', /pg_cron absent/.test(sansCron || '') && (await un(P, "select to_regclass('interne.l062_signalements') is null as n")).n, sansCron);
   for (const n of ['telle quelle', 'une seconde fois']) { const err = await appliquer(lireMigration('062_stock_gls_et_paiements.sql')); test('062 appliquée ' + n, err === null, err); }
   test('rien de rétroactif : la livraison d\'avant reste à corriger à part', (await stock('pm')) === 10 && !(await lire1('#G0')).stock_deduit);
 
@@ -129,6 +136,21 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   await cmd('#G8', { n: 99 }); await q(P, "alter table public.stock_operations add constraint panne check (cmd_id <> '#G8')"); e = await glsSync('#G8');
   test('panne pendant la déduction : livraison enregistrée, RIEN retiré à moitié, alerte', e === null && (await lire1('#G8')).statut === 'livré' && !(await lire1('#G8')).stock_deduit && (await stock('pm')) === 7 && (await alertes('deduction:#G8')).length === 1, e);
   r = await rpc('aucune', "public.deduire_stock_livraison('#G0')"); test('sans session, la déduction directe reste refusée', r.ok === false && r.erreur === 'session_requise', r);
+
+  // panne de la création d'alerte (table refusant ces clés), puis reprise par la tâche planifiée
+  const tache = await un(P, "select * from cron.job where jobname = 'reprise-062'");
+  const jouer = async () => { await contexte('aucune'); await db.exec('reset role; set role l41i_postgres'); try { return (await db.query(tache.command)).rows[0].l062_reprendre; } finally { await db.exec('reset role'); } };
+  test('tâche planifiée installée une seule fois, toutes les 5 minutes', tache && tache.schedule === '*/5 * * * *' && (await nb('cron.job')) === 1, tache);
+  await cmd('#G9', { prod: 'pv' }); await q(P, "alter table public.drop_alertes add constraint panne_alerte check (cmd_id is distinct from '#G9') not valid"); e = await glsSync('#G9');
+  let sig = await q(P, "select * from interne.l062_signalements");
+  test('alerte impossible à créer : livraison enregistrée, trace de secours gardée avec le message', e === null && (await lire1('#G9')).statut === 'livré' && sig.length === 1 && /Article sans stock/.test(sig[0].message) && /panne_alerte/.test(sig[0].erreur), [e, sig]);
+  r = await jouer(); sig = await q(P, "select * from interne.l062_signalements"); test('reprise pendant la panne : trace toujours gardée, essai compté', r.alertes === 0 && sig.length === 1 && sig[0].essais === 1, [r, sig]);
+  await q(P, 'alter table public.drop_alertes drop constraint panne_alerte'); r = await jouer();
+  test('panne finie : alerte créée par la reprise, trace effacée', r.alertes === 1 && (await alertes('deduction:#G9')).length === 1 && (await nb('interne.l062_signalements')) === 0, r);
+  await cmd('#G10', { prod: 'pv', n: 1 }); await q(P, "update public.commandes set lignes = '[{\"produitId\":\"inconnu\",\"produit\":\"Jamais vu\",\"qte\":1}]'::jsonb where id = '#G10'");
+  await q(P, "alter table public.drop_journal add constraint panne_journal check (cmd_id is distinct from '#G10') not valid"); await q(P, "insert into public.commande_pieces (cmd_id, ligne_idx, piece_idx, produit_id, libelle, empreinte, provenance) values ('#G10', 0, 0, 'pm', 'x', 'x', 'depot')");
+  e = await glsSync('#G10'); test('journal en panne : l\'alerte part quand même', e === null && (await alertes('deduction:#G10')).length === 1, e);
+  test('traces de secours invisibles des sessions de l\'appli', /permission denied|refus/i.test(await echec('admin', 'select * from interne.l062_signalements') || ''));
 
   console.log('\n5. ENCAISSEMENT JAMAIS EFFACÉ');
   await cmd('#P1', LBC); e = await rouvrir('#P1', { st: 'en-attente', stp: 'Payé', enc: 100 }); c = await lire1('#P1');
@@ -156,9 +178,21 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('date de la commande hors de la fenêtre du téléphone : signalée', /date de livraison/.test((await alertes('tournee_livre:#T2'))[0].message));
   e = await livrerArrets([arr('#T1', { statut: 'livré', encTournee: { esp: 'abc', cb: null } }), null, 3, { cmdId: 5 }]); test('arrêts mal formés : tournée enregistrée', e === null, e);
 
+  console.log('\n6 bis. REPRISE DES COMMANDES SANS LIVREUR');
+  await cmd('#L1', { tr: 'RANOU' }); await cmd('#L2', { tr: 'RANOU' }); await cmd('#L3', { tr: 'RANOU' }); await cmd('#L4', { tr: 'RANOU' });
+  await tournee('T-L', 'Livreur-A', J0, [arr('#L1'), arr('#L2', { statut: 'reporté' })]); await tournee('T-F', 'Livreur-A', J0, [arr('#L3')]); await tournee('T-J9', 'Livreur-B', J9, [arr('#L4')]); await tournee('T-J0', 'Livreur-A', J0, [arr('#L4')]);
+  await q(P, "update public.tournees set statut = 'terminée' where id = 'T-F'");
+  await q(P, "update public.commandes set livreur = '' where id in ('#L1', '#L3', '#L4')");   // état laissé par une commande verrouillée, ou par un téléphone qui réenregistre son ancienne copie
+  await q(P, "insert into public.tournees (id, livreur, date_tournee, statut, stops) values ('T-MAL', 'Livreur-A', $1, 'en cours', '{}'::jsonb)", [J0]);
+  r = await jouer();
+  test('commande restée sans livreur : attribuée par la reprise, SANS réenregistrer la tournée', r.livreurs === 2 && (await lire1('#L1')).livreur === 'Livreur-A', r);
+  test('commande dans deux tournées : livreur de la tournée à sa date', (await lire1('#L4')).livreur === 'Livreur-A');
+  test('arrêt reporté ou tournée terminée : laissés au bureau', !(await lire1('#L2')).livreur && !(await lire1('#L3')).livreur);
+  r = await jouer(); test('reprise suivante : rien à faire', r.livreurs === 0 && r.alertes === 0, r);
+
   console.log('\n7. RETOUR ARRIÈRE');
   let err = await appliquer(lire('retours/062_stock_gls_et_paiements_retour.sql')) || await appliquer(morceau(m029, 'create or replace function public._paiement_verrou()', 'end $$;')); test('retour arrière appliqué', err === null, err);
-  await cmd('#R1'); e = await glsSync('#R1'); test('comportement d\'avant retrouvé', e === null && (await stock('pm')) === 7, e);
+  await cmd('#R1'); e = await glsSync('#R1'); test('comportement d\'avant retrouvé, tâche planifiée retirée', (await nb('cron.job')) === 0 && e === null && (await stock('pm')) === 7, e);
 
   console.log('\nRÉSULTAT : ' + ok + ' réussis, ' + ko + ' échec(s)'); process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error('ÉCHEC DU BANC 062 :', e); process.exit(1); });
