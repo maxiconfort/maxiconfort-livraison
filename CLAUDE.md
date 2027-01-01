@@ -488,8 +488,8 @@ Le journal détaillé du projet (historique des versions, cas clients, SAV) est 
 
 - **Stock GLS** : « livré » posé par le serveur (`gls-sync`) → la base déduit elle-même, une seule fois ; article non relié, stock insuffisant ou pièces déjà déclarées → alerte « à régulariser ». Livraisons d'avant la 062 : non reprises.
 - **Encaissement** : une commande existante rouverte par le bureau garde son paiement (le contrôle de création ne vaut plus pour « insérer ou mettre à jour »).
-- **Livreur** : une commande mise dans une tournée sans livreur reçoit celui de la tournée (jamais remplacé). Livraison notée sans que le téléphone voie la commande, ou encaissement sur une commande payée en ligne → alerte au bureau.
-- **Appli** : arrêt payé en ligne dont la commande manque sur le téléphone : 0 € à encaisser.
+- **Livreur** : une commande mise dans une tournée sans livreur reçoit celui de la tournée à SA date (jamais remplacé) ; plusieurs livreurs possibles = aucun choix, alerte. Livraison notée sans que le téléphone voie la commande, ou encaissement sur une commande payée en ligne → alerte au bureau.
+- **Appli** : `payeLigne` sur chaque arrêt (paiement en ligne confirmé par le bureau). Commande absente du téléphone : confirmé = 0 € à encaisser ; statut inconnu ou contraire = jamais considéré comme payé, « appelez le bureau ».
 - **Reprise** : tâche `reprise-062` (toutes les 5 minutes) : alertes impossibles à créer (gardées dans `interne.l062_signalements`) et commandes de tournée restées sans livreur.
 - Limite : un « livré » posé par JARVIS (`jarvis-action`) sur une commande de NOS livreurs ne déduit toujours pas le stock.
 - Bancs : `outils/test-062-pglite.js`, `outils/test-062-concurrence.js`. Retour arrière : `supabase/retours/062_stock_gls_et_paiements_retour.sql`.

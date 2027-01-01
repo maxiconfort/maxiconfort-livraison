@@ -8,6 +8,7 @@ drop trigger if exists tournees_062_controle on public.tournees;
 drop function if exists interne.l062_gls_livre();
 drop function if exists interne.l062_tournee();
 drop function if exists interne.l062_reprendre();
-drop function if exists interne.l062_attribuer(text, text, text, jsonb);
+drop function if exists interne.l062_attribuer(text[], boolean);
+drop function if exists interne.l062_livreur_de(text);
 drop function if exists interne.l062_signaler(text, text, text, numeric);
 drop function if exists interne.l062_montant(jsonb);

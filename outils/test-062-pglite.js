@@ -188,6 +188,21 @@ const { RELEVE, SQL_ROLES, SQL_BASE } = new Function(src.slice(i0, i1) + '\nretu
   test('commande restée sans livreur : attribuée par la reprise, SANS réenregistrer la tournée', r.livreurs === 2 && (await lire1('#L1')).livreur === 'Livreur-A', r);
   test('commande dans deux tournées : livreur de la tournée à sa date', (await lire1('#L4')).livreur === 'Livreur-A');
   test('arrêt reporté ou tournée terminée : laissés au bureau', !(await lire1('#L2')).livreur && !(await lire1('#L3')).livreur);
+  // avis sur d01fe93, point 1 : deux tournées, chacune avec une commande à sa date ; chaque commande garde SA tournée
+  const J2P = await jour(2); await cmd('#M1', { tr: 'RANOU', date: J0 }); await cmd('#M2', { tr: 'RANOU', date: J2P }); await cmd('#M3', { tr: 'RANOU', date: J0 }); await cmd('#M4', { tr: 'RANOU', date: J9 });
+  const M = [arr('#M1'), arr('#M2')];
+  await tournee('T-MA', 'Livreur-A', J0, M.concat([arr('#M3')])); await tournee('T-MB', 'Livreur-B', J2P, M);
+  test('dès l\'enregistrement : la commande d\'une autre date va à la tournée de sa date', (await lire1('#M1')).livreur === 'Livreur-A');
+  await q(P, "update public.commandes set livreur = '' where id in ('#M1', '#M2', '#M3')"); r = await jouer();
+  test('reprise : chaque commande reçoit le livreur de la tournée à SA date', (await lire1('#M1')).livreur === 'Livreur-A' && (await lire1('#M2')).livreur === 'Livreur-B' && (await lire1('#M3')).livreur === 'Livreur-A', r);
+  await q(P, "update public.commandes set livreur = '' where id = '#M3'"); await tournee('T-MC', 'Livreur-B', J0, [arr('#M3')]); r = await jouer();
+  test('deux livreurs possibles à la même date : aucun choix au hasard, bureau alerté une fois', !(await lire1('#M3')).livreur && (await alertes('livreur_a_choisir:#M3')).length === 1, r);
+  await q(P, "update public.commandes set livreur = 'Livreur-A' where id = '#M3'");
+  // point 2 : alerte ET trace de secours refusées pour un arrêt, les autres arrêts restent contrôlés
+  await cmd('#N1', { tr: 'RANOU', liv: 'Livreur-A' }); await cmd('#N2', { tr: 'RANOU', liv: 'Livreur-A' });
+  await q(P, "alter table public.drop_alertes add constraint panne_n check (cmd_id is distinct from '#N1') not valid"); await q(P, "alter table interne.l062_signalements add constraint panne_n check (cmd_id is distinct from '#N1') not valid");
+  const enc = { statut: 'livré', encTournee: { esp: 10, cb: 0 } }; e = null; try { await tournee('T-N', 'Livreur-A', J0, [arr('#N1', enc), arr('#N2', enc)]); } catch (x) { e = String(x.message); }
+  test('signalement impossible pour un arrêt : tournée enregistrée, arrêt suivant signalé', e === null && (await alertes('double_encaissement:#N1')).length === 0 && (await alertes('double_encaissement:#N2')).length === 1, e);
   r = await jouer(); test('reprise suivante : rien à faire', r.livreurs === 0 && r.alertes === 0, r);
 
   console.log('\n7. RETOUR ARRIÈRE');

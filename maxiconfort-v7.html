@@ -13569,7 +13569,7 @@ async function suiviValiderAjoutTournee() {
           return {
             num: i + 1, cmdId: c.id, client: c.client, tel: c.tel,
             adresse: c.adresse, etage: c.etage || '', asc: c.asc || 'Non', code: c.code || '',
-            produit: c.produit, prix: c.prix, paie: paiModeStop(c),
+            produit: c.produit, prix: c.prix, paie: paiModeStop(c), payeLigne: paiEstEnLigne(c),
             instr: c.instr || '', statut: 'en-attente', heure: '',
           };
         }),
@@ -13588,7 +13588,7 @@ async function suiviValiderAjoutTournee() {
         t.stops.push({
           num: startNum + i, cmdId: c.id, client: c.client, tel: c.tel,
           adresse: c.adresse, etage: c.etage || '', asc: c.asc || 'Non', code: c.code || '',
-          produit: c.produit, prix: c.prix, paie: paiModeStop(c),
+          produit: c.produit, prix: c.prix, paie: paiModeStop(c), payeLigne: paiEstEnLigne(c),
           instr: c.instr || '', statut: 'en-attente', heure: '',
         });
       });
@@ -16121,7 +16121,7 @@ function creerTournee() {
     stops:cmdsSelect.map((c,i)=>({
       num:i+1,cmdId:c.id,client:c.client,tel:c.tel,
       adresse:c.adresse,etage:c.etage||'',asc:c.asc||'Non',code:c.code||'',
-      produit:c.produit,prix:c.prix,paie:paiModeStop(c),
+      produit:c.produit,prix:c.prix,paie:paiModeStop(c), payeLigne: paiEstEnLigne(c),
       instr:c.instr||'',statut:'en-attente',heure:'',
     })),
     statut:'préparée',
@@ -16293,6 +16293,7 @@ function reconcilierTournees() {
         ['produit','prix','tel','adresse','etage','asc','code','instr'].forEach(function(k){
           if (cmd[k] !== undefined && cmd[k] !== null && s[k] !== cmd[k]) { s[k] = cmd[k]; change = true; }
         });
+        if (typeof paiEstEnLigne === 'function' && (s.payeLigne === true) !== paiEstEnLigne(cmd)) { s.payeLigne = paiEstEnLigne(cmd); change = true; } // v7.5.257 : paiement en ligne confirmé, lu par un téléphone sans la commande
         nouveaux.push(s);                                          // sinon OK, garder
       });
       if (change) { t.stops = nouveaux; aSauver[t.id] = t; }
@@ -16316,7 +16317,7 @@ function reconcilierTournees() {
       t.stops.push({
         num: t.stops.length + 1, cmdId: cmd.id, client: cmd.client, tel: cmd.tel,
         adresse: cmd.adresse, etage: cmd.etage || '', asc: cmd.asc || 'Non', code: cmd.code || '',
-        produit: cmd.produit, prix: cmd.prix, paie: paiModeStop(cmd), instr: cmd.instr || '',
+        produit: cmd.produit, prix: cmd.prix, paie: paiModeStop(cmd), payeLigne: paiEstEnLigne(cmd), instr: cmd.instr || '',
         statut: 'en-attente', heure: ''
       });
       dansTournee[cmd.id] = true;
@@ -16587,9 +16588,10 @@ function rtResteDu(prix, montantEnc, stpaie) {
   if (stpaie === 'Payé') return 0;
   return Math.max(0, rtArrondi((parseFloat(prix) || 0) - (stpaie === 'Partiel' ? (parseFloat(montantEnc) || 0) : 0)));
 }
-// v7.5.257 : arrêt dont la commande n'est PAS sur ce téléphone : seul l'arrêt dit ce qui reste dû. Payé en ligne (« Site Maxiconfort »)
-// ou noté « Payé » : rien à encaisser (avant : le prix entier était demandé, au risque d'un double paiement).
-function rtArretPayeEnLigne(s) { return !!s && s.paie === 'Site Maxiconfort' && s.stpaie !== 'Non payé' && s.stpaie !== 'Partiel'; }
+// v7.5.257 : arrêt dont la commande n'est PAS sur ce téléphone : seul l'arrêt dit ce qui reste dû. Payé en ligne CONFIRMÉ (`payeLigne`, posé par
+// le bureau d'après la commande, ou « Site Maxiconfort » + « Payé ») : rien à encaisser. Statut absent ou contraire : jamais considéré comme payé.
+function rtArretPayeEnLigne(s) { return !!s && s.stpaie !== 'Non payé' && s.stpaie !== 'Partiel' && (s.payeLigne === true || (s.paie === 'Site Maxiconfort' && s.stpaie === 'Payé')); }
+function rtArretPaiementInconnu(s) { return !!s && !rtArretPayeEnLigne(s) && (s.paie === 'Site Maxiconfort' || s.payeLigne === true); }
 function rtResteArret(s) { return (rtArretPayeEnLigne(s) || (s && s.stpaie === 'Payé')) ? 0 : rtArrondi(s && s.prix); }
 // v7.5.171 (revue Codex sur 3c3aa05) : « Déjà payé » ne doit jamais effacer une dette. `resteDu` = ce qui reste dû
 // D'APRÈS LA BASE (commande soldée : paiement en ligne, acompte couvrant tout = 0). Soldée : accepté. Sinon :
@@ -18458,6 +18460,10 @@ function setLvSt(tid, idx, st, _annOk) {
           banner.style.display = 'block';
           banner.style.background = '#FFF7E6'; banner.style.color = '#7A4A00'; banner.style.borderColor = '#BA7517';
           banner.innerHTML = '💡 Commande <strong>' + sigCmdMarketplace + '</strong> — si elle a déjà été payée en ligne, choisissez « Déjà payé ».';
+        } else if (!cmdSig && rtArretPaiementInconnu(s)) { // v7.5.257
+          banner.style.display = 'block';
+          banner.style.background = '#FCEBEB'; banner.style.color = '#791F1F'; banner.style.borderColor = '#C0392B';
+          banner.innerHTML = '⚠️ Commande du site, paiement NON CONFIRMÉ sur ce téléphone : appelez le bureau avant d\'encaisser.';
         } else {
           banner.style.display = 'none';
         }
@@ -27800,7 +27806,7 @@ function sauvegarderModif() {
       num: t.stops.length + 1,
       cmdId: c.id, client: c.client, tel: c.tel,
       adresse: c.adresse, etage: c.etage||'', asc: c.asc||'Non', code: c.code||'',
-      produit: c.produit, prix: c.prix, paie: paiModeStop(c),
+      produit: c.produit, prix: c.prix, paie: paiModeStop(c), payeLigne: paiEstEnLigne(c),
       instr: c.instr||'', statut: 'en-attente', heure: '',
     });
     c.livreur = newLiv;
